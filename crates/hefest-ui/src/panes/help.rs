@@ -33,6 +33,10 @@ const SECTIONS: &[(&str, &[Row])] = &[
                 "Go to definition (on it: usages); also ctrl+click",
             ),
             (&["nav.back"], "Back to where you jumped from"),
+            (
+                &["editor.next_problem", "editor.prev_problem"],
+                "Next / previous problem (language server errors, warnings)",
+            ),
             (&["nav.forward"], "Forward again"),
             (
                 &["git.open"],

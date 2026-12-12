@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -20,6 +20,7 @@ hefest-git = { path = "crates/hefest-git" }
 hefest-term = { path = "crates/hefest-term" }
 hefest-store = { path = "crates/hefest-store" }
 hefest-brain = { path = "crates/hefest-brain" }
+hefest-lsp = { path = "crates/hefest-lsp" }
 
 ratatui = "0.30"
 crossterm = { version = "0.29", features = ["event-stream"] }

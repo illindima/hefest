@@ -151,6 +151,7 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+]` `t` `g` `e` `b` `f` `p` `?` | Terminal, git, files, brain, open file, palette, all shortcuts |
 | `ctrl+]` `n` / `tab` / `shift+tab` | New tab / next / previous tab (`ctrl+pageup/pagedown` too) |
 | `ctrl+]` `<` `>` `+` `_` | Resize: narrower, wider, taller, shorter |
+| `F8` / `shift+F8` | Next / previous error or warning |
 | `F6` / `shift+F6` | Next / previous pane |
 | `F1` | All shortcuts |
 | `ctrl+q` | Quit |
@@ -226,6 +227,83 @@ switch to it. `ui.tabs: compact` (or a window under 20 rows) gives the one-line 
   every language below except JSON, TOML, YAML, Markdown, HTML, CSS, XML, HCL and Vue, and needs
   no setup. It matches by name, so two unrelated `run` methods both show up; exact,
   type-aware results will come with language servers (M8).
+
+### Errors and warnings
+
+Hefest runs the language server for each open file's language, if it is installed, and
+shows what it reports as you type:
+
+- the code is underlined (red errors, yellow warnings, quieter hints), the line number
+  takes the color of the line's worst problem, and its message follows the line;
+- the status bar counts the file's errors and warnings;
+- `F8` / `shift+F8` go to the next / previous problem and show its whole message.
+
+| Language | Server (found on `PATH`) |
+|---|---|
+| Rust | `rust-analyzer` (`rustup component add rust-analyzer`): `cargo check` runs on save |
+| TypeScript, JavaScript, TSX | `typescript-language-server` (`npm i -g typescript typescript-language-server`) |
+| Python | `pyright-langserver`, `basedpyright-langserver` or `pylsp` |
+| Go | `gopls` |
+| C, C++ | `clangd` |
+| Others | C#, Ruby, PHP, Lua, Shell, Zig, Dart, Haskell, Swift, Kotlin, Elixir, Nix, HCL, CSS, HTML, JSON, YAML |
+
+The first file of a language without its server says how to install it, once. A server
+starts with the first file it checks and runs in the folder you opened.
+
+#### Adding a language server
+
+1. **Install the server** so that its program is on your `PATH`:
+
+   | Language | Install | Program |
+   |---|---|---|
+   | Rust | `rustup component add rust-analyzer` | `rust-analyzer` |
+   | TypeScript, JavaScript | `npm i -g typescript typescript-language-server` | `typescript-language-server` |
+   | Python | `npm i -g pyright` (or `pip install basedpyright`, or `pip install python-lsp-server`) | `pyright-langserver` |
+   | Go | `go install golang.org/x/tools/gopls@latest` | `gopls` |
+   | C, C++ | Xcode command line tools on macOS, `apt install clangd`, or LLVM | `clangd` |
+   | C# | `dotnet tool install -g csharp-ls` | `csharp-ls` |
+   | Ruby | `gem install ruby-lsp` | `ruby-lsp` |
+   | PHP | `npm i -g intelephense` | `intelephense` |
+   | Shell | `npm i -g bash-language-server` | `bash-language-server` |
+   | CSS, HTML, JSON | `npm i -g vscode-langservers-extracted` | `vscode-css-language-server`… |
+   | YAML | `npm i -g yaml-language-server` | `yaml-language-server` |
+   | Lua, Zig, Dart, Haskell, Swift, Kotlin, Elixir, Nix, HCL | the language's usual server: `lua-language-server`, `zls`, `dart language-server`, `haskell-language-server-wrapper`, `sourcekit-lsp`, `kotlin-language-server`, `elixir-ls`, `nil`, `terraform-ls` | |
+
+   Check it: `which rust-analyzer` (or `where` on Windows) prints a path.
+2. **Reopen the folder in Hefest** (`ctrl+shift+o`, or restart it). Servers already
+   looked up are not looked up again in a running window.
+3. **Open a file** of that language. The status bar counts its errors and warnings once
+   the server has checked it (rust-analyzer needs a save, and a little while to index the
+   project the first time).
+
+**A server Hefest does not know, or another one for a language:** name it in
+`config.yaml` under the language's name as the status bar shows it, in lowercase:
+
+```yaml
+lsp:
+  servers:
+    python:
+      command: pylsp            # a program on PATH, or a full path
+    vue:
+      command: vue-language-server
+      args: ["--stdio"]
+    markdown:
+      command: marksman
+      args: ["server"]
+    rust:
+      command: ""               # empty: no checking for this language
+```
+
+The server must speak the Language Server Protocol over stdin/stdout (most do, some
+need an argument such as `--stdio`). `lsp.enabled: false` turns all checking off and
+`lsp.inline_messages: false` keeps the underlines but hides the messages at line ends.
+
+**When nothing shows up:** the status bar says so when a server is missing ("No
+language server for rust: rust-analyzer not found…") or stops ("rust-analyzer: the
+server stopped: …", with the server's own reason). A server that runs but reports
+nothing usually needs its project file: `Cargo.toml`, `tsconfig.json` or `package.json`,
+`pyproject.toml`, `go.mod`, `compile_commands.json` for C/C++. Open the folder that
+holds it.
 
 ### Terminals
 
@@ -361,8 +439,8 @@ git on `PATH`; your credential helper and SSH agent work as usual.
 ## Configuration and setup
 
 Everything is in `config.yaml` (`hefest --print-paths` shows where; `%APPDATA%\hefest` on
-Windows, `~/.config/hefest` elsewhere): `ui`, `keymap`, `terminal`, `agents`, `brain` and
-`setup`. Every key is optional; unknown keys are reported in the status bar, not fatal.
+Windows, `~/.config/hefest` elsewhere): `ui`, `keymap`, `terminal`, `agents`, `brain`,
+`lsp` and `setup`. Every key is optional; unknown keys are reported in the status bar, not fatal.
 
 ```sh
 hefest --print-default-config > ~/.config/hefest/config.yaml   # the commented defaults, then edit

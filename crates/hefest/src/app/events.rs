@@ -111,6 +111,7 @@ impl App {
             },
             AppMsg::Fs(batch) => self.on_fs(batch),
             AppMsg::FileOp(result) => self.file_op_done(result),
+            AppMsg::Lsp { server, event } => self.on_lsp(server, event),
             AppMsg::DirScanned { rel, files } => {
                 Arc::make_mut(&mut self.index).replace_dir(&rel, files);
                 self.broadcast_index();
@@ -171,6 +172,7 @@ impl App {
                         if let Some(d) = self.docs.by_id(doc) {
                             d.borrow_mut().mark_saved(node, hash);
                         }
+                        self.lsp_saved(&path);
                         self.set_status(format!("Saved {name} ({bytes} bytes)"), StatusLevel::Info);
                     }
                     Err(e) => {

@@ -21,6 +21,7 @@ hefest-diff.workspace = true
 hefest-term.workspace = true
 hefest-store.workspace = true
 hefest-brain.workspace = true
+hefest-lsp.workspace = true
 arboard.workspace = true
 dunce.workspace = true
 ropey.workspace = true

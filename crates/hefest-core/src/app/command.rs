@@ -120,6 +120,10 @@ commands! {
     "editor.select_all", "Editor: select all" => Action::PaneCommand(PaneCommand::SelectAll);
 
     "editor.blame", "Git: blame (who changed each line)" => Action::PaneCommand(PaneCommand::Blame);
+    "editor.next_problem", "Go to the next problem (error, warning)" =>
+        Action::PaneCommand(PaneCommand::NextProblem);
+    "editor.prev_problem", "Go to the previous problem" =>
+        Action::PaneCommand(PaneCommand::PrevProblem);
 
     "git.open", "Git: source control (status, stage, commit)" => Action::ToggleGit;
     "git.log", "Git: history" => Action::OpenLog;

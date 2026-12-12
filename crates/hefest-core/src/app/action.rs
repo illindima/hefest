@@ -196,6 +196,9 @@ pub enum PaneCommand {
     SelectAll,
     /// Toggle git blame annotations (editor).
     Blame,
+    /// Editor: go to the next / previous problem a language server reported.
+    NextProblem,
+    PrevProblem,
     /// Terminal: keyboard selection and search in the scrollback.
     CopyMode,
     /// Terminal: send the leader key itself (ctrl+], byte 0x1d) to the program.

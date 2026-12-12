@@ -47,6 +47,9 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("ctrl+g", "git.open"),
     ("ctrl+shift+g", "git.log"),
     ("f1", "help.open"),
+    // Problems: F8 as in VS Code.
+    ("f8", "editor.next_problem"),
+    ("shift+f8", "editor.prev_problem"),
     ("ctrl+q", "app.quit"),
     // The leader. Panes: a number goes there, arrows move, shift+arrows split.
     ("ctrl+] 1", "pane.focus_1"),

@@ -32,6 +32,11 @@ pub enum AppMsg {
         rel: String,
         files: Vec<String>,
     },
+    /// A language server reported something.
+    Lsp {
+        server: String,
+        event: hefest_lsp::Event,
+    },
     /// A file operation (create, delete, move, copy) finished.
     FileOp(Result<hefest_fs::ops::Done, String>),
     Loaded {

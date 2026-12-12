@@ -24,6 +24,7 @@ mod files;
 mod find;
 pub(crate) mod git;
 mod input;
+pub(crate) mod lsp;
 pub(crate) mod nav;
 mod run;
 pub(crate) mod session;
@@ -97,6 +98,8 @@ pub struct App {
     brain: brain::BrainState,
     /// Shells found on this machine (looked up when the first terminal opens).
     shells: Option<Vec<hefest_sys::shells::ShellProfile>>,
+    /// Language servers for the open files.
+    lsp: lsp::Lsp,
 }
 
 impl App {
@@ -145,6 +148,7 @@ impl App {
             clipboard,
             recent_file: None,
             shells: None,
+            lsp: lsp::Lsp::default(),
             sessions: session::Sessions::default(),
             agents: agent::Agents::default(),
             brain: brain::BrainState::default(),
@@ -268,6 +272,7 @@ impl App {
         }
         self._watcher = None;
         self.finder = None;
+        self.lsp.reset();
         self.dispatch(Action::WorkspaceOpened);
         self.open_workspace(path);
     }
@@ -290,6 +295,7 @@ impl App {
         self.docs.gc(self.syntax.as_ref());
         self.track_open_files();
         self.update_marks();
+        self.sync_lsp();
         self.track_status();
     }
 

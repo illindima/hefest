@@ -2,8 +2,10 @@
 //! Every field has a default, so an empty file is valid, and unknown keys become warnings
 //! instead of startup failures. [`setup`] describes the tabs and panes a folder opens with.
 
+pub mod lsp;
 pub mod setup;
 
+pub use lsp::LspConfig;
 pub use setup::Setup;
 
 use std::collections::BTreeMap;
@@ -18,6 +20,8 @@ pub struct Config {
     pub terminal: TerminalConfig,
     pub agents: AgentsConfig,
     pub brain: BrainConfig,
+    /// Language servers: errors and warnings in the editor.
+    pub lsp: LspConfig,
     /// The tabs a folder opens with when it has no saved layout (and no `.hefest.yaml`).
     pub setup: Setup,
 }
@@ -305,6 +309,20 @@ agents:
 brain:
   budget_tokens: 1500  # tokens of notes at most when copying the relevant notes
   mcp: true            # give Claude Code agents the brain's tools (`hefest mcp`)
+
+# Language servers check open files: errors and warnings are underlined, F8 goes to the
+# next one. Built in (used when found on PATH): rust-analyzer, typescript-language-server,
+# pyright, gopls, clangd, and more for other languages.
+lsp:
+  enabled: true
+  inline_messages: true  # each problem's message at the end of its line
+  servers: {}
+  # servers:             # per language, as named in the status bar (lowercase)
+  #   python:
+  #     command: pylsp
+  #     args: []
+  #   rust:
+  #     command: ""      # empty: no checking for this language
 
 # The tabs a folder opens with the first time (later its saved layout is used). A
 # folder's own .hefest.yaml with a `setup:` wins over this one.

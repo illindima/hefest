@@ -2,6 +2,7 @@
 //! threads; everything else in Hefest is built on these types.
 
 pub mod agent;
+pub mod diagnostic;
 pub mod files;
 pub mod find;
 pub mod geometry;

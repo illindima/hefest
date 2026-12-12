@@ -1102,3 +1102,71 @@ async fn file_tree_creates_moves_copies_and_deletes() {
     assert!(!root.join("code").exists());
     assert!(!a.index.contains("code/notes.txt"));
 }
+
+#[tokio::test]
+async fn language_server_problems_reach_the_editor() {
+    let (_dir, root) = workspace();
+    let mut a = app(&root);
+    let server = hefest_lsp::fake::Server::start(|_, text| {
+        text.find("oops")
+            .map(|at| {
+                vec![serde_json::json!({
+                    "range": {"start": {"line": 0, "character": at},
+                              "end": {"line": 0, "character": at + 4}},
+                    "severity": 1, "message": "cannot find value `oops`", "source": "rustc"
+                })]
+            })
+            .unwrap_or_default()
+    });
+    let fake = server.clone();
+    a.lsp = lsp::Lsp::with_connect(Box::new(move |spec, root, on_event| {
+        assert_eq!(
+            spec.command, "rust-analyzer",
+            "the built-in server for Rust"
+        );
+        Ok(fake.connect(root, on_event))
+    }));
+    a.open_workspace(root.clone());
+    pump(&mut a, "index", |a| a.indexed).await;
+    a.dispatch(Action::OpenFile {
+        path: root.join("src").join("main.rs"),
+        line: None,
+    });
+    pump(&mut a, "load", |a| editor_text(a).is_some()).await;
+    let info = |a: &App| {
+        a.panes
+            .get(a.state.focused())
+            .and_then(|p| p.status())
+            .map(|s| s.info)
+            .unwrap_or_default()
+    };
+    pump(&mut a, "opened", |_| {
+        server
+            .methods()
+            .contains(&"textDocument/didOpen".to_string())
+    })
+    .await;
+    assert!(!info(&a).contains("error"), "{}", info(&a));
+
+    // Typing a mistake: the server sees the new text and the editor shows the problem.
+    type_keys(&mut a, "o o p s");
+    pump(&mut a, "problem", |a| info(a).contains("1 error")).await;
+    assert!(screen(&mut a).contains("· cannot find value `oops` [rustc]"));
+    type_keys(&mut a, "home f8");
+    assert_eq!(
+        a.state.status.as_ref().unwrap().text,
+        "error: cannot find value `oops` [rustc]"
+    );
+
+    // Saving tells the server; fixing the text clears the problem.
+    type_keys(&mut a, "ctrl+s");
+    pump(&mut a, "save", |_| {
+        server
+            .methods()
+            .contains(&"textDocument/didSave".to_string())
+    })
+    .await;
+    type_keys(&mut a, "ctrl+z");
+    pump(&mut a, "fixed", |a| !info(a).contains("error")).await;
+    assert!(!screen(&mut a).contains("cannot find value"));
+}

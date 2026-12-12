@@ -183,6 +183,8 @@ pub enum PaneMsg {
         path: PathBuf,
         error: String,
     },
+    /// Editor: every problem the language server reports in the shown file.
+    Diagnostics(Arc<Vec<hefest_core::model::diagnostic::Diagnostic>>),
     /// The workspace file index changed.
     Index(Arc<FileIndex>),
     /// A search started; later messages carry this generation.

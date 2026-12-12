@@ -17,7 +17,7 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
  │ ┌───────────────────────────────────────────────────────────────────────┐ │
  │ │ ui        hefest-ui        draws state, turns keys into Actions          │ │
  │ │ adapters  hefest-sys  hefest-fs  hefest-git  hefest-term  hefest-store           │ │
- │ │           hefest-brain     the outside world, behind domain types        │ │
+ │ │           hefest-brain hefest-lsp  the outside world, behind domain types│ │
  │ │ ┌───────────────────────────────────────────────────────────────────┐ │ │
  │ │ │ domain  hefest-core  hefest-editor  hefest-diff                         │ │ │
  │ │ │         plain data and pure functions; no I/O, no threads         │ │ │
@@ -37,6 +37,7 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
 | `hefest-term` | adapter | core, sys | PTYs (ConPTY on Windows), VT emulation, input encoding |
 | `hefest-store` | adapter | — | SQLite: each folder's last layout |
 | `hefest-brain` | adapter | core, sys | Markdown notes, retrieval, context packs, the MCP server |
+| `hefest-lsp` | adapter | core, sys | language server client: starts a server, syncs documents, reports problems |
 | `hefest-ui` | ui | core, editor, diff, term | ratatui rendering, the `Pane` trait and every pane, theme |
 | `hefest` | root | all | CLI, event loop, effect executor, background services |
 
@@ -90,6 +91,7 @@ config/           the YAML schema
 | `hefest-term` | `terminal` (`Terminal::spawn`, the reader and waiter threads, the grid), `input` (keys, paste and mouse to bytes) |
 | `hefest-store` | `Store`: `latest_for(folder)`, `save_state`, `load_state` |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
+| `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `fake` (an in-process server for tests) |
 
 ### hefest-ui
 
@@ -122,6 +124,7 @@ app/
   events.rs      AppMsg and PaneOutcome handling, status timeouts
   session.rs     the folder's saved layout, and its setup
   agent.rs term.rs git.rs brain.rs find.rs nav.rs   one service each
+  lsp.rs files.rs                                  language servers; file operations
 ```
 
 ## 3. Data flow

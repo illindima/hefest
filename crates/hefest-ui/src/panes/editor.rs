@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use hefest_core::model::diagnostic::{self, Diagnostic, Severity};
 use hefest_core::model::git::BlameLine;
 use hefest_core::{Action, Key, Mouse, MouseButton, MouseKind, PaneCommand, PaneKind};
 use hefest_diff::Mark;
@@ -12,7 +13,7 @@ use hefest_editor::syntax::Span as HlSpan;
 use hefest_editor::{Document, Editor, MouseAction, Outcome, PromptKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthChar;
@@ -21,6 +22,39 @@ use crate::pane::{
     GitRequest, LineMarks, Pane, PaneMsg, PaneOutcome, PaneStatus, RenderCtx, Request,
     SharedClipboard,
 };
+use crate::theme::Theme;
+
+/// The color of a problem's severity.
+fn severity_color(t: &Theme, s: Severity) -> Color {
+    match s {
+        Severity::Error => t.error,
+        Severity::Warning => t.warn,
+        Severity::Info => t.info,
+        Severity::Hint => t.dim,
+    }
+}
+
+/// The worst problem covering char `ci` of `line` (`len` chars long). A problem with no
+/// width marks the char it points at, or the last char when it points past the end.
+fn problem_at<'a>(
+    diags: &[&'a Diagnostic],
+    line: usize,
+    ci: usize,
+    len: usize,
+) -> Option<&'a Diagnostic> {
+    let here = (line, ci);
+    diags
+        .iter()
+        .copied()
+        .filter(|d| {
+            if d.start == d.end {
+                d.start == here || (d.start.0 == line && d.start.1 >= len && ci + 1 == len)
+            } else {
+                d.start <= here && here < d.end
+            }
+        })
+        .min_by_key(|d| d.severity)
+}
 
 /// Matches are counted up to this many for the find prompt.
 const COUNT_LIMIT: usize = 10_000;
@@ -70,6 +104,8 @@ pub struct EditorPane {
     /// Blame annotations, shown left of the line numbers while on.
     blame: Option<Arc<Vec<BlameLine>>>,
     blame_on: bool,
+    /// Problems from the language server, sorted by position.
+    diags: Arc<Vec<Diagnostic>>,
 }
 
 /// Width of the blame column, including a space.
@@ -101,7 +137,52 @@ impl EditorPane {
             marks: None,
             blame: None,
             blame_on: false,
+            diags: Arc::default(),
         }
+    }
+
+    /// Moves to the next (or previous) problem after (before) the cursor, wrapping
+    /// around, and shows its whole message in the status line.
+    fn goto_problem(&mut self, doc: &Document, forward: bool) -> PaneOutcome {
+        let here = self.ed.cursor_line_col(doc);
+        // Where the cursor would land: a position past a line's end lands at its end.
+        let rope = doc.text();
+        let land = |d: &Diagnostic| {
+            let line = d.start.0.min(rope.len_lines().saturating_sub(1));
+            (line, d.start.1.min(line_len_without_break(rope.line(line))))
+        };
+        let mut sorted: Vec<((usize, usize), &Diagnostic)> =
+            self.diags.iter().map(|d| (land(d), d)).collect();
+        sorted.sort_by_key(|(at, d)| (*at, d.severity));
+        let target = if forward {
+            sorted
+                .iter()
+                .find(|(at, _)| *at > here)
+                .or_else(|| sorted.first())
+        } else {
+            sorted
+                .iter()
+                .rev()
+                .find(|(at, _)| *at < here)
+                .or_else(|| sorted.last())
+        };
+        let Some(&(_, d)) = target else {
+            return PaneOutcome::Action(Action::SetStatus {
+                text: "No problems in this file".into(),
+                level: hefest_core::StatusLevel::Info,
+            });
+        };
+        self.ed.goto_line(doc, d.start.0, d.start.1);
+        self.reveal = true;
+        let level = match d.severity {
+            Severity::Error => hefest_core::StatusLevel::Error,
+            Severity::Warning => hefest_core::StatusLevel::Warn,
+            Severity::Info | Severity::Hint => hefest_core::StatusLevel::Info,
+        };
+        PaneOutcome::Action(Action::SetStatus {
+            text: format!("{}: {}", d.severity.label(), d.full()),
+            level,
+        })
     }
 
     /// The change mark for a 0-based line.
@@ -575,6 +656,8 @@ impl EditorPane {
         let sel_bg = t.selection_bg;
         let ctrl_glyph = ctx.glyphs.unicode;
         self.cursor = None;
+        let diags = self.diags.clone();
+        let inline = ctx.state.config.lsp.inline_messages;
 
         for row in 0..h {
             let y = area.y + row as u16;
@@ -584,11 +667,20 @@ impl EditorPane {
             }
             // Gutter.
             let num = format!("{:>width$} ", line_idx + 1, width = digits);
-            let gstyle = if line_idx == cursor_line {
+            let line_diags: Vec<&Diagnostic> =
+                diags.iter().filter(|d| d.on_line(line_idx)).collect();
+            let worst = line_diags.iter().copied().min_by_key(|d| d.severity);
+            let mut gstyle = if line_idx == cursor_line {
                 Style::new().fg(t.gutter_active)
             } else {
                 Style::new().fg(t.gutter)
             };
+            // The line number takes the color of the line's worst error or warning.
+            if let Some(w) = worst
+                && w.severity <= Severity::Warning
+            {
+                gstyle = gstyle.fg(severity_color(t, w.severity));
+            }
             if blame_w > 0 {
                 self.draw_blame(line_idx, area.x, y, buf, ctx);
             }
@@ -641,6 +733,13 @@ impl EditorPane {
                     .find(|s| s.start <= byte && byte < s.end)
                 {
                     style = style.patch(t.hl(sp.hl));
+                }
+                if !line_diags.is_empty()
+                    && let Some(d) = problem_at(&line_diags, line_idx, ci, content_len)
+                {
+                    style = style
+                        .add_modifier(Modifier::UNDERLINED)
+                        .underline_color(severity_color(t, d.severity));
                 }
                 let on_current = current
                     .as_ref()
@@ -720,6 +819,24 @@ impl EditorPane {
                 col += w;
                 ci += 1;
                 byte += c.len_utf8();
+            }
+            // The worst problem's message after the line's end, where there is room.
+            if inline
+                && ci >= content_len
+                && let Some(w) = worst
+                && w.severity < Severity::Hint
+            {
+                let from = col.max(scroll_col) + 2;
+                if from + 4 < right {
+                    let x = text_x + (from - scroll_col) as u16;
+                    buf.set_stringn(
+                        x,
+                        y,
+                        format!("{} {}", ctx.glyphs.dot, w.summary()),
+                        right - from,
+                        Style::new().fg(severity_color(t, w.severity)),
+                    );
+                }
             }
             // Cursor (or selection) at end of line.
             let eol = line_char + content_len;
@@ -870,11 +987,16 @@ impl Pane for EditorPane {
                     self.doc = Some(doc.clone());
                     self.error = None;
                     self.count_cache = None;
+                    self.diags = Arc::default();
                 }
                 if let Some(line) = line {
                     self.ed.goto_line(&doc.borrow(), line, col);
                 }
                 self.reveal = true;
+                PaneOutcome::Consumed
+            }
+            PaneMsg::Diagnostics(diags) => {
+                self.diags = diags;
                 PaneOutcome::Consumed
             }
             PaneMsg::Marks { marks, .. } => {
@@ -916,6 +1038,9 @@ impl Pane for EditorPane {
                 self.ed.redo(&mut doc);
             }
             PaneCommand::SelectAll => self.ed.select_all(&doc),
+            PaneCommand::NextProblem | PaneCommand::PrevProblem => {
+                return self.goto_problem(&doc, cmd == PaneCommand::NextProblem);
+            }
             PaneCommand::CopyMode
             | PaneCommand::SendPrefix
             | PaneCommand::Clear
@@ -959,6 +1084,18 @@ impl Pane for EditorPane {
             doc.line_ending.label(),
             doc.indent.label()
         ));
+        let (errors, warnings, _) = diagnostic::counts(&self.diags);
+        let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        match (errors, warnings) {
+            (0, 0) => {}
+            (e, 0) => info.push_str(&format!(" · {}", plural(e, "error"))),
+            (0, w) => info.push_str(&format!(" · {}", plural(w, "warning"))),
+            (e, w) => info.push_str(&format!(
+                " · {}, {}",
+                plural(e, "error"),
+                plural(w, "warning")
+            )),
+        }
         match doc.lang {
             Some(lang) if doc.highlighting_disabled() => {
                 info.push_str(&format!(" · {} (large file: no highlighting)", lang.name()));
@@ -1177,5 +1314,90 @@ mod tests {
         assert_eq!(printable('\u{1b}', false), "?");
         assert_eq!(printable('\u{7f}', false), "?");
         assert_eq!(printable('é', false), "é");
+    }
+
+    fn problem(
+        start: (usize, usize),
+        end: (usize, usize),
+        severity: Severity,
+        msg: &str,
+    ) -> Diagnostic {
+        Diagnostic {
+            start,
+            end,
+            severity,
+            message: msg.into(),
+            source: Some("rustc".into()),
+            code: None,
+        }
+    }
+
+    #[test]
+    fn problems_are_underlined_colored_and_explained() {
+        let mut p = pane("let x = 1;\nfoo();\nok\n", "a.rs");
+        p.on_message(PaneMsg::Diagnostics(Arc::new(vec![
+            problem((0, 4), (0, 5), Severity::Error, "mismatched types\nmore"),
+            problem((1, 99), (1, 99), Severity::Warning, "unused result"),
+            problem((2, 0), (2, 2), Severity::Hint, "a hint"),
+        ])));
+        let theme = crate::theme::Theme::new(hefest_core::config::ThemeName::Dark, true);
+        let buf = draw(&mut p, 60, 4);
+        let text_x = row(&buf, 0).find("let").unwrap() as u16;
+        let x_cell = &buf[(text_x + 4, 0)];
+        assert!(x_cell.modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(x_cell.underline_color, theme.error);
+        assert!(!buf[(text_x, 0)].modifier.contains(Modifier::UNDERLINED));
+        assert!(
+            row(&buf, 0).contains("let x = 1;  · mismatched types [rustc]"),
+            "{:?}",
+            row(&buf, 0)
+        );
+        // The line number shows the worst problem's color.
+        let digit = row(&buf, 0).find('1').unwrap() as u16;
+        assert_eq!(buf[(digit, 0)].fg, theme.error);
+        // A point past the line's end marks its last char.
+        let last = &buf[(text_x + 5, 1)];
+        assert_eq!(last.symbol(), ";");
+        assert_eq!(last.underline_color, theme.warn);
+        assert!(row(&buf, 1).contains("· unused result"));
+        // Hints are underlined quietly, without a message or a colored number.
+        assert!(buf[(text_x, 2)].modifier.contains(Modifier::UNDERLINED));
+        assert!(!row(&buf, 2).contains("a hint"));
+        assert_eq!(
+            p.status()
+                .unwrap()
+                .info
+                .matches("1 error, 1 warning")
+                .count(),
+            1
+        );
+
+        // F8 goes from problem to problem, wrapping, and explains each in the status line.
+        let status = |out: PaneOutcome| match out {
+            PaneOutcome::Action(Action::SetStatus { text, .. }) => text,
+            other => panic!("{other:?}"),
+        };
+        let at = |p: &EditorPane| p.ed.cursor_line_col(&p.doc.as_ref().unwrap().borrow());
+        assert_eq!(
+            status(p.command(PaneCommand::NextProblem)),
+            "error: mismatched types more [rustc]"
+        );
+        assert_eq!(at(&p), (0, 4));
+        assert!(status(p.command(PaneCommand::NextProblem)).starts_with("warning: unused"));
+        assert_eq!(at(&p).0, 1);
+        p.command(PaneCommand::NextProblem);
+        assert_eq!(at(&p), (2, 0));
+        p.command(PaneCommand::NextProblem);
+        assert_eq!(at(&p), (0, 4), "wraps to the first");
+        p.command(PaneCommand::PrevProblem);
+        assert_eq!(at(&p), (2, 0), "and back to the last");
+
+        // A clean file says so.
+        p.on_message(PaneMsg::Diagnostics(Arc::default()));
+        assert_eq!(
+            status(p.command(PaneCommand::NextProblem)),
+            "No problems in this file"
+        );
+        assert!(!p.status().unwrap().info.contains("error"));
     }
 }
