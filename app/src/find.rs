@@ -175,8 +175,7 @@ impl Workspace {
         self.job(
             move || {
                 let text = open.or_else(|| {
-                    let small = std::fs::metadata(&of).is_ok_and(|m| m.len() <= MAX_PREVIEW);
-                    let bytes = small.then(|| std::fs::read(&of).ok()).flatten()?;
+                    let bytes = hefest_sys::files::read(&of, MAX_PREVIEW).ok()?;
                     Some(String::from_utf8_lossy(&bytes).into_owned())
                 });
                 text.map_or(vec![], |text| lines(&of, &text))

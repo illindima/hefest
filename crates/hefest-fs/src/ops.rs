@@ -1,12 +1,12 @@
 //! File operations inside the workspace: create, delete, move (rename) and copy.
 //!
-//! Every path is workspace-relative, with `/` (or `\`) separators. Paths must stay inside
+//! Every path is workspace-relative, with `/` separators (or `\`, on Windows). Paths must stay inside
 //! the workspace (no absolute paths, no `..`), the workspace itself is never a target,
 //! and nothing is ever overwritten. Each operation returns the changes it made, in the
 //! watcher's terms, so callers can update the file index without waiting for the watcher.
 
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, is_separator};
 
 use crate::watcher::FsChange;
 
@@ -40,14 +40,20 @@ fn exists(rel: &str) -> io::Error {
     )
 }
 
+/// What someone typed.
 fn resolve(root: &Path, text: &str) -> io::Result<Target> {
-    let text = text.trim();
-    let dir = text.ends_with(['/', '\\']);
-    if text.starts_with(['/', '\\']) || Path::new(text).is_absolute() {
+    named(root, text.trim())
+}
+
+/// Exactly this path: a name may begin or end with a space, or have a `\` on Unix, and must not
+/// be taken for the file beside it that has none.
+fn named(root: &Path, text: &str) -> io::Result<Target> {
+    let dir = text.ends_with(is_separator);
+    if text.starts_with(is_separator) || Path::new(text).is_absolute() {
         return Err(invalid("Use a path inside the workspace"));
     }
     let mut parts = Vec::new();
-    for part in text.split(['/', '\\']).filter(|p| !p.is_empty()) {
+    for part in text.split(is_separator).filter(|p| !p.is_empty()) {
         let mut comps = Path::new(part).components();
         match (comps.next(), comps.next()) {
             (Some(Component::Normal(_)), None) => parts.push(part),
@@ -107,7 +113,7 @@ pub fn create(root: &Path, text: &str) -> io::Result<Done> {
 
 /// Deletes a file, or a folder with everything in it.
 pub fn delete(root: &Path, rel: &str) -> io::Result<Done> {
-    let t = resolve(root, rel)?;
+    let t = named(root, rel)?;
     let meta = std::fs::symlink_metadata(&t.abs)?;
     if meta.is_dir() {
         std::fs::remove_dir_all(&t.abs)?;
@@ -153,7 +159,7 @@ fn changes_for(rel: String, is_dir: bool) -> FsChange {
 
 /// Moves (renames) a file or folder.
 pub fn rename(root: &Path, from: &str, to: &str) -> io::Result<Done> {
-    let from = resolve(root, from)?;
+    let from = named(root, from)?;
     let is_dir = std::fs::symlink_metadata(&from.abs)?.is_dir();
     let to = destination(root, &from, to)?;
     std::fs::rename(&from.abs, &to.abs)?;
@@ -167,7 +173,7 @@ pub fn rename(root: &Path, from: &str, to: &str) -> io::Result<Done> {
 
 /// Copies a file, or a folder with everything in it.
 pub fn copy(root: &Path, from: &str, to: &str) -> io::Result<Done> {
-    let from = resolve(root, from)?;
+    let from = named(root, from)?;
     let is_dir = std::fs::symlink_metadata(&from.abs)?.is_dir();
     let to = destination(root, &from, to)?;
     if is_dir {
@@ -321,5 +327,21 @@ mod tests {
         assert_eq!(read(root, "lib/inner/two.rs"), "2");
         assert!(copy(root, "lib", "lib/inner/").is_err());
         assert!(copy(root, "lib/one.rs", "lib/one_copy.rs").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_odd_name_is_not_taken_for_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        for name in ["src/a", "src\\", "a.txt", "a.txt "] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        delete(root, "src\\").unwrap();
+        delete(root, "a.txt ").unwrap();
+        assert_eq!(read(root, "src/a"), "src/a");
+        assert_eq!(read(root, "a.txt"), "a.txt");
+        assert!(!root.join("src\\").exists() && !root.join("a.txt ").exists());
     }
 }

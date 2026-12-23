@@ -102,6 +102,7 @@ actions!(
         CloneRepo,
         RefreshGit,
         Blame,
+        TrustFolder,
         OpenSetup,
         CreateSetup,
         ToggleFullScreen,

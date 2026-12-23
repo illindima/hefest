@@ -21,6 +21,7 @@ use hefest_lsp::client::OnEvent;
 use hefest_lsp::position::{char_col, unit_col};
 use hefest_lsp::servers::{self, Fix, Launch};
 use hefest_lsp::{Answer, Client, Encoding, Event, Pos, RawDiagnostic};
+use hefest_sys::files::SMALL;
 use hefest_ui::PaneMsg;
 
 use super::App;
@@ -124,6 +125,10 @@ pub struct Lsp {
     /// What each editor pane knows of its servers: whether to suggest, and their signs.
     tuned: HashMap<PaneId, (bool, String)>,
     pub(super) offered: Offered,
+    /// Something was not started because the folder is not trusted.
+    pub(super) held: bool,
+    /// Counts the resets: what servers from before one still say is dropped.
+    run: u64,
     connect: Option<Connect>,
 }
 
@@ -176,6 +181,7 @@ impl Lsp {
             connect,
             // Late answers must not be taken for new ones.
             token: self.token,
+            run: self.run + 1,
             ..Lsp::default()
         };
     }
@@ -253,7 +259,10 @@ impl App {
                     }
                     hefest_sys::shells::which(program)
                 },
+                &root,
+                self.trusted == Some(true),
             );
+            self.lsp.held |= plan.held;
             for m in plan.missing {
                 if self.lsp.skipped.insert(m.what) {
                     self.set_status(m.text, StatusLevel::Info);
@@ -298,6 +307,7 @@ impl App {
         }
         self.push_problems();
         self.tune_typing();
+        self.ask_trust_if_needed();
     }
 
     /// Lets editors know what their files' servers can do.
@@ -328,9 +338,10 @@ impl App {
             return false;
         }
         let tx = self.msg_tx.clone();
-        let server_id = launch.id.clone();
+        let (server_id, run) = (launch.id.clone(), self.lsp.run);
         let on_event: OnEvent = Box::new(move |event| {
             let _ = tx.send(AppMsg::Lsp {
+                run,
                 server: server_id.clone(),
                 event,
             });
@@ -365,7 +376,10 @@ impl App {
         }
     }
 
-    pub(super) fn on_lsp(&mut self, server: String, event: Event) {
+    pub(super) fn on_lsp(&mut self, run: u64, server: String, event: Event) {
+        if run != self.lsp.run {
+            return;
+        }
         match event {
             Event::Answered { token, answer } => self.on_answer(token, answer),
             Event::Diagnostics {
@@ -645,9 +659,10 @@ impl App {
         word: String,
         here: Location,
         encoding: Encoding,
-        places: Vec<(PathBuf, Pos)>,
+        mut places: Vec<(PathBuf, Pos)>,
     ) {
         let root = self.index.root().to_path_buf();
+        places.retain(|(p, _)| !hefest_lsp::uri::elsewhere(p, &root));
         // Open files as they are now; the rest from disk.
         let open: HashMap<PathBuf, String> = places
             .iter()
@@ -659,7 +674,7 @@ impl App {
                 .into_iter()
                 .map(|(path, pos)| {
                     let text = open.get(&path).cloned();
-                    let text = text.or_else(|| std::fs::read_to_string(&path).ok());
+                    let text = text.or_else(|| hefest_sys::files::read_text(&path, SMALL).ok());
                     let text = text.unwrap_or_default();
                     let line = text.lines().nth(pos.line as usize).unwrap_or_default();
                     let col = char_col(line, pos.character, encoding);

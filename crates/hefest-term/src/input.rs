@@ -102,8 +102,9 @@ pub fn encode_key(key: Key, mode: TermMode) -> Vec<u8> {
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        // A paste must not be able to end the bracket early.
-        let inner = normalized.replace("\x1b[201~", "");
+        // A paste must not be able to end the bracket early, or to press keys such as ctrl+c.
+        let text = |c: &char| !c.is_control() || matches!(c, '\t' | '\r');
+        let inner: String = normalized.chars().filter(text).collect();
         format!("\x1b[200~{inner}\x1b[201~").into_bytes()
     } else {
         normalized.into_bytes()
@@ -218,10 +219,20 @@ mod tests {
     #[test]
     fn paste_is_bracketed_on_request() {
         assert_eq!(encode_paste("a\nb", TermMode::NONE), b"a\rb");
-        assert_eq!(
-            encode_paste("x\x1b[201~y", TermMode::BRACKETED_PASTE),
-            b"\x1b[200~xy\x1b[201~"
-        );
+        // Nothing in it ends the bracket, also not what is left when a part is taken out.
+        for text in [
+            "x\x1b[201~y",
+            "x\x1b[20\x1b[201~1~y",
+            "x\u{9b}201~y",
+            "x\x03y",
+        ] {
+            let sent = String::from_utf8(encode_paste(text, TermMode::BRACKETED_PASTE)).unwrap();
+            let inner = sent.strip_prefix("\x1b[200~").unwrap();
+            let inner = inner.strip_suffix("\x1b[201~").unwrap();
+            assert!(!inner.contains(char::is_control), "{inner:?}");
+        }
+        let kept = encode_paste("a\tb\r\nc", TermMode::BRACKETED_PASTE);
+        assert_eq!(kept, b"\x1b[200~a\tb\rc\x1b[201~");
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub use status::parse_porcelain_v2;
 
 use std::path::{Path, PathBuf};
 
+use hefest_sys::files::LARGE;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitError {
     #[error("git is not installed or not on PATH")]
@@ -29,6 +31,8 @@ pub enum GitError {
     Io(String),
     #[error("cancelled")]
     Cancelled,
+    #[error("git could run programs this folder's own settings name: trust the folder first")]
+    Untrusted,
     #[error("{0}")]
     Gix(String),
 }
@@ -70,19 +74,41 @@ impl Repo {
     /// Finds the repository containing `path`. `Ok(None)` when there is none, or it is
     /// bare (Hefest needs a work tree).
     pub fn discover(path: &Path) -> Result<Option<Repo>> {
+        Self::discover_as(path, true)
+    }
+
+    /// With `trusted` false, nothing that the repository's own settings name is run: filters,
+    /// hooks, a file monitor, helpers. It can be looked at; the rest is [`GitError::Untrusted`].
+    pub fn discover_as(path: &Path, trusted: bool) -> Result<Option<Repo>> {
         // "No repository here" is an answer, not an error; anything failing after a
         // repository was found is.
         if gix::discover::upwards(path).is_err() {
             return Ok(None);
         }
-        let repo = gix::discover(path).map_err(GitError::gix)?;
+        let repo = if trusted {
+            gix::discover(path).map_err(GitError::gix)?
+        } else {
+            let users = |m: &gix::config::file::Metadata| {
+                m.source.kind() != gix::config::source::Kind::Repository
+            };
+            let look = Default::default();
+            gix::ThreadSafeRepository::discover_opts(path, look, |o, _| {
+                o.filter_config_section(users)
+            })
+            .map_err(GitError::gix)?
+            .to_thread_local()
+        };
         let Some(workdir) = repo.workdir() else {
             return Ok(None);
         };
         let workdir = dunce_canonical(workdir);
         let git_dir = dunce_canonical(repo.git_dir());
         Ok(Some(Repo {
-            cli: Cli::new(&workdir),
+            cli: if trusted {
+                Cli::new(&workdir)
+            } else {
+                Cli::new(&workdir).untrusted()
+            },
             workdir,
             git_dir,
             inner: repo.into_sync(),
@@ -127,7 +153,7 @@ impl Repo {
     pub fn read(&self, rel: &str, version: Version) -> Result<Option<Vec<u8>>> {
         let repo = self.local();
         match version {
-            Version::Worktree => match std::fs::read(self.abs(rel)) {
+            Version::Worktree => match hefest_sys::files::read(&self.abs(rel), LARGE) {
                 Ok(b) => Ok(Some(b)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(GitError::Io(e.to_string())),

@@ -21,6 +21,7 @@ use hefest_core::{
     StatusLevel,
 };
 use hefest_git::{Repo, Version};
+use hefest_sys::files::{LARGE, read};
 use hefest_ui::{DiffContent, GitInfo, GitRequest, LineMarks, PaneMsg};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -186,9 +187,9 @@ impl App {
     pub(super) fn discover_repo(&mut self, root: PathBuf) {
         self.git = GitService::default();
         self.dispatch(Action::SetGitSummary(None));
-        let tx = self.msg_tx.clone();
+        let (tx, trusted) = (self.msg_tx.clone(), self.trusted == Some(true));
         tokio::task::spawn_blocking(move || {
-            let repo = match Repo::discover(&root) {
+            let repo = match Repo::discover_as(&root, trusted) {
                 Ok(r) => r.map(Arc::new),
                 Err(e) => {
                     tracing::warn!("git: {e}");
@@ -235,6 +236,14 @@ impl App {
     }
 
     pub(super) fn on_git(&mut self, reply: GitReply) {
+        let refused = self.git.repo.as_ref().is_some_and(|r| r.cli().refused());
+        self.take_git(reply);
+        if refused && self.state.mode == hefest_core::Mode::Normal {
+            self.ask_trust();
+        }
+    }
+
+    fn take_git(&mut self, reply: GitReply) {
         match reply {
             GitReply::Repo(repo) => {
                 self.git.repo = repo;
@@ -684,7 +693,7 @@ impl App {
                     },
                     Err(e) => DiffContent::Error(e.to_string()),
                 },
-                DiffTarget::Conflicts(path) => match std::fs::read(r.abs(&path)) {
+                DiffTarget::Conflicts(path) => match read(&r.abs(&path), LARGE) {
                     Ok(bytes) => DiffContent::Conflicts {
                         text: String::from_utf8_lossy(&bytes).into_owned(),
                         path,
@@ -851,7 +860,10 @@ impl App {
                     text: dest.display().to_string(),
                 });
             }
-            PromptKind::CloneDest { url } => self.clone_repo(url, expand_home(&text)),
+            PromptKind::CloneDest { url } => {
+                let to = self.index.root().join(expand_home(&text));
+                self.clone_repo(url, to)
+            }
             PromptKind::NewBranch => {
                 self.git_op(move |r| {
                     r.create_branch(&text)
@@ -872,7 +884,7 @@ impl App {
             PromptKind::TerminalShell => self.new_terminal_with(text),
             PromptKind::AgentName => self.new_agent_named(text),
             PromptKind::OpenFolder => {
-                let path = expand_home(&text);
+                let path = self.index.root().join(expand_home(&text));
                 match dunce::canonicalize(&path) {
                     Ok(p) if p.is_dir() => self.dispatch(Action::OpenWorkspace(p)),
                     Ok(_) => self.set_status(

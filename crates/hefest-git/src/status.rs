@@ -12,6 +12,8 @@ impl Repo {
     pub fn status(&self) -> Result<Status> {
         match self.status_gix() {
             Ok(s) => Ok(s),
+            // The CLI would run what the repository's settings name.
+            Err(e) if !self.cli().trusted() => Err(e),
             Err(e) => {
                 tracing::warn!("gix status failed, using the git CLI: {e}");
                 self.status_cli()

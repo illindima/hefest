@@ -216,6 +216,7 @@ impl Repo {
     pub fn blame(&self, rel: &str) -> Result<Vec<BlameLine>> {
         Ok(parse_blame(&self.cli().run([
             "blame",
+            "--no-textconv",
             "--porcelain",
             "--",
             rel,

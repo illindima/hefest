@@ -345,12 +345,17 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
                 state.mode = Mode::Normal;
             }
         }
-        Action::Choose(choose) => state.mode = Mode::Choose(choose),
+        Action::Choose(choose) => {
+            // A list that took a while to make does not take the place of a waiting question.
+            if !matches!(&state.mode, Mode::Choose(c) if c.cancel.is_some()) {
+                state.mode = Mode::Choose(choose);
+            }
+        }
         Action::ChooseKey(key) => {
             if let Mode::Choose(c) = &mut state.mode {
                 match c.key(key) {
                     Chosen::Not => {}
-                    Chosen::Cancel => state.mode = Mode::Normal,
+                    Chosen::Cancel => return update(state, Action::CloseChoose),
                     Chosen::Run(i) => return update(state, Action::ChooseRun(i)),
                 }
             }
@@ -365,8 +370,12 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
         }
         Action::CloseChoose => {
-            if matches!(state.mode, Mode::Choose(_)) {
+            if let Mode::Choose(c) = &mut state.mode {
+                let cancel = c.cancel.take();
                 state.mode = Mode::Normal;
+                if let Some(action) = cancel {
+                    return update(state, *action);
+                }
             }
         }
         Action::Task(what) => fx.push(Effect::Task(what)),
@@ -419,6 +428,9 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::SaveLayout => fx.push(Effect::SaveLayout(state.snapshot())),
         Action::LoadLayout => fx.push(Effect::LoadLayout),
         Action::OpenSetup => fx.push(Effect::OpenSetup),
+        Action::AnswerSetup(answer) => fx.push(Effect::AnswerSetup(answer)),
+        Action::AskTrust => fx.push(Effect::AskTrust),
+        Action::Trust(yes) => fx.push(Effect::Trust(yes)),
         Action::CreateSetup => fx.push(Effect::CreateSetup),
         Action::SetFolder(folder) => state.folder = Some(folder),
         Action::ApplyLayout(snap) => match snap.validate() {

@@ -211,7 +211,7 @@ fn definitions(
         }
         let text = match open.get(&path) {
             Some(t) => t.clone(),
-            None => match std::fs::read(&path) {
+            None => match hefest_sys::files::read(&path, hefest_sys::files::LARGE) {
                 Ok(b) => String::from_utf8_lossy(&b).into_owned(),
                 Err(_) => continue,
             },

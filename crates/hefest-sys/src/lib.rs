@@ -9,6 +9,7 @@ pub mod paths;
 pub mod process;
 pub mod shells;
 pub mod terminal;
+pub mod trust;
 
 pub use caps::Capabilities;
 pub use paths::Paths;

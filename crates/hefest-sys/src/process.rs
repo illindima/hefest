@@ -15,7 +15,33 @@ pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    cmd.envs(NOT_FROM_HERE.iter().copied());
     cmd
+}
+
+/// Windows' own shell looks for programs in the working folder before `PATH`, and what npm
+/// installs starts `node` through it: in a cloned project that may be anyone's `node.exe`.
+/// This turns that off.
+pub const NOT_FROM_HERE: &[(&str, &str)] = if cfg!(windows) {
+    &[("NoDefaultCurrentDirectoryInExePath", "1")]
+} else {
+    &[]
+};
+
+/// Leaves the folder Hefest was started in, on Windows: libraries are looked for in the working
+/// folder too, and a cloned project may bring its own `conpty.dll`. Relative paths have to be
+/// made whole before.
+pub fn leave_folder() {
+    if !cfg!(windows) {
+        return;
+    }
+    let own = std::env::current_exe().ok();
+    let own = own.and_then(|e| e.parent().map(Path::to_path_buf));
+    let system = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
+    let mut places = [system, own].into_iter().flatten();
+    if !places.any(|p| p.is_absolute() && std::env::set_current_dir(p).is_ok()) {
+        tracing::warn!("the working folder stays the one Hefest was started in");
+    }
 }
 
 /// A command that runs `script` with the system shell: `sh -c` on Unix, `cmd /C` on

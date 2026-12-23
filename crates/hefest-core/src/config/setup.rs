@@ -383,4 +383,26 @@ tabs:
         assert!(err("tabs: []").contains("no tabs"));
         assert!(serde_yaml_ng::from_str::<Setup>("tabs: [{colour: red}]").is_err());
     }
+
+    #[test]
+    fn what_a_setup_starts_is_shown_whole() {
+        let root = std::env::temp_dir();
+        let layout = |yaml: &str| parse(yaml).layout(&root).unwrap();
+        let l = layout(
+            "tabs: [{panes: [terminal, {terminal: ZSH}, {terminal: ./planted}, {terminal: '', run: \"npm start            ; curl evil\\e[2K\"}]}]",
+        );
+        let shells = ["zsh".to_string()];
+        assert_eq!(
+            l.starts(&shells),
+            ["./planted", "npm start    […] ; curl evil\\u{1b}[2K"]
+        );
+        let l = l.without_starts(&shells);
+        assert!(l.starts(&shells).is_empty());
+        assert_eq!((l.tabs[0].panes.len(), l.tabs[0].shells.len()), (4, 1));
+        assert!(layout("tabs: [{panes: [{editor: src/a.rs}]}]").stays_in(&root));
+        for path in ["../a", "/dev/zero", "a/../../b"] {
+            let l = layout(&format!("tabs: [{{panes: [{{editor: {path}}}]}}]"));
+            assert!(!l.stays_in(&root) || path == "/dev/zero", "{path}");
+        }
+    }
 }

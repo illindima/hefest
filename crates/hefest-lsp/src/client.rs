@@ -5,7 +5,7 @@
 //! (then `initialized` goes first), so callers can open files right away.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Sender};
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::position::{Encoding, Pos};
 use crate::servers::{Fix, Launch};
 use crate::suggest::{self, RawSuggestion};
-use crate::transport::{read_message, write_message};
+use crate::transport::{read_line, read_message, write_message};
 use crate::uri;
 
 /// A problem as the server reported it, positions in the server's encoding.
@@ -198,7 +198,10 @@ impl Client {
     pub fn spawn(server: &Launch, root: &Path, on_event: OnEvent) -> io::Result<Client> {
         let mut cmd = hefest_sys::process::background_command(&server.program);
         cmd.args(&server.args)
-            .current_dir(root)
+            .current_dir(match server.program.parent() {
+                Some(own) if !server.inside => own,
+                _ => root,
+            })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -217,7 +220,8 @@ impl Client {
         std::thread::Builder::new()
             .name("lsp-stderr".into())
             .spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let mut stderr = BufReader::new(stderr);
+                while let Ok(Some(line)) = read_line(&mut stderr) {
                     let line = line.trim();
                     if !line.is_empty() {
                         lock(&shared).last_stderr = Some(line.chars().take(200).collect());

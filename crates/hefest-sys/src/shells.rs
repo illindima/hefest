@@ -30,7 +30,30 @@ pub fn which(program: &str) -> Option<PathBuf> {
         return direct.is_file().then(|| direct.to_path_buf());
     }
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|dir| which_in(&dir, program))
+    which_on(&path, program)
+}
+
+/// An entry that is empty or relative means the folder Hefest was started in, which may be
+/// anyone's: such entries do not count.
+fn which_on(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {
+    let mut dirs = std::env::split_paths(path).filter(|dir| dir.is_absolute());
+    dirs.find_map(|dir| which_in(&dir, program))
+}
+
+/// A path as a word to type into a shell; none if its name could do something there: be typed
+/// as a key, or run.
+pub fn quoted(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    if text.chars().any(char::is_control) {
+        return None;
+    }
+    if !cfg!(windows) {
+        return Some(format!("'{}'", text.replace('\'', r"'\''")));
+    }
+    // One that Windows' own shell and PowerShell both take: only these mean something in it.
+    let curly = |c| ('\u{2018}'..='\u{201f}').contains(&c);
+    let bad = text.chars().any(|c| curly(c) || "\"%$`!".contains(c));
+    (!bad).then(|| format!("\"{text}\""))
 }
 
 /// The program of that name in `dir`, with the endings Windows knows programs by.
@@ -208,6 +231,33 @@ mod tests {
         assert_eq!(
             find_profile(&profiles, &first.name.to_uppercase()),
             Some(first.clone())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn programs_are_not_looked_for_in_the_working_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        // Tests run in the crate's folder.
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let name = dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let program = dir.path().join("planted");
+        std::fs::write(&program, "").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let whole = std::fs::canonicalize(dir.path()).unwrap();
+        for relative in [&*name, &format!("./{name}"), &format!(":{name}:.")] {
+            assert_eq!(which_on(relative.as_ref(), "planted"), None, "{relative}");
+        }
+        let both = format!("{name}:{}", whole.display());
+        assert_eq!(
+            which_on(both.as_ref(), "planted"),
+            Some(whole.join("planted"))
         );
     }
 }

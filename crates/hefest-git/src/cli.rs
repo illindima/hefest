@@ -1,9 +1,11 @@
 //! Running the `git` executable: plain commands, commands with stdin, and long-running
 //! network commands whose progress lines are streamed.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -12,13 +14,60 @@ use crate::GitError;
 #[derive(Debug, Clone)]
 pub struct Cli {
     workdir: PathBuf,
+    trusted: bool,
+    refused: Arc<AtomicBool>,
 }
+
+/// What git may do in a repository the user has not trusted: only look, and only where
+/// [`Cli::command`] can keep it from running what the repository's own settings name.
+const READS: &[&[&str]] = &[
+    &["log"],
+    &["show"],
+    &["for-each-ref"],
+    &["rev-parse"],
+    &["remote"],
+    &["stash", "list"],
+    &["worktree", "list"],
+];
+
+/// Settings that would have a look at the repository run a program.
+const QUIET: &[&str] = &[
+    "core.fsmonitor=false",
+    "log.showSignature=false",
+    "safe.bareRepository=explicit",
+];
 
 impl Cli {
     pub fn new(workdir: impl Into<PathBuf>) -> Self {
         Self {
             workdir: workdir.into(),
+            trusted: true,
+            refused: Arc::default(),
         }
+    }
+
+    /// Runs nothing that the repository's own settings name: what would is refused.
+    pub fn untrusted(mut self) -> Self {
+        self.trusted = false;
+        self
+    }
+
+    pub fn trusted(&self) -> bool {
+        self.trusted
+    }
+
+    /// Whether something was refused since this was last asked.
+    pub fn refused(&self) -> bool {
+        self.refused.swap(false, Ordering::Relaxed)
+    }
+
+    fn allowed(&self, args: &[OsString]) -> Result<(), GitError> {
+        let reads = |r: &&[&str]| args.len() >= r.len() && r.iter().zip(args).all(|(r, a)| a == r);
+        if self.trusted || READS.iter().any(reads) {
+            return Ok(());
+        }
+        self.refused.store(true, Ordering::Relaxed);
+        Err(GitError::Untrusted)
     }
 
     pub fn workdir(&self) -> &Path {
@@ -34,9 +83,14 @@ impl Cli {
         S: AsRef<std::ffi::OsStr>,
     {
         let mut cmd = hefest_sys::process::background_command("git");
-        cmd.arg("-C")
-            .arg(&self.workdir)
-            .args(["-c", "color.ui=false", "-c", "core.quotepath=false"])
+        cmd.arg("-C").arg(&self.workdir);
+        if !self.trusted {
+            cmd.args(QUIET.iter().flat_map(|q| ["-c", q]))
+                // A missing object would be fetched the way the repository says.
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "none");
+        }
+        cmd.args(["-c", "color.ui=false", "-c", "core.quotepath=false"])
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
@@ -65,6 +119,8 @@ impl Cli {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
+        let args = strings(args);
+        self.allowed(&args)?;
         let mut cmd = self.command(args);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         if input.is_some() {
@@ -100,6 +156,8 @@ impl Cli {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
+        let args = strings(args);
+        self.allowed(&args)?;
         let mut cmd = self.command(args);
         if std::env::var_os("GIT_SSH_COMMAND").is_none() && !self.has_ssh_command() {
             // ssh would otherwise ask for a password or host confirmation on the terminal.
@@ -192,6 +250,10 @@ impl Cli {
         self.run(["config", "--get", "core.sshCommand"])
             .is_ok_and(|s| !s.trim().is_empty())
     }
+}
+
+fn strings<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> Vec<OsString> {
+    args.into_iter().map(|a| a.as_ref().into()).collect()
 }
 
 fn spawn_error(e: std::io::Error) -> GitError {

@@ -41,7 +41,10 @@ fn main() -> ExitCode {
         Err(e) => {
             restore_terminal();
             tracing::error!("fatal: {e:#}");
-            eprintln!("hefest: {e:#}");
+            // It may have words of a plugin or a project in it.
+            let text = format!("{e:#}");
+            let lines: Vec<String> = text.lines().map(plugins::seen).collect();
+            eprintln!("hefest: {}", lines.join("\n"));
             ExitCode::FAILURE
         }
     }
@@ -151,6 +154,8 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
 
     let workspace = resolve_workspace(args.workspace.as_deref())?;
     let open_tree = args.workspace.is_some();
+    paths.make_private();
+    hefest_sys::process::leave_folder();
     let mut state = AppState::new(config, keymap);
     state.plugins = plugins;
     state.full_keyboard = full_keyboard;
@@ -192,6 +197,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
     };
     let result = runtime.block_on(async {
         let mut app = App::new(state, theme, glyphs, paths.layout_file());
+        app.set_trust_file(hefest_sys::trust::file(&paths.data_dir));
         app.set_recent_file(paths.data_dir.join("recent.json"));
         let check =
             (check_updates && args.mode == Mode::Run).then(|| paths.state_dir.join("update.json"));

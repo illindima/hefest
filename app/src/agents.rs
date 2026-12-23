@@ -378,6 +378,8 @@ impl Workspace {
             }
         }
         let mut env = vec![("HEFEST_AGENT_PANE".to_string(), id.to_string())];
+        let own = hefest_sys::process::NOT_FROM_HERE.iter();
+        env.extend(own.map(|(k, v)| (k.to_string(), v.to_string())));
         if let Some(dir) = &self.agents.dir {
             std::fs::create_dir_all(dir).map_err(|e| format!("Cannot follow the agent: {e}"))?;
             let events = dir.join(format!("{id}.jsonl"));

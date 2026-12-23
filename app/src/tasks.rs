@@ -4,6 +4,7 @@ use gpui::{Context, Entity, Window};
 use hefest_core::model::task::{Task, What};
 use hefest_core::plugin::TestQuery;
 use hefest_editor::test_at::test_at;
+use hefest_sys::files::{SMALL, read_text};
 
 use crate::panes::Item;
 use crate::picker::{Choice, Source};
@@ -57,7 +58,7 @@ impl Workspace {
         let last = self.started.last.clone();
         let (index, plugins) = (self.index.clone(), self.plugins.clone());
         let find = move || {
-            let read = |rel: &str| std::fs::read_to_string(index.abs(rel)).ok();
+            let read = |rel: &str| read_text(&index.abs(rel), SMALL).ok();
             let at = |query: &TestQuery| {
                 let (lang, text, at) = text.as_ref()?;
                 test_at(query, *lang, text, *at)

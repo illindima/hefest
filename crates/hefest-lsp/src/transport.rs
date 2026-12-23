@@ -1,24 +1,36 @@
 //! LSP framing: `Content-Length: N\r\n\r\n` then N bytes of JSON.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 use serde_json::Value;
 
 /// The largest message accepted (a server gone wrong must not exhaust memory).
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
+/// The longest line of a header, or of what a server logs, that is kept.
+const MAX_LINE: u64 = 64 * 1024;
+
+/// Reads a line, or the first part of one that is too long. `Ok(None)` at the end.
+pub fn read_line(r: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let n = r.by_ref().take(MAX_LINE).read_until(b'\n', &mut line)?;
+    Ok((n > 0).then(|| String::from_utf8_lossy(&line).into_owned()))
+}
+
 /// Reads one message. `Ok(None)` at a clean end of stream.
 pub fn read_message(r: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut length: Option<usize> = None;
-    let mut line = String::new();
     loop {
-        line.clear();
-        if r.read_line(&mut line)? == 0 {
+        let Some(line) = read_line(r)? else {
             return if length.is_none() {
                 Ok(None)
             } else {
                 Err(io::ErrorKind::UnexpectedEof.into())
             };
+        };
+        if line.len() as u64 == MAX_LINE {
+            let why = "a header without an end";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
         let header = line.trim_end();
         if header.is_empty() {
@@ -85,5 +97,12 @@ mod tests {
         assert!(read_message(&mut r).is_err());
         let mut r = io::Cursor::new(b"Content-Length: 2\r\n\r\n{x".to_vec());
         assert!(read_message(&mut r).is_err());
+    }
+
+    #[test]
+    fn a_line_without_an_end_is_not_kept() {
+        let mut r = io::BufReader::new(io::repeat(b'x'));
+        assert!(read_message(&mut r).is_err());
+        assert_eq!(read_line(&mut r).unwrap().unwrap().len() as u64, MAX_LINE);
     }
 }

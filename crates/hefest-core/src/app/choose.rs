@@ -15,6 +15,12 @@ pub struct Choose {
     pub title: String,
     pub items: Vec<Choice>,
     pub selected: usize,
+    /// Opens on its own and decides something: a digit typed just then only goes to its line.
+    pub careful: bool,
+    /// What it is about, above the answers.
+    pub about: Vec<String>,
+    /// What no answer means.
+    pub cancel: Option<Box<Action>>,
 }
 
 /// What a key did to the list.
@@ -31,7 +37,15 @@ impl Choose {
             title: title.into(),
             items,
             selected: 0,
+            careful: false,
+            about: Vec::new(),
+            cancel: None,
         }
+    }
+
+    pub fn careful(mut self) -> Self {
+        self.careful = true;
+        self
     }
 
     pub fn key(&mut self, key: Key) -> Chosen {
@@ -50,6 +64,10 @@ impl Choose {
             KeyCode::Char(c) => {
                 let n = c.to_digit(10).map_or(0, |n| n as usize);
                 if (1..=count).contains(&n) {
+                    if self.careful {
+                        self.selected = n - 1;
+                        return Chosen::Not;
+                    }
                     return Chosen::Run(n - 1);
                 }
             }

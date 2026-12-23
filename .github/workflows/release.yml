@@ -15,8 +15,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Only the last job may write, and it builds nothing. Actions are named by commit: a tag of
+# theirs can be moved.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -36,7 +38,9 @@ jobs:
           - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Toolchain
         shell: bash
@@ -47,7 +51,7 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}
 
@@ -100,7 +104,7 @@ jobs:
           [[ -f $bin.exe ]] && bin=$bin.exe
           "$bin" --version
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hefest-${{ matrix.target }}
           path: dist/*
@@ -114,13 +118,15 @@ jobs:
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Toolchain
         working-directory: app
         run: rustup show active-toolchain && rustup target add ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app
           key: app-${{ matrix.target }}
@@ -145,7 +151,7 @@ jobs:
           codesign --verify --deep --strict unpacked/Hefest.app
           unpacked/Hefest.app/Contents/MacOS/Hefest --version
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hefest-app-${{ matrix.target }}
           path: dist/*
@@ -155,14 +161,16 @@ jobs:
     name: Hefest.exe x86_64-pc-windows-msvc
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Toolchain
         shell: bash
         working-directory: app
         run: rustup show active-toolchain && rustup target add x86_64-pc-windows-msvc
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app
           key: app-x86_64-pc-windows-msvc
@@ -190,7 +198,7 @@ jobs:
           if ($said -notmatch '^hefest-app \d') { throw "it said: $said" }
           Write-Host $said
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hefest-app-x86_64-pc-windows-msvc
           path: dist/*
@@ -198,13 +206,17 @@ jobs:
 
   release:
     name: publish the release
+    permissions:
+      contents: write
     needs: [build, app, app-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true

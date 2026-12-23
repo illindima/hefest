@@ -15,7 +15,7 @@ const INITIAL: (u16, u16) = (80, 24);
 
 impl App {
     /// The shells on this machine (looked up once).
-    fn shells(&mut self) -> &[ShellProfile] {
+    pub(super) fn shells(&mut self) -> &[ShellProfile] {
         if self.shells.is_none() {
             let found = shell_profiles();
             let names = found.iter().map(|p| p.name.clone()).collect();

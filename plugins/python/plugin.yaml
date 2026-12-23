@@ -31,5 +31,6 @@ servers:
         args: [server]
         from: either
         install: pip install ruff
+        untrusted: true
     formats: true
     fixer: source.fixAll.ruff

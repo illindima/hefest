@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use hefest_core::model::files::FileIndex;
-use hefest_core::{Action, AppState, Divider, PaneId, StatusLevel, update};
+use hefest_core::{Action, AppState, Choice, Choose, Divider, PaneId, StatusLevel, update};
 use hefest_editor::{DocId, SyntaxWorker};
 use hefest_fs::Watcher;
 use hefest_ui::{Finder, FrameLayout, Glyphs, Panes, SharedClipboard, Theme};
@@ -92,6 +92,12 @@ pub struct App {
     clipboard: SharedClipboard,
     /// Where the recent-workspaces list is kept (none in tests).
     recent_file: Option<PathBuf>,
+    /// Where the answers about folders are kept (none in tests).
+    trust_file: Option<PathBuf>,
+    /// Whether the open folder may run programs of its own; none: not answered.
+    pub(super) trusted: Option<bool>,
+    /// It was asked about since it was opened.
+    trust_asked: bool,
     /// The session database and the current session.
     sessions: session::Sessions,
     /// Agent panes' event files and what they report.
@@ -157,6 +163,9 @@ impl App {
             git: GitService::default(),
             clipboard,
             recent_file: None,
+            trust_file: None,
+            trusted: None,
+            trust_asked: false,
             shells: None,
             lsp: lsp::Lsp::default(),
             rest: None,
@@ -175,6 +184,10 @@ impl App {
     pub fn open_workspace(&mut self, root: PathBuf) {
         self.index = Arc::new(FileIndex::empty(root.clone()));
         self.indexed = false;
+        self.trust_asked = false;
+        if let Some(file) = &self.trust_file {
+            self.trusted = hefest_sys::trust::answer(file, &root);
+        }
         self.brain.brain = None;
         self.load_brain();
         self.discover_repo(root.clone());
@@ -221,6 +234,72 @@ impl App {
                     let _ = tx.send(AppMsg::NewRelease(version));
                 }
             });
+        }
+    }
+
+    /// Keeps the answers about folders in `path`. Before a folder is opened.
+    pub fn set_trust_file(&mut self, path: PathBuf) {
+        self.trust_file = Some(path);
+    }
+
+    /// Asks whether the open folder may run programs of its own.
+    fn ask_trust(&mut self) {
+        self.trust_asked = true;
+        let choice = |title: &str, detail: &str, yes| Choice {
+            title: title.into(),
+            detail: detail.into(),
+            action: Action::Trust(yes),
+        };
+        // First the one that a key pressed by accident may take.
+        let items = vec![
+            choice(
+                "Do not trust",
+                "only what never runs the folder's code",
+                false,
+            ),
+            choice(
+                "Trust",
+                "may run its tools, settings and build scripts",
+                true,
+            ),
+        ];
+        let title = "Do you trust the authors of this folder?";
+        let mut choose = Choose::new(title, items).careful();
+        choose.about = [
+            "Checking its code, and git, run tools, settings and scripts that",
+            "came with this folder. They could do anything you can.",
+            "",
+        ]
+        .map(String::from)
+        .to_vec();
+        self.dispatch(Action::Choose(choose));
+    }
+
+    fn set_trust(&mut self, yes: bool) {
+        self.trusted = Some(yes);
+        let kept = self.trust_file.as_ref().map_or(Ok(()), |file| {
+            hefest_sys::trust::keep(file, self.index.root(), yes)
+        });
+        // Everything starts anew, or ends.
+        self.lsp.reset();
+        self.discover_repo(self.index.root().to_path_buf());
+        match kept {
+            Err(e) => {
+                self.set_status(format!("Only until Hefest ends: {e}"), StatusLevel::Warn);
+            }
+            Ok(()) if yes => self.set_status("This folder is trusted", StatusLevel::Info),
+            Ok(()) => self.set_status(
+                "This folder's tools stay off. \"Folder: trust it\" in the palette turns them on",
+                StatusLevel::Info,
+            ),
+        }
+    }
+
+    /// Asks once, when something waits for the answer and nothing else is on top.
+    pub(super) fn ask_trust_if_needed(&mut self) {
+        let waits = self.lsp.held && self.trusted.is_none() && !self.trust_asked;
+        if waits && self.state.mode == hefest_core::Mode::Normal {
+            self.ask_trust();
         }
     }
 

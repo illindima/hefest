@@ -20,6 +20,7 @@ use hefest_core::model::agent::ago;
 use hefest_core::model::git::{Change, Side, Status};
 use hefest_editor::DocId;
 use hefest_git::{GitError, Repo, Version};
+use hefest_sys::files::{LARGE, read};
 
 use crate::actions::{Fetch, Pull, Push};
 use crate::diff_view::{Content, DiffEvent, DiffView};
@@ -180,8 +181,9 @@ impl Workspace {
     // ---- running -----------------------------------------------------------------------
 
     pub fn find_repo(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let trusted = self.trusted == Some(true);
         self.job(
-            move || Repo::discover(&root),
+            move || Repo::discover_as(&root, trusted),
             |this, found, _, cx| {
                 match found {
                     Ok(repo) => this.git.repo = repo.map(Arc::new),
@@ -225,7 +227,13 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             if let Ok(out) = result.await {
                 let _ = window.update(cx, |_, window, cx| {
-                    this.update(cx, |this, cx| done(this, out, window, cx))
+                    this.update(cx, |this, cx| {
+                        let refused = this.git.repo.as_ref().is_some_and(|r| r.cli().refused());
+                        done(this, out, window, cx);
+                        if refused {
+                            this.ask_trust(window, cx);
+                        }
+                    })
                 });
             }
         })
@@ -802,7 +810,7 @@ impl Workspace {
                     Ok((message, files)) => Content::Commit { message, files },
                     Err(e) => Content::Error(e.to_string()),
                 },
-                DiffTarget::Conflicts(path) => match std::fs::read(r.abs(&path)) {
+                DiffTarget::Conflicts(path) => match read(&r.abs(&path), LARGE) {
                     Ok(b) => Content::Conflicts(String::from_utf8_lossy(&b).into_owned()),
                     Err(e) => Content::Error(e.to_string()),
                 },

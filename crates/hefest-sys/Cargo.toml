@@ -10,6 +10,7 @@ license.workspace = true
 hefest-core.workspace = true
 crossterm.workspace = true
 directories.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 portable-pty.workspace = true

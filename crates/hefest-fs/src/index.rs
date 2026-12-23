@@ -9,16 +9,35 @@ use hefest_core::model::files::{FileIndex, to_rel};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{WalkBuilder, WalkState};
 
+/// Whether the ignore rules of `dir` can be read: a link to something without an end, or a
+/// pipe, would never be done.
+fn readable(dir: &Path) -> bool {
+    let rules = [".gitignore", ".ignore", ".git/info/exclude"];
+    rules.iter().all(|name| {
+        let meta = std::fs::metadata(dir.join(name));
+        meta.map_or(true, |m| m.is_file() && m.len() <= MAX_RULES)
+    })
+}
+
+/// The largest file of ignore rules that is read.
+const MAX_RULES: u64 = 4 * 1024 * 1024;
+
 fn walker(root: &Path) -> WalkBuilder {
     let mut b = WalkBuilder::new(root);
+    // Those of the folders above count too, and are read if any are.
+    let own = root.ancestors().all(readable);
     b.hidden(false) // dotfiles are shown; .gitignore decides
-        .git_ignore(true)
+        .ignore(own)
+        .git_ignore(own)
         .git_global(true)
-        .git_exclude(true)
-        .parents(true)
+        .git_exclude(own)
+        .parents(own)
         .require_git(false) // respect .gitignore even outside a git repository
         .follow_links(false)
-        .filter_entry(|e| e.file_name() != ".git");
+        .filter_entry(|e| {
+            let dir = e.depth() > 0 && e.file_type().is_some_and(|t| t.is_dir());
+            e.file_name() != ".git" && (!dir || readable(e.path()))
+        });
     b
 }
 
@@ -76,7 +95,7 @@ impl IgnoreFilter {
                 let mut any = false;
                 for name in [".gitignore", ".ignore"] {
                     let p = dir.join(name);
-                    if p.is_file() {
+                    if std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= MAX_RULES) {
                         any |= b.add(p).is_none();
                     }
                 }
@@ -233,5 +252,39 @@ pub(crate) mod tests {
         assert!(!f.is_ignored(&p("y.rs"), false));
         assert!(f.is_ignored(&p(".git/index"), false));
         assert!(!f.is_ignored(&p("src/new.rs"), false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rules_without_an_end_are_not_read() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["a.txt", "bad/b.txt", "good/c.txt"] {
+            let p = root.join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "").unwrap();
+        }
+        // A pipe nobody writes to: reading it waits forever, but fills no memory.
+        let pipe = root.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = done.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            if !seen.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("a scan waits for a pipe");
+                std::process::abort();
+            }
+        });
+        symlink(&pipe, root.join("bad/.ignore")).unwrap();
+        let mut found = scan_dir(root, root);
+        found.sort();
+        assert_eq!(found, ["a.txt", "good/c.txt"]);
+        symlink(&pipe, root.join(".gitignore")).unwrap();
+        assert!(scan_dir(root, root).contains(&"a.txt".to_string()));
+        assert!(scan_dir(root, &root.join("good")).contains(&"good/c.txt".to_string()));
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }

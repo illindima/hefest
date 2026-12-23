@@ -167,11 +167,13 @@ fn plain(text: &str, comments: Option<&(String, String)>) -> String {
     out
 }
 
-/// Whether a shell of any kind takes it for text, also in double quotes.
+/// Whether a shell of any kind takes it for text, also in double quotes. PowerShell ends
+/// those with a curly quote, too.
 fn harmless(value: &str) -> bool {
+    let quote = |c| ('\u{2018}'..='\u{201f}').contains(&c);
     !value
         .chars()
-        .any(|c| c.is_control() || "\"\\$`!%".contains(c))
+        .any(|c| c.is_control() || quote(c) || "\"\\$`!%".contains(c))
 }
 
 /// Puts values in for `{name}`. In a command they are quoted where needed, and one that a
@@ -200,12 +202,12 @@ fn fill(text: &str, values: &[(&str, &str)], shell: bool) -> Option<String> {
             return None;
         }
         let quoted = out.matches('"').count() % 2 == 1;
+        // At the start of a word it would be an option, in quotes too.
+        if value.starts_with('-') && (!quoted || out.ends_with(" \"") || out == "\"") {
+            return None;
+        }
         let word = |c: char| c.is_alphanumeric() || "/._-+".contains(c);
         if quoted || value.chars().all(word) {
-            // At the start of a word it would be an option.
-            if !quoted && value.starts_with('-') {
-                return None;
-            }
             out.push_str(value);
         } else {
             out.push_str(&format!("\"{value}\""));
@@ -551,6 +553,10 @@ mod tests {
             ("`id`.csproj", EXE),
             ("a;b&c/ok.csproj", EXE),
             ("-rf/a.csproj", EXE),
+            // PowerShell takes these for quotes.
+            ("a\u{201d}; calc; \u{201c}/a.csproj", EXE),
+            ("a\u{201e}/a.csproj", EXE),
+            ("a\u{2019}/a.csproj", EXE),
         ]);
         let runs = d.tasks(What::Run, None, None);
         assert_eq!(runs.len(), 1);

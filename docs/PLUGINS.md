@@ -25,10 +25,11 @@ hefest plugin remove NAME
 (`https://github.com/owner/repository/tree/main/folder`), and a folder on your computer. It
 needs `git`.
 
-**Before anything is installed or updated**, Hefest shows every program the plugin may run and
-asks. Installing runs nothing. Afterwards a plugin's programs run with your rights, like any
-program you start, so add only plugins whose author you trust. Only `plugin.yaml` and the files
-it names are kept, in `plugins/` in Hefest's data folder (`hefest --print-paths` names it).
+**Before anything is installed or updated**, Hefest shows every program the plugin may run, the
+settings it passes to them, and in an update which files changed, and asks. Installing runs
+nothing. Afterwards a plugin's programs run with your rights, like any program you start, so add
+only plugins whose author you trust. Only `plugin.yaml` and the files it names are kept, in
+`plugins/` in Hefest's data folder (`hefest --print-paths` names it).
 
 An installed plugin takes the place of a built-in one of the same name. To leave plugins out:
 
@@ -71,6 +72,7 @@ The first program of `run` that is there is used.
 | `from` | `path` (the default), `project` (`node_modules/.bin` or the virtual environment, in the file's folder or above it), or `either`, the project's first |
 | `install` | how to install it, said when it is missing |
 | `when`, `unless` | conditions, below |
+| `untrusted` | `true` for a server that only reads the project's files and never runs its code or settings: it also starts, from `path`, in a folder the user does not trust |
 | `ask` | `true` for a server that sends problems only to clients that ask for them |
 
 | In a server | |

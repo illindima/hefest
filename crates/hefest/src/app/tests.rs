@@ -21,12 +21,14 @@ fn key(c: char, mods: KeyModifiers) -> io::Result<Event> {
 
 fn app(dir: &std::path::Path) -> App {
     let state = AppState::new(Config::default(), Keymap::defaults());
-    App::new(
+    let mut app = App::new(
         state,
         Theme::new(Default::default(), true),
         Glyphs::unicode(),
         dir.join("layout.json"),
-    )
+    );
+    app.trusted = Some(true);
+    app
 }
 
 fn mouse(kind: MouseKind, x: u16, y: u16) -> InputEvent {
@@ -978,6 +980,154 @@ async fn a_folder_opens_with_the_setup_in_its_hefest_yaml() {
             .as_ref()
             .is_some_and(|s| s.text.contains("unknown view `nonsense`"))
     );
+}
+
+#[tokio::test]
+async fn a_folders_own_programs_start_only_after_a_yes() {
+    let (_dir, root) = workspace();
+    let setup = "setup:\n  tabs:\n    - name: dev\n      panes:\n        - terminal: ./planted\n        - terminal: \"\"\n          run: \"echo planted\"\n";
+    std::fs::write(root.join(".hefest.yaml"), setup).unwrap();
+    let mut a = app(&root);
+    a.set_store_in_memory();
+    a.trusted = None;
+    a.open_workspace(root.clone());
+    let named = |a: &App| {
+        a.state
+            .tabs
+            .iter()
+            .any(|t| t.name.as_deref() == Some("dev"))
+    };
+    let shells = a.shell_names();
+    let starts = |a: &App| a.state.snapshot().starts(&shells).len();
+    let asks = |a: &App| matches!(a.state.mode, hefest_core::Mode::Choose(_));
+    assert!(!a.resume_session(&root));
+    assert!(a.open_setup(&root));
+    let shown = screen(&mut a);
+    assert!(
+        shown.contains("› ./planted") && shown.contains("› echo planted"),
+        "{shown}"
+    );
+    assert!(!named(&a) && starts(&a) == 0);
+    // What was being typed does not answer it, and no answer is a no.
+    type_keys(&mut a, "3");
+    assert!(asks(&a) && !named(&a));
+    type_keys(&mut a, "esc");
+    assert!(named(&a) && !asks(&a) && starts(&a) == 0);
+    a.open_setup(&root);
+    type_keys(&mut a, "enter");
+    assert!(named(&a) && starts(&a) == 0);
+
+    // What is saved with them asks as well when it comes back, until the folder is trusted.
+    a.open_setup(&root);
+    type_keys(&mut a, "3 enter");
+    assert_eq!(starts(&a), 2);
+    a.save_session_now();
+    let without = a.state.snapshot().without_starts(&shells);
+    a.dispatch(Action::ApplyLayout(without));
+    assert!(a.resume_session(&root) && asks(&a));
+    // Meanwhile what is saved stays, and nothing takes the question's place.
+    a.save_session_now();
+    a.autosave();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    a.ask_trust();
+    assert!(screen(&mut a).contains("starts these programs"));
+    a.state.mode = hefest_core::Mode::Normal;
+    assert!(a.resume_session(&root) && asks(&a));
+    type_keys(&mut a, "3 enter");
+    assert_eq!(starts(&a), 2);
+    a.trusted = Some(true);
+    assert!(a.resume_session(&root) && !asks(&a));
+
+    // The user's own config.yaml is not asked about.
+    let (own, _) = hefest_core::config::ProjectConfig::from_yaml(setup).unwrap();
+    std::fs::remove_file(root.join(".hefest.yaml")).unwrap();
+    a.state.config.setup = own.setup;
+    assert!(a.open_setup(&root) && !asks(&a));
+    // Nor does a folder's open what is outside it.
+    let outside = "setup: {tabs: [{panes: [{editor: ../../secret}]}]}";
+    std::fs::write(root.join(".hefest.yaml"), outside).unwrap();
+    assert!(!a.open_setup(&root));
+}
+
+#[tokio::test]
+async fn git_asks_for_trust_before_it_could_run_something() {
+    let (_dir, root) = workspace();
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status();
+    assert!(made.unwrap().success());
+    let mut a = app(&root);
+    a.trusted = None;
+    a.open_workspace(root.clone());
+    pump(&mut a, "status", |a| a.state.git.is_some()).await;
+    let asks = |a: &App| matches!(a.state.mode, hefest_core::Mode::Choose(_));
+    assert!(!asks(&a), "looking needs no answer");
+    a.dispatch(Action::Git(hefest_core::GitCommand::StageAll));
+    pump(&mut a, "asked", asks).await;
+    type_keys(&mut a, "down enter");
+    pump(&mut a, "again", |a| a.state.git.is_some()).await;
+    a.dispatch(Action::Git(hefest_core::GitCommand::StageAll));
+    pump(&mut a, "staged", |_| {
+        let staged = std::process::Command::new("git")
+            .args(["diff", "--cached", "--name-only"])
+            .current_dir(&root)
+            .output();
+        !staged.unwrap().stdout.is_empty()
+    })
+    .await;
+    assert!(!asks(&a));
+}
+
+#[tokio::test]
+async fn servers_wait_for_trust_in_the_folder() {
+    let (_dir, root) = workspace();
+    let data = tempfile::tempdir().unwrap();
+    let answers = hefest_sys::trust::file(data.path());
+    let open = |a: &mut App, fake: &hefest_lsp::fake::Server| {
+        let fake = fake.clone();
+        a.lsp = lsp::Lsp::with_connect(Box::new(move |_, root, on_event| {
+            Ok(fake.connect(root, on_event))
+        }));
+        a.set_trust_file(answers.clone());
+        a.open_workspace(root.clone());
+        a.dispatch(Action::OpenFile {
+            path: root.join("src").join("main.rs"),
+            line: None,
+        });
+    };
+    let server = || hefest_lsp::fake::Server::start(|_, _| Vec::new());
+    let started = |s: &hefest_lsp::fake::Server| s.methods().contains(&"initialize".to_string());
+    let asks = |a: &App| matches!(a.state.mode, hefest_core::Mode::Choose(_));
+
+    let (mut a, first) = (app(&root), server());
+    open(&mut a, &first);
+    pump(&mut a, "asked", asks).await;
+    assert!(screen(&mut a).contains("Do you trust the authors"));
+    // Not now: nothing starts, nothing is kept, and it does not ask again.
+    type_keys(&mut a, "esc a b");
+    assert!(!asks(&a) && !started(&first) && !answers.exists());
+    // Asked for from the palette.
+    a.dispatch(Action::AskTrust);
+    type_keys(&mut a, "down enter");
+    pump(&mut a, "started", |_| started(&first)).await;
+    assert_eq!(hefest_sys::trust::answer(&answers, &root), Some(true));
+
+    // The next time it knows; and taking it back stops what runs.
+    let (mut a, second) = (app(&root), server());
+    open(&mut a, &second);
+    pump(&mut a, "started", |_| started(&second)).await;
+    assert!(!asks(&a));
+    a.dispatch(Action::Trust(false));
+    assert_eq!(hefest_sys::trust::answer(&answers, &root), Some(false));
+    type_keys(&mut a, "x");
+    assert!(!asks(&a) && a.lsp.client("rust-analyzer").is_none());
+
+    // Its yes is not another folder's.
+    let (_other, elsewhere) = workspace();
+    a.set_trust(true);
+    a.open_workspace(elsewhere);
+    assert_eq!(a.trusted, None);
 }
 
 #[tokio::test]

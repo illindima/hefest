@@ -184,6 +184,10 @@ pub fn open(app: &Path, path: &Path) -> anyhow::Result<()> {
         // It has the terminal's settings, but nothing of the terminal itself: that may close.
         let mut cmd = background_command(app);
         cmd.arg(path).stdout(Stdio::null()).stderr(Stdio::null());
+        if let Some(own) = app.parent() {
+            // Not in the folder it opens, where a library of the project could be loaded.
+            cmd.current_dir(own);
+        }
         return cmd
             .spawn()
             .map(drop)

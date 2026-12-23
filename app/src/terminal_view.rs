@@ -44,6 +44,10 @@ pub enum TerminalEvent {
     Closed,
     /// Enter was pressed after the program ended.
     Again,
+    /// Something to tell the user.
+    Said(String),
+    /// The program in it, not the user, put something on the clipboard.
+    Copied,
 }
 
 const FALLBACK: &str = if MAC { "/bin/sh" } else { "cmd.exe" };
@@ -253,6 +257,7 @@ impl TerminalView {
                 }
                 TermEvent::Clipboard(text) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.emit(TerminalEvent::Copied);
                 }
                 TermEvent::Bell => cx.emit(TerminalEvent::Bell),
             }
@@ -362,12 +367,15 @@ impl TerminalView {
 
     /// Files dropped from Finder become their paths.
     fn on_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let paths: Vec<String> = files
-            .paths()
-            .iter()
-            .map(|p| format!("'{}'", p.to_string_lossy().replace('\'', r"'\''")))
-            .collect();
         window.focus(&self.focus, cx);
+        let paths = files.paths().iter();
+        let paths: Option<Vec<String>> = paths.map(|p| hefest_sys::shells::quoted(p)).collect();
+        let Some(paths) = paths else {
+            let why =
+                "This file’s name has characters that a shell would act on, so it was not typed.";
+            cx.emit(TerminalEvent::Said(why.into()));
+            return;
+        };
         self.paste_text(&format!("{} ", paths.join(" ")), cx);
     }
 
@@ -698,7 +706,7 @@ impl TerminalView {
                 face.style = FontStyle::Italic;
             }
             let mut text = String::from(cell.c);
-            text.extend(cell.zerowidth().into_iter().flatten());
+            text.extend(cell.zerowidth().into_iter().flatten().take(8));
             let style = TextRun {
                 len: text.len(),
                 font: face,

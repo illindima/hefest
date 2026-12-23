@@ -210,7 +210,12 @@ fn main() {
     let paths = hefest_sys::Paths::detect().ok();
     #[cfg(unix)]
     path::fix(paths.as_ref());
-    let mut open: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let open = std::env::args_os().skip(1).map(PathBuf::from);
+    let mut open: Vec<PathBuf> = open.map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
+    if let Some(paths) = &paths {
+        paths.make_private();
+    }
+    hefest_sys::process::leave_folder();
     let app = gpui_platform::application().with_assets(Icons);
 
     // Folders dropped on the Dock icon, or `open -a Hefest folder`.

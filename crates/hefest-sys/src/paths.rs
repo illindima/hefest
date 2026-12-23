@@ -66,7 +66,25 @@ impl Os {
 
 impl Paths {
     pub fn detect() -> Result<Self, NoHomeDir> {
-        Self::resolve(Os::current(), &OsDirs::detect(), |k| std::env::var_os(k))
+        let p = Self::resolve(Os::current(), &OsDirs::detect(), |k| std::env::var_os(k))?;
+        // The working folder changes on Windows.
+        let whole = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
+        Ok(Paths {
+            config_dir: whole(p.config_dir),
+            data_dir: whole(p.data_dir),
+            state_dir: whole(p.state_dir),
+            brain_dir: whole(p.brain_dir),
+        })
+    }
+
+    /// Makes the folders for what Hefest keeps, which other users of the computer may not
+    /// read: what was said to agents, commands, unsaved work.
+    pub fn make_private(&self) {
+        for dir in [&self.data_dir, &self.state_dir] {
+            if let Err(e) = crate::files::private_dir(dir) {
+                tracing::warn!("{}: {e}", dir.display());
+            }
+        }
     }
 
     /// Pure resolution logic: `env` reads environment variables.

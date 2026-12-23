@@ -328,7 +328,7 @@ impl TerminalPane {
             if let Some(c) = buf.cell_mut((x, y)) {
                 let mut s = String::from(ch);
                 if let Some(extra) = cell.zerowidth() {
-                    s.extend(extra.iter());
+                    s.extend(extra.iter().take(8));
                 }
                 c.set_symbol(&s);
                 c.set_style(style);

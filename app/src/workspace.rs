@@ -49,7 +49,7 @@ const TWICE: Duration = Duration::from_millis(400);
 pub enum Msg {
     Parsed(Parsed),
     Fs(FsBatch),
-    Lsp(String, hefest_lsp::Event),
+    Lsp(u64, String, hefest_lsp::Event),
     Hits(u64, Vec<Hit>),
     /// The latest line of a fetch, pull, push or clone.
     Progress(String),
@@ -74,6 +74,9 @@ pub struct Workspace {
     pub recent: Vec<PathBuf>,
     pub config: Config,
     pub plugins: Plugins,
+    /// Whether the folder may run programs of its own; none: not answered.
+    pub trusted: Option<bool>,
+    pub trust_asked: bool,
     pub paths: Option<Paths>,
 
     pub tree: Node,
@@ -223,6 +226,8 @@ impl Workspace {
             agents: Agents::new(paths.as_ref()),
             config,
             plugins,
+            trusted: None,
+            trust_asked: false,
             paths,
             tree: Node::leaf(first),
             groups: HashMap::from([(first, Group::default()), (DOCK, Group::default())]),
@@ -297,7 +302,7 @@ impl Workspace {
                 }
             }
             Msg::Fs(batch) => self.on_fs(batch, cx),
-            Msg::Lsp(server, event) => self.on_lsp(server, event, cx),
+            Msg::Lsp(run, server, event) => self.on_lsp(run, server, event, cx),
             Msg::Hits(generation, hits) => self.on_hits(generation, hits, window, cx),
             Msg::Progress(line) => {
                 // The last lines may come after the end.
@@ -361,6 +366,11 @@ impl Workspace {
     ) {
         self.index = FileIndex::empty(root.clone());
         self.root = Some(root.clone());
+        self.trust_asked = false;
+        self.trusted = self.paths.as_ref().and_then(|p| {
+            let file = hefest_sys::trust::file(&p.data_dir);
+            hefest_sys::trust::answer(&file, &root)
+        });
         self.scan(cx);
         let (path, send) = (root.clone(), self.send.clone());
         self.job(
@@ -454,7 +464,7 @@ impl Workspace {
         };
         let path = path.to_path_buf();
         self.job(
-            move || std::fs::read(path),
+            move || hefest_sys::files::read(&path, hefest_sys::files::LARGE),
             move |_, bytes, _, cx| {
                 if let Ok(bytes) = bytes {
                     editor.update(cx, |e, cx| e.on_disk(&bytes, cx));
@@ -500,6 +510,53 @@ impl Workspace {
     /// Something went wrong, or cannot be done.
     pub fn warn(&mut self, text: String, cx: &mut Context<Self>) {
         self.toast(text, true, cx);
+    }
+
+    /// Asks whether the folder may run programs of its own.
+    pub fn ask_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return self.say("Open a folder first".into(), cx);
+        };
+        self.trust_asked = true;
+        let name = root.file_name().unwrap_or(root.as_os_str());
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Do you trust the authors of “{}”?", name.to_string_lossy()),
+            Some(
+                "Checking its code, and git, run tools, settings and scripts that came with this \
+                 folder. They could do anything you can. Without your trust they stay off.",
+            ),
+            // The first one is what the return key takes.
+            &["Don’t Trust", "Trust"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(answer) = answer.await {
+                let _ = this.update_in(cx, |this, _, cx| this.set_trust(&root, answer == 1, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn set_trust(&mut self, root: &Path, yes: bool, cx: &mut Context<Self>) {
+        if self.root.as_deref() != Some(root) {
+            return;
+        }
+        self.trusted = Some(yes);
+        let file = self.paths.as_ref();
+        let file = file.map(|p| hefest_sys::trust::file(&p.data_dir));
+        let kept = file.map_or(Ok(()), |f| hefest_sys::trust::keep(&f, root, yes));
+        self.restart_lsp(cx);
+        self.find_repo(root.to_path_buf(), cx);
+        match kept {
+            Err(e) => self.warn(format!("Only until this window closes: {e}"), cx),
+            Ok(()) if yes => self.say("This folder is trusted".into(), cx),
+            Ok(()) => self.say(
+                "This folder’s tools stay off. “Folder: Trust” in the commands turns them on"
+                    .into(),
+                cx,
+            ),
+        }
     }
 
     /// Asks before something that cannot be undone.
@@ -963,6 +1020,8 @@ impl Workspace {
             let agent = this.agents.of(term).is_some();
             match event {
                 TerminalEvent::Title => cx.notify(),
+                TerminalEvent::Said(what) => this.warn(what.clone(), cx),
+                TerminalEvent::Copied => this.say("A terminal changed the clipboard".into(), cx),
                 TerminalEvent::Closed if !agent => {
                     this.remove(&Item::Terminal(term.clone()), window, cx);
                 }
@@ -1395,6 +1454,7 @@ impl Render for Workspace {
             CloneRepo => |this, w, cx| this.clone_repo(w, cx);
             RefreshGit => |this, _w, cx| this.refresh_git(cx);
             Blame => |this, _w, cx| this.toggle_blame(cx);
+            TrustFolder => |this, w, cx| this.ask_trust(w, cx);
             OpenSetup => |this, w, cx| this.open_setup(true, w, cx);
             CreateSetup => |this, w, cx| this.create_setup(w, cx);
         );
@@ -1833,6 +1893,72 @@ mod tests {
         view.read_with(&cx, |w, _| assert!(w.picker.is_none()));
     }
 
+    #[gpui::test]
+    fn a_folders_own_programs_start_only_after_a_yes(cx: &mut TestAppContext) {
+        let (view, file) = edited("planted", cx);
+        let cx = &mut window(cx);
+        let dir = file.parent().unwrap().to_path_buf();
+        let terminals = |w: &Workspace| {
+            let all = w.items();
+            all.filter(|i| matches!(i, Item::Terminal(_))).count()
+        };
+        // No command, only a program in place of the shell.
+        let setup = "setup: {tabs: [{panes: [{terminal: ./planted}]}]}";
+        std::fs::write(dir.join(".hefest.yaml"), setup).unwrap();
+        for (answer, count) in [("Cancel", 0), ("Start", 1)] {
+            view.update_in(cx, |w, window, cx| {
+                w.root = Some(dir.clone());
+                w.open_setup(true, window, cx);
+            });
+            let (_, detail) = cx.pending_prompt().unwrap();
+            assert!(detail.contains("./planted"), "{detail}");
+            assert_eq!(view.read_with(cx, |w, _| terminals(w)), 0);
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            assert_eq!(view.read_with(cx, |w, _| terminals(w)), count);
+        }
+    }
+
+    #[gpui::test]
+    fn servers_wait_for_trust_in_the_folder(cx: &mut TestAppContext) {
+        let (view, file) = edited("trust", cx);
+        let cx = &mut window(cx);
+        let dir = file.parent().unwrap().to_path_buf();
+        std::fs::write(dir.join("a.ts"), "let a = 1\n").unwrap();
+        let fake = hefest_lsp::fake::Server::start(|_, _| Vec::new());
+        let seen = fake.clone();
+        view.update_in(cx, |w, window, cx| {
+            w.root = Some(dir.clone());
+            w.lsp.fake = Some(fake);
+            w.open_file(&dir.join("a.ts"), window, cx);
+        });
+        for _ in 0..200 {
+            if cx.has_pending_prompt() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        assert!(cx.has_pending_prompt());
+        assert!(view.read_with(cx, |w, _| w.lsp.held && w.trusted.is_none()));
+        assert!(seen.methods().is_empty(), "nothing runs before the answer");
+        cx.simulate_prompt_answer("Don’t Trust");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |w, _| w.trusted), Some(false));
+        assert!(!cx.has_pending_prompt() && seen.methods().is_empty());
+        // Asked for again from the commands.
+        view.update_in(cx, |w, window, cx| w.ask_trust(window, cx));
+        cx.simulate_prompt_answer("Trust");
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if !seen.methods().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(seen.methods().contains(&"initialize".to_string()));
+    }
+
     /// Lets a search that waits for typing to pause run to its end.
     fn settle_search(cx: &mut VisualTestContext) {
         cx.executor().advance_clock(Duration::from_millis(100));
@@ -1901,6 +2027,7 @@ mod tests {
         view.update_in(cx, |w, window, cx| {
             w.root = Some(dir.clone());
             w.lsp.fake = Some(fake);
+            w.trusted = Some(true);
             w.config.editor.format_on_save = true;
             w.open_file(&dir.join("a.ts"), window, cx);
         });
@@ -1942,7 +2069,7 @@ mod tests {
             view.update(cx, |w, cx| {
                 let heard = std::mem::take(&mut *w.lsp.heard.lock().unwrap());
                 for (server, event) in heard {
-                    w.on_lsp(server, event, cx);
+                    w.on_lsp(w.lsp.run, server, event, cx);
                 }
             });
             cx.run_until_parked();
@@ -1989,6 +2116,7 @@ mod tests {
         view.update_in(cx, |w, window, cx| {
             w.root = Some(dir.clone());
             w.lsp.fake = Some(fake);
+            w.trusted = Some(true);
             w.open_file(&dir.join("a.ts"), window, cx);
         });
         let text = |w: &Workspace, cx: &App| w.editor().unwrap().read(cx).doc().text().to_string();

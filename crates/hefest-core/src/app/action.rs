@@ -10,6 +10,15 @@ use crate::model::layout::{Axis, Dir, LayoutSnapshot, PaneId, PaneKind};
 use crate::model::task::{Task, What};
 use crate::{DiffTarget, GitSummary, PromptKind};
 
+/// Whether the programs a folder's setup names are started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupAnswer {
+    Without,
+    /// Without them, and the file that names them is opened.
+    Read,
+    With,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Quit,
@@ -66,6 +75,11 @@ pub enum Action {
 
     /// Replaces the tabs with the folder's setup (`.hefest.yaml`, else `config.yaml`).
     OpenSetup,
+    /// What to do about the programs the folder's own setup starts.
+    AnswerSetup(SetupAnswer),
+    /// Asks whether the folder may run programs of its own.
+    AskTrust,
+    Trust(bool),
     /// Writes a starter `.hefest.yaml` (if there is none) and opens it.
     CreateSetup,
     /// What the open folder has.
@@ -241,6 +255,9 @@ pub enum PaneCommand {
 pub enum Effect {
     /// Read the folder's setup and apply it.
     OpenSetup,
+    AnswerSetup(SetupAnswer),
+    AskTrust,
+    Trust(bool),
     CreateSetup,
     OpenFindInFiles(FindRequest),
     /// Find usages of the focused editor's word (the app reads it from the pane).

@@ -20,6 +20,7 @@ use hefest_lsp::client::OnEvent;
 use hefest_lsp::position::{char_col, unit_col};
 use hefest_lsp::servers::{self, Fix, Launch};
 use hefest_lsp::{Answer, Client, Encoding, Event, Pos, RawDiagnostic};
+use hefest_sys::files::SMALL;
 
 use crate::actions::ShowProblems;
 use crate::editor_view::EditorView;
@@ -109,6 +110,10 @@ pub struct Lsp {
     asked: HashMap<u64, Asked>,
     token: u64,
     pub offered: Offered,
+    /// Something was not started because the folder is not trusted.
+    pub held: bool,
+    /// Counts the resets: what servers from before one still say is dropped.
+    pub run: u64,
     /// Tests start servers with this instead.
     #[cfg(test)]
     pub fake: Option<hefest_lsp::fake::Server>,
@@ -122,6 +127,18 @@ impl Lsp {
     pub fn of(&self, path: &Path) -> impl Iterator<Item = (&String, &Client)> {
         let ids = self.open.get(path).into_iter().flat_map(|o| &o.servers);
         ids.filter_map(|id| Some((id, &self.servers.get(id)?.1)))
+    }
+
+    /// Forgets everything; servers stop as their clients drop.
+    fn reset(&mut self) {
+        self.servers.clear();
+        self.skipped.clear();
+        self.open.clear();
+        self.problems.clear();
+        self.asked.clear();
+        self.offered = Offered::default();
+        self.held = false;
+        self.run += 1;
     }
 
     /// Starts it, unless it runs or has failed. Whether it runs.
@@ -205,7 +222,16 @@ impl Workspace {
             }
             let key = language_key(lang.name());
             let which = |program: &str| self.lsp.which(program);
-            let plan = servers::plan(&self.config.lsp, &self.plugins, &key, &path, &which);
+            let plan = servers::plan(
+                &self.config.lsp,
+                &self.plugins,
+                &key,
+                &path,
+                &which,
+                &root,
+                self.trusted == Some(true),
+            );
+            self.lsp.held |= plan.held;
             for m in plan.missing {
                 if self.lsp.skipped.insert(m.what) {
                     self.say(m.text, cx);
@@ -238,6 +264,35 @@ impl Workspace {
             self.lsp.open.remove(&path);
             self.lsp.problems.remove(&path);
         }
+        self.ask_trust_if_needed(cx);
+    }
+
+    /// Ends every server and starts those that may run.
+    pub fn restart_lsp(&mut self, cx: &mut Context<Self>) {
+        self.lsp.reset();
+        for e in self.editors().cloned().collect::<Vec<_>>() {
+            e.update(cx, |e, cx| {
+                e.problems = Arc::default();
+                e.assist.problems_changed();
+                cx.notify();
+            });
+        }
+        self.sync_lsp(cx);
+    }
+
+    /// Asks once, when something waits for the answer.
+    fn ask_trust_if_needed(&mut self, cx: &mut Context<Self>) {
+        if !self.lsp.held || self.trusted.is_some() || self.trust_asked {
+            return;
+        }
+        self.trust_asked = true;
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.ask_trust(window, cx))
+            });
+        })
+        .detach();
     }
 
     /// Whether the server runs, now if not before.
@@ -248,9 +303,9 @@ impl Workspace {
         if self.lsp.skipped.contains(&server.id) {
             return false;
         }
-        let (send, id) = (self.send.clone(), server.id.clone());
+        let (send, id, run) = (self.send.clone(), server.id.clone(), self.lsp.run);
         let on_event: OnEvent = Box::new(move |event| {
-            let _ = send.unbounded_send(Msg::Lsp(id.clone(), event));
+            let _ = send.unbounded_send(Msg::Lsp(run, id.clone(), event));
         });
         match self.lsp.start(server, root, on_event) {
             Ok(client) => {
@@ -272,7 +327,10 @@ impl Workspace {
         }
     }
 
-    pub fn on_lsp(&mut self, server: String, event: Event, cx: &mut Context<Self>) {
+    pub fn on_lsp(&mut self, run: u64, server: String, event: Event, cx: &mut Context<Self>) {
+        if run != self.lsp.run {
+            return;
+        }
         match event {
             Event::Answered { token, answer } => {
                 self.on_answer(token, answer, cx);
@@ -585,10 +643,11 @@ impl Workspace {
         word: String,
         here: Place,
         encoding: Encoding,
-        places: Vec<(PathBuf, Pos)>,
+        mut places: Vec<(PathBuf, Pos)>,
         cx: &mut Context<Self>,
     ) {
         let root = self.index.root().to_path_buf();
+        places.retain(|(p, _)| !hefest_lsp::uri::elsewhere(p, &root));
         // Open files as they are now; the rest from disk.
         let open: HashMap<PathBuf, String> = self
             .editors()
@@ -602,7 +661,7 @@ impl Workspace {
             move || {
                 let find = |(path, pos): (PathBuf, Pos)| {
                     let text = open.get(&path).cloned();
-                    let text = text.or_else(|| std::fs::read_to_string(&path).ok());
+                    let text = text.or_else(|| hefest_sys::files::read_text(&path, SMALL).ok());
                     let text = text.unwrap_or_default();
                     let line = text.lines().nth(pos.line as usize).unwrap_or_default();
                     let col = char_col(line, pos.character, encoding);

@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hefest_core::app::action::SetupAnswer;
 use hefest_core::config::{ProjectConfig, Setup};
-use hefest_core::{Action, Folder, LayoutSnapshot, StatusLevel};
+use hefest_core::{Action, Choice, Choose, Folder, LayoutSnapshot, StatusLevel};
 use hefest_store::{SessionId, SessionState, Store};
 
 use super::App;
@@ -23,6 +24,8 @@ pub(crate) struct Sessions {
     /// The layout as last saved, to skip saving when nothing changed.
     pub saved_layout: Option<String>,
     pub next_autosave: Option<Instant>,
+    /// The user is asked about what this one starts. Until then the saved one stays as it is.
+    pub asked: Option<LayoutSnapshot>,
 }
 
 impl App {
@@ -46,7 +49,7 @@ impl App {
         }
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn set_store_in_memory(&mut self) {
         self.sessions.store = Store::open_in_memory().ok().map(Arc::new);
     }
@@ -82,7 +85,8 @@ impl App {
             Ok(snap) => {
                 self.sessions.saved_layout = Some(layout);
                 // Agent panes start again here, continuing their Claude conversations.
-                self.dispatch(Action::ApplyLayout(snap));
+                // Versions before 0.4.0 saved what a folder's setup starts without asking.
+                self.open_layout(snap, self.trusted != Some(true));
                 true
             }
             Err(e) => {
@@ -106,6 +110,9 @@ impl App {
 
     /// Saves now (switching folders, quitting).
     pub fn save_session_now(&mut self) {
+        if self.sessions.asked.is_some() {
+            return;
+        }
         let (Some(store), Some(id)) = (self.sessions.store.clone(), self.sessions.current) else {
             return;
         };
@@ -119,6 +126,9 @@ impl App {
     /// Saves in the background if the layout changed since the last save.
     pub(super) fn autosave(&mut self) {
         self.sessions.next_autosave = Some(Instant::now() + AUTOSAVE);
+        if self.sessions.asked.is_some() {
+            return;
+        }
         let (Some(store), Some(id)) = (self.sessions.store.clone(), self.sessions.current) else {
             return;
         };
@@ -175,17 +185,17 @@ pub(super) fn load_layout(path: &std::path::Path) -> Action {
 
 impl App {
     /// The setup for `workspace`: its own `.hefest.yaml`, else `setup:` in `config.yaml`.
-    /// Problems with the file become a status message.
-    fn setup_for(&mut self, workspace: &Path) -> Option<Setup> {
+    /// With whether it is its own. Problems with the file become a status message.
+    fn setup_for(&mut self, workspace: &Path) -> Option<(Setup, bool)> {
         let file = workspace.join(ProjectConfig::FILE);
-        match std::fs::read_to_string(&file) {
+        match hefest_sys::files::read_text(&file, hefest_sys::files::SMALL) {
             Ok(text) => match ProjectConfig::from_yaml(&text) {
                 Ok((project, warnings)) => {
                     if let Some(w) = warnings.first() {
                         self.set_status(w.clone(), StatusLevel::Warn);
                     }
                     if !project.setup.is_empty() {
-                        return Some(project.setup);
+                        return Some((project.setup, true));
                     }
                 }
                 Err(e) => {
@@ -197,7 +207,7 @@ impl App {
             Err(e) => tracing::warn!("reading {}: {e}", file.display()),
         }
         let global = &self.state.config.setup;
-        (!global.is_empty()).then(|| global.clone())
+        (!global.is_empty()).then(|| (global.clone(), false))
     }
 
     /// `Setup: write a .hefest.yaml`: a starter file (unless the folder has one), opened in
@@ -231,22 +241,77 @@ impl App {
         }
     }
 
-    /// Opens the tabs of the folder's setup, replacing the current ones. Returns whether
+    /// Opens the tabs of the folder's setup, replacing the current ones, after asking about the
+    /// programs its own `.hefest.yaml` starts: that may come from someone else. Returns whether
     /// there was a setup to open.
     pub fn open_setup(&mut self, workspace: &Path) -> bool {
-        let Some(setup) = self.setup_for(workspace) else {
+        let Some((setup, own)) = self.setup_for(workspace) else {
             return false;
         };
         match setup.layout(workspace) {
+            Ok(l) if own && !l.stays_in(workspace) => {
+                let file = ProjectConfig::FILE;
+                let why = format!("{file} opens a file outside this folder: it is not used");
+                self.set_status(why, StatusLevel::Error);
+                false
+            }
             Ok(layout) => {
-                self.dispatch(Action::ApplyLayout(layout));
-                self.set_status("Opened the setup", StatusLevel::Info);
+                self.open_layout(layout, own);
                 true
             }
             Err(e) => {
                 self.set_status(format!("The setup is not valid: {e}"), StatusLevel::Error);
                 false
             }
+        }
+    }
+
+    /// Opens a layout, after a question if it may start programs that are not the user's.
+    fn open_layout(&mut self, layout: LayoutSnapshot, ask: bool) {
+        let starts = match ask {
+            true => layout.starts(&self.shell_names()),
+            false => Vec::new(),
+        };
+        if starts.is_empty() {
+            self.dispatch(Action::ApplyLayout(layout));
+            return;
+        }
+        let choice = |title: &str, answer| Choice {
+            title: title.into(),
+            detail: String::new(),
+            action: Action::AnswerSetup(answer),
+        };
+        let mut items = vec![choice("Open it without them", SetupAnswer::Without)];
+        if self.index.root().join(ProjectConfig::FILE).is_file() {
+            items.push(choice("Read .hefest.yaml first", SetupAnswer::Read));
+        }
+        items.push(choice("Start them", SetupAnswer::With));
+        let mut choose = Choose::new("This folder starts these programs", items).careful();
+        choose.about = starts.iter().map(|s| format!("› {s}")).collect();
+        choose.about.push(String::new());
+        choose.cancel = Some(Box::new(Action::AnswerSetup(SetupAnswer::Without)));
+        self.sessions.asked = Some(layout);
+        self.dispatch(Action::Choose(choose));
+    }
+
+    /// The names of shells, and of the agents that may take a shell's place.
+    pub(super) fn shell_names(&mut self) -> Vec<String> {
+        let own = self.shells().iter().map(|s| s.name.clone());
+        own.chain(["claude".into(), "copilot".into()]).collect()
+    }
+
+    /// Opens what was asked about, as it was then.
+    pub(super) fn answer_setup(&mut self, answer: SetupAnswer) {
+        let Some(mut layout) = self.sessions.asked.take() else {
+            return;
+        };
+        if answer != SetupAnswer::With {
+            layout = layout.without_starts(&self.shell_names());
+        }
+        self.dispatch(Action::ApplyLayout(layout));
+        if answer == SetupAnswer::Read {
+            let path = self.index.root().join(ProjectConfig::FILE);
+            self.dispatch(Action::OpenFile { path, line: None });
         }
     }
 }

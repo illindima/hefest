@@ -102,22 +102,24 @@ impl Repo {
     /// Throws away work-tree changes: tracked files go back to their index version,
     /// untracked files are deleted.
     pub fn discard(&self, paths: &[&str]) -> Result<()> {
-        let mut tracked = Vec::new();
+        let (mut tracked, mut new) = (Vec::new(), Vec::new());
         for p in paths {
             if self.index_mode(p)?.is_some() {
                 tracked.push(*p);
             } else {
-                match std::fs::remove_file(self.abs(p)) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(GitError::Io(format!("{p}: {e}"))),
-                }
+                new.push(*p);
             }
         }
-        if tracked.is_empty() {
-            return Ok(());
+        // First what git may refuse.
+        self.pathspec_cmd(&["restore", "--worktree"], &tracked)?;
+        for p in new {
+            match std::fs::remove_file(self.abs(p)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(GitError::Io(format!("{p}: {e}"))),
+            }
         }
-        self.pathspec_cmd(&["restore", "--worktree"], &tracked)
+        Ok(())
     }
 
     /// Marks conflicted files as resolved (stages them).

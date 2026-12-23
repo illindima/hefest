@@ -15,7 +15,7 @@ pub fn open(id: DocId, path: &Path) -> Result<Document, String> {
     if meta.len() > MAX_BYTES {
         return Err("larger than 256 MB".into());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = hefest_sys::files::read(path, MAX_BYTES).map_err(|e| e.to_string())?;
     Document::from_bytes(id, Some(path.to_path_buf()), &bytes)
         .map_err(|_| "a binary file".to_string())
 }

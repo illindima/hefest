@@ -4,6 +4,7 @@ use hefest_core::model::task::{STARTING, STOPPING, Task, What};
 use hefest_core::plugin::TestQuery;
 use hefest_core::{Action, Choice, Choose, PaneId, StatusLevel};
 use hefest_editor::test_at::test_at;
+use hefest_sys::files::{SMALL, read_text};
 use hefest_ui::{PaneMsg, PaneOutcome};
 
 use super::App;
@@ -25,7 +26,7 @@ impl App {
         let (index, tx) = (self.index.clone(), self.msg_tx.clone());
         let plugins = self.state.plugins.clone();
         tokio::task::spawn_blocking(move || {
-            let read = |rel: &str| std::fs::read_to_string(index.abs(rel)).ok();
+            let read = |rel: &str| read_text(&index.abs(rel), SMALL).ok();
             let at = |query: &TestQuery| {
                 let ((lang, text), (_, line, col)) = (text.as_ref()?, place.as_ref()?);
                 test_at(query, *lang, text, (*line, *col))

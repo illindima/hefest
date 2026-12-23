@@ -1,10 +1,12 @@
 //! Notes on disk: where each scope lives, loading, saving, moving and capturing.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::clock::today;
 use crate::note::{Kind, Note, Scope, slug};
 use crate::secrets;
+use hefest_sys::files;
 
 /// The folders of each scope, for one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +61,26 @@ pub fn project_key(workspace: &Path) -> String {
     format!("{name}-{:08x}", h as u32)
 }
 
+/// Larger notes are not read.
+const MAX_NOTE: u64 = 1024 * 1024;
+
+/// Whether `path` leads to a place outside `workspace`, or cannot be followed. A project comes
+/// from someone else: a link in it must not reach the user's own files.
+fn leaves(workspace: &Path, path: &Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(workspace) else {
+        return true;
+    };
+    // What is not there yet goes where its folder is.
+    let there = path.ancestors().find(|p| p.symlink_metadata().is_ok());
+    let real = there.and_then(|p| std::fs::canonicalize(p).ok());
+    !real.is_some_and(|p| p.starts_with(root))
+}
+
+/// The workspace of a project's brain folder.
+fn workspace_of(brain: &Path) -> Option<&Path> {
+    brain.parent()?.parent()
+}
+
 fn md_files(dir: &Path, skip: Option<&Path>, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -96,13 +118,34 @@ pub fn load_all(dirs: &Dirs) -> Vec<Note> {
     ] {
         let Some(dir) = dir else { continue };
         let mut files = Vec::new();
+        let workspace = workspace_of(&dir).filter(|_| scope == Scope::Repo);
+        if workspace.is_some_and(|w| leaves(w, &dir)) {
+            tracing::warn!("brain: {} is somewhere else: not read", dir.display());
+            continue;
+        }
         md_files(&dir, skip, &mut files);
         files.sort();
         for f in files {
-            match std::fs::read_to_string(&f) {
+            if workspace.is_some_and(|w| leaves(w, &f)) {
+                tracing::warn!("brain: {} is somewhere else: not read", f.display());
+                continue;
+            }
+            match hefest_sys::files::read_text(&f, MAX_NOTE) {
                 Ok(text) => notes.push(Note::parse(&text, scope, &f)),
                 Err(e) => tracing::warn!("brain: cannot read {}: {e}", f.display()),
             }
+        }
+    }
+    // A project's note must not pass for one of the user's own with the same id.
+    let own: HashSet<String> = notes
+        .iter()
+        .filter(|n| n.scope != Scope::Repo)
+        .map(|n| n.id.clone())
+        .collect();
+    for n in notes.iter_mut().filter(|n| n.scope == Scope::Repo) {
+        if own.contains(&n.id) {
+            let mut free = (2..).map(|i| format!("{}-{i}", n.id));
+            n.id = free.find(|id| !own.contains(id)).unwrap_or_default();
         }
     }
     notes
@@ -123,6 +166,10 @@ pub fn save(dirs: &Dirs, note: &mut Note) -> Result<(), String> {
         } else {
             dir.join(note.kind.label())
         };
+        let outside = |brain: &Path| workspace_of(brain).is_none_or(|w| leaves(w, &dir));
+        if note.scope == Scope::Repo && dirs.project().is_none_or(outside) {
+            return Err(format!("{} is outside this folder", dir.display()));
+        }
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let base = slug(&note.id);
         let mut id = base.clone();
@@ -240,6 +287,11 @@ pub fn create_project_brain(workspace: &Path, hefest_command: &str) -> Result<Cr
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let mut out = Created::default();
     let dir = workspace.join(".hefest").join("brain");
+    for name in [".hefest/brain", ".mcp.json", "CLAUDE.md"] {
+        if leaves(workspace, &workspace.join(name)) {
+            return Err(format!("{name} is a link to outside this folder"));
+        }
+    }
     std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
     let readme = dir.join("README.md");
     if !readme.exists() {
@@ -249,7 +301,7 @@ pub fn create_project_brain(workspace: &Path, hefest_command: &str) -> Result<Cr
 
     // .mcp.json: add the server, keep everything else.
     let mcp = workspace.join(".mcp.json");
-    let mut config: serde_json::Value = match std::fs::read_to_string(&mcp) {
+    let mut config: serde_json::Value = match files::read_text(&mcp, files::SMALL) {
         Ok(text) => serde_json::from_str(&text)
             .map_err(|e| format!(".mcp.json is not valid JSON ({e}); fix it first"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
@@ -279,7 +331,7 @@ pub fn create_project_brain(workspace: &Path, hefest_command: &str) -> Result<Cr
 
     // CLAUDE.md: append the section once.
     let claude = workspace.join("CLAUDE.md");
-    let text = match std::fs::read_to_string(&claude) {
+    let text = match files::read_text(&claude, files::SMALL) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io(&claude, e)),
@@ -432,5 +484,49 @@ mod tests {
         assert_eq!(a, project_key(Path::new("/w/app")));
         assert_ne!(a, project_key(Path::new("/x/app")));
         assert!(a.starts_with("app-"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_in_a_project_do_not_reach_the_users_files() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (ws, home) = (dir.path().join("ws"), dir.path().join("home"));
+        let brain = ws.join(".hefest/brain");
+        std::fs::create_dir_all(&brain).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("secret"), "# key").unwrap();
+        std::fs::write(brain.join("fine.md"), "# fine").unwrap();
+        symlink(brain.join("fine.md"), brain.join("alias.md")).unwrap();
+        symlink(home.join("secret"), brain.join("x.md")).unwrap();
+        symlink("/dev/zero", brain.join("y.md")).unwrap();
+        let dirs = Dirs::new(Some(&ws), &dir.path().join("global"));
+        let all = load_all(&dirs);
+        assert!(all.len() == 2 && all.iter().all(|n| n.title() == "fine"));
+        // Nor is anything written there.
+        symlink(&home, brain.join("gotcha")).unwrap();
+        let mut note = Note::new("n", Kind::Gotcha, Scope::Repo, "n", "");
+        assert!(save(&dirs, &mut note).is_err());
+        symlink(home.join("secret"), ws.join("CLAUDE.md")).unwrap();
+        assert!(create_project_brain(&ws, "hefest").is_err());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
+        assert_eq!(std::fs::read(home.join("secret")).unwrap(), b"# key");
+        // All of it a link.
+        std::fs::rename(&brain, home.join("brain")).unwrap();
+        symlink(home.join("brain"), &brain).unwrap();
+        assert!(load_all(&dirs).is_empty());
+    }
+
+    #[test]
+    fn a_projects_note_does_not_pass_for_a_global_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ws, global) = (dir.path().join("ws"), dir.path().join("global"));
+        for d in [&ws.join(".hefest/brain"), &global] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("a.md"), "---\nid: mine\n---\n# a").unwrap();
+        }
+        let all = load_all(&Dirs::new(Some(&ws), &global));
+        let ids: Vec<_> = all.iter().map(|n| (n.scope, n.id.as_str())).collect();
+        assert_eq!(ids, [(Scope::Repo, "mine-2"), (Scope::Global, "mine")]);
     }
 }

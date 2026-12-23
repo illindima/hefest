@@ -33,6 +33,8 @@ pub enum AppMsg {
     },
     /// A language server reported something.
     Lsp {
+        /// Which run of the servers it is from.
+        run: u64,
         server: String,
         event: hefest_lsp::Event,
     },
@@ -179,6 +181,9 @@ pub fn load_document(id: DocId, path: &Path) -> Result<Document, String> {
     if meta.is_dir() {
         return Err("it is a directory".to_string());
     }
+    if !meta.is_file() {
+        return Err("it is not a file".to_string());
+    }
     if meta.len() > MAX_OPEN_BYTES {
         return Err(format!(
             "file is too large ({} MiB; the limit is {} MiB)",
@@ -186,7 +191,7 @@ pub fn load_document(id: DocId, path: &Path) -> Result<Document, String> {
             MAX_OPEN_BYTES / (1024 * 1024)
         ));
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = hefest_sys::files::read(path, MAX_OPEN_BYTES).map_err(|e| e.to_string())?;
     Document::from_bytes(id, Some(path.to_path_buf()), &bytes).map_err(|e| match e {
         DecodeError::Binary => "binary file".to_string(),
     })

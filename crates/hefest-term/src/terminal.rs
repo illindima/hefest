@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener};
@@ -44,14 +44,57 @@ pub struct Exit {
     pub code: Option<u32>,
 }
 
-type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+/// How much may wait for a program that does not read: what is typed or pasted, and answers to
+/// its own questions.
+const MOST_TYPED: usize = 64 * 1024 * 1024;
+const MOST_ANSWERED: usize = 64 * 1024;
+
+/// The longest title and clipboard text a program may set.
+const MOST_TITLE: usize = 256;
+const MOST_COPIED: usize = 8 * 1024 * 1024;
+
+/// Writes to the program on a thread of its own: one that does not read what it is sent would
+/// otherwise stop whoever writes, the window with everything in it.
+#[derive(Clone)]
+struct Writer {
+    send: std::sync::mpsc::Sender<Vec<u8>>,
+    waiting: Arc<AtomicUsize>,
+}
+
+impl Writer {
+    fn new(mut to: Box<dyn Write + Send>) -> std::io::Result<Self> {
+        let (send, bytes) = std::sync::mpsc::channel::<Vec<u8>>();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let left = waiting.clone();
+        let thread = std::thread::Builder::new().name("hefest-pty-write".into());
+        thread.spawn(move || {
+            for b in bytes {
+                let done = to.write_all(&b).and_then(|()| to.flush());
+                left.fetch_sub(b.len(), Ordering::AcqRel);
+                if done.is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { send, waiting })
+    }
+
+    /// What would make more than `most` wait is dropped.
+    fn write(&self, bytes: &[u8], most: usize) {
+        let before = self.waiting.fetch_add(bytes.len(), Ordering::AcqRel);
+        if before + bytes.len() > most || self.send.send(bytes.to_vec()).is_err() {
+            self.waiting.fetch_sub(bytes.len(), Ordering::AcqRel);
+        }
+    }
+}
 
 /// Receives the emulator's requests. Answers to queries (device attributes, cursor
 /// position) go straight back to the program.
 #[derive(Clone)]
 pub struct Listener {
     events: Arc<Mutex<Vec<TermEvent>>>,
-    writer: Writer,
+    /// None: nobody to answer.
+    writer: Option<Writer>,
 }
 
 impl std::fmt::Debug for Listener {
@@ -68,20 +111,19 @@ impl EventListener for Listener {
             }
         };
         match event {
-            Event::PtyWrite(text) => write_all(&self.writer, text.as_bytes()),
-            Event::Title(title) => push(TermEvent::Title(title)),
+            Event::PtyWrite(text) => {
+                if let Some(w) = &self.writer {
+                    w.write(text.as_bytes(), MOST_ANSWERED);
+                }
+            }
+            Event::Title(title) => push(TermEvent::Title(title.chars().take(MOST_TITLE).collect())),
             Event::ResetTitle => push(TermEvent::Title(String::new())),
-            Event::ClipboardStore(_, text) => push(TermEvent::Clipboard(text)),
+            Event::ClipboardStore(_, text) if text.len() <= MOST_COPIED => {
+                push(TermEvent::Clipboard(text));
+            }
             Event::Bell => push(TermEvent::Bell),
             _ => {}
         }
-    }
-}
-
-fn write_all(writer: &Writer, bytes: &[u8]) {
-    if let Ok(mut w) = writer.lock() {
-        let _ = w.write_all(bytes);
-        let _ = w.flush();
     }
 }
 
@@ -162,15 +204,13 @@ impl Terminal {
             .master
             .try_clone_reader()
             .map_err(|e| format!("terminal reader: {e}"))?;
-        let writer: Writer = Arc::new(Mutex::new(
-            pty.master
-                .take_writer()
-                .map_err(|e| format!("terminal writer: {e}"))?,
-        ));
+        let writer = pty.master.take_writer();
+        let writer = writer.map_err(|e| format!("terminal writer: {e}"))?;
+        let writer = Writer::new(writer).map_err(|e| format!("terminal writer: {e}"))?;
         let events = Arc::new(Mutex::new(Vec::new()));
         let listener = Listener {
             events: events.clone(),
-            writer: writer.clone(),
+            writer: Some(writer.clone()),
         };
         let config = Config {
             scrolling_history: SCROLLBACK,
@@ -247,7 +287,7 @@ impl Terminal {
     /// Sends bytes (keys, paste) to the program.
     pub fn write(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
-            write_all(&self.writer, bytes);
+            self.writer.write(bytes, MOST_TYPED);
         }
     }
 
@@ -350,7 +390,7 @@ pub fn detached(cols: usize, rows: usize) -> (Term<Listener>, Events) {
     let events: Events = Arc::new(Mutex::new(Vec::new()));
     let listener = Listener {
         events: events.clone(),
-        writer: Arc::new(Mutex::new(Box::new(std::io::sink()))),
+        writer: None,
     };
     let term = Term::new(
         Config {
@@ -466,5 +506,20 @@ mod tests {
         t.kill();
         wait_for(&t, "killed", |t| t.exit().is_some());
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_does_not_read_stops_nobody() {
+        // Asks for the cursor's place again and again, and reads no answer.
+        let ask = "stty raw -echo; i=0; while [ $i -lt 20000 ]; do printf '\\033[6n'; i=$((i+1)); done; printf done; sleep 30";
+        let mut spawn = shell();
+        spawn.program = "/bin/sh".into();
+        spawn.args = vec!["-c".into(), ask.into()];
+        let t = Terminal::spawn(spawn, 60, 10, Arc::new(|| {})).unwrap();
+        wait_for(&t, "all asked", |t| t.screen_text().contains("done"));
+        let started = Instant::now();
+        t.write(&[b'x'; 1024 * 1024]);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

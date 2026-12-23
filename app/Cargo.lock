@@ -3690,6 +3690,7 @@ dependencies = [
  "hefest-core",
  "nix",
  "portable-pty",
+ "serde_json",
  "thiserror 2.0.23",
  "tracing",
  "win32job",

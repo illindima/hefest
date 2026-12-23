@@ -49,7 +49,8 @@ function Install-Hefest {
 
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         if (-not (($userPath -split ';') -contains $dir)) {
-            $newPath = if ($userPath) { "$userPath;$dir" } else { $dir }
+            # An empty entry would stand for whatever folder a program is started in.
+            $newPath = if ($userPath) { "$($userPath.TrimEnd(';'));$dir" } else { $dir }
             [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
             Write-Host "hefest: added $dir to your PATH; open a new terminal, then run: hefest"
         } else {

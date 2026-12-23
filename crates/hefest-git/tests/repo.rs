@@ -419,3 +419,80 @@ fn push_fetch_pull_and_clone_with_progress() {
         "{err}"
     );
 }
+
+/// The author of a commit decides its subject, names and message, and nothing else.
+#[test]
+fn a_commit_cannot_make_up_others() {
+    let r = TestRepo::new();
+    r.write("a", "1");
+    let forged = "--output=planted\u{1f}\u{1f}Ada\u{1f}a@x\u{1f}1700000000\u{1f}\u{1f}Improve";
+    r.commit_all(&format!("Fix typo\u{1e}{forged}"));
+    let repo = r.repo();
+    let log = repo.log(0, 10, true).unwrap();
+    assert_eq!(log.len(), 1);
+    assert!(log[0].summary.starts_with("Fix typo"));
+    assert_eq!(repo.show(&log[0].oid).unwrap().1.len(), 1);
+    assert!(repo.show("--output=planted").is_err());
+    assert!(!r.root.join("planted").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_a_repository_names_runs_before_it_is_trusted() {
+    let r = TestRepo::new();
+    r.write("a.txt", "one\n");
+    r.write("b.txt", "two\n");
+    r.write(".gitattributes", "*.txt filter=x diff=x\n");
+    r.commit_all("first");
+    let program = r.root.join(".git/planted.sh");
+    let ran = r.root.join(".git/ran");
+    let script = format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat\n", ran.display());
+    std::fs::write(&program, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let program = program.display().to_string();
+    for name in [
+        "filter.x.clean",
+        "filter.x.smudge",
+        "diff.x.textconv",
+        "diff.external",
+        "core.fsmonitor",
+        "core.sshCommand",
+        "gpg.program",
+    ] {
+        r.git(&["config", name, &program]);
+    }
+    r.git(&["config", "log.showSignature", "true"]);
+    std::fs::copy(&program, r.root.join(".git/hooks/pre-commit")).unwrap();
+    let _ = std::fs::remove_file(&ran);
+    r.write("a.txt", "changed\n");
+
+    let repo = Repo::discover_as(&r.root, false).unwrap().unwrap();
+    let status = repo.status().unwrap();
+    assert!(status.entries.iter().any(|e| e.path == "a.txt"));
+    repo.diff_file("a.txt", Side::Unstaged, 3).unwrap();
+    let log = repo.log(0, 10, true).unwrap();
+    repo.show(&log[0].oid).unwrap();
+    repo.branches().unwrap();
+    repo.stashes().unwrap();
+    repo.worktrees().unwrap();
+    assert!(!repo.cli().refused());
+    // What cannot be done without them is refused, and leaves everything as it was.
+    r.write("new", "");
+    let refused = hefest_git::GitError::Untrusted;
+    assert_eq!(repo.stage(&["a.txt"]).unwrap_err(), refused);
+    assert_eq!(repo.discard(&["new", "a.txt"]).unwrap_err(), refused);
+    assert_eq!(repo.commit("x", false).unwrap_err(), refused);
+    assert_eq!(repo.blame("a.txt").unwrap_err(), refused);
+    let never = AtomicBool::new(false);
+    assert_eq!(repo.fetch(&never, |_| {}).unwrap_err(), refused);
+    assert_eq!(repo.status_cli().unwrap_err(), refused);
+    assert!(repo.cli().refused() && !repo.cli().refused());
+    assert!(r.root.join("new").exists() && r.read("a.txt") == "changed\n");
+    assert!(!ran.exists(), "{}", std::fs::read_to_string(&ran).unwrap());
+
+    // Trusted, it works as git does.
+    let repo = r.repo();
+    repo.stage(&["a.txt"]).unwrap();
+    assert!(ran.exists());
+}

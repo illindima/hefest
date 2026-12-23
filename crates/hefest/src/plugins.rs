@@ -40,7 +40,7 @@ pub fn run(args: &[String], plugins: &Path, config: &PluginsConfig) -> anyhow::R
             for p in &all {
                 // One that cannot be reached does not keep the others from it.
                 if let Err(e) = update(plugins, p, yes) {
-                    println!("{}: {e:#}", p.name);
+                    println!("{}: {}", p.name, seen(&format!("{e:#}")));
                 }
             }
         }
@@ -62,7 +62,7 @@ pub fn run(args: &[String], plugins: &Path, config: &PluginsConfig) -> anyhow::R
 }
 
 /// Without what a terminal would act on.
-fn seen(text: &str) -> String {
+pub fn seen(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
 }
 
@@ -97,7 +97,8 @@ fn list(plugins: &Path, config: &PluginsConfig) {
 }
 
 /// Shows what a plugin runs; what `known` ran already is marked as such.
-fn show(new: &Fetched, known: Option<&Plugin>) {
+fn show(new: &Fetched, old: Option<&Installed>) {
+    let known = old.and_then(|p| p.plugin.as_ref().ok());
     let p = &new.plugin;
     println!("{}: {}", p.name, seen(&p.description));
     println!("  From:   {}", seen(&new.origin.address));
@@ -123,6 +124,16 @@ fn show(new: &Fetched, known: Option<&Plugin>) {
             println!("  {}{r}", if new { "(new) " } else { "" });
         }
     }
+    let settings = p.settings();
+    if !settings.is_empty() {
+        let same = known.is_some_and(|k| k.settings() == settings);
+        let changed = known.is_some() && !same;
+        let what = if changed { " (changed)" } else { "" };
+        println!("\nIt gives its servers these settings, which may name more to run{what}:");
+        for line in settings.iter().flat_map(|s| s.lines()) {
+            println!("  {}", seen(line));
+        }
+    }
     let files: Vec<&str> = new
         .files
         .keys()
@@ -131,6 +142,11 @@ fn show(new: &Fetched, known: Option<&Plugin>) {
         .collect();
     if !files.is_empty() {
         println!("\nIts own code is in: {}", files.join(", "));
+        let changed = |f: &&str| old.is_some_and(|p| p.files.get(*f) != new.files.get(*f));
+        let changed: Vec<&str> = files.into_iter().filter(changed).collect();
+        if !changed.is_empty() {
+            println!("Changed there: {}", changed.join(", "));
+        }
     }
     for q in p.projects.iter().filter_map(|p| p.tests.as_ref()) {
         if let Err(e) = hefest_editor::test_at::check(q) {
@@ -160,7 +176,7 @@ fn add(plugins: &Path, address: &str, yes: bool) -> anyhow::Result<()> {
     let name = &new.plugin.name;
     let all = hefest_plugins::installed(plugins);
     let old = all.iter().find(|p| p.name == *name);
-    show(&new, old.and_then(|p| p.plugin.as_ref().ok()));
+    show(&new, old);
     if let Some(old) = old {
         println!("It replaces the one from {}.\n", seen(&old.origin.address));
     }
@@ -186,7 +202,7 @@ fn update(plugins: &Path, old: &Installed, yes: bool) -> anyhow::Result<()> {
         println!("{} is up to date.", old.name);
         return Ok(());
     }
-    show(&new, old.plugin.as_ref().ok());
+    show(&new, Some(old));
     if !agreed("Update to this version?", yes)? {
         println!("{} stays as it was.", old.name);
         return Ok(());

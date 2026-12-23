@@ -11,6 +11,8 @@ use hefest_core::model::agent::AgentSaved;
 use hefest_core::model::layout::PaneKind;
 use hefest_core::{Node, PaneId};
 use hefest_sys::Paths;
+use hefest_sys::files::{SMALL, read_text};
+use hefest_sys::shells::shell_profiles;
 use serde::{Deserialize, Serialize};
 
 use crate::panes::{DOCK, Group, Item};
@@ -324,7 +326,7 @@ impl Workspace {
         };
         let mut setup = self.config.setup.clone();
         let mut own = false;
-        match std::fs::read_to_string(root.join(ProjectConfig::FILE)) {
+        match read_text(&root.join(ProjectConfig::FILE), SMALL) {
             Ok(text) => match ProjectConfig::from_yaml(&text) {
                 Ok((project, warnings)) => {
                     if let Some(w) = warnings.into_iter().next() {
@@ -353,6 +355,17 @@ impl Workspace {
             Ok(l) => l,
             Err(e) => return self.warn(format!("The setup is not valid: {e}"), cx),
         };
+        if own && !layout.stays_in(&root) {
+            let file = ProjectConfig::FILE;
+            let why = format!("{file} opens a file outside this folder, so it is not used.");
+            return self.warn(why, cx);
+        }
+        // The file came with the folder, maybe from someone else.
+        let shells: Vec<String> = shell_profiles().into_iter().map(|s| s.name).collect();
+        let starts = match own {
+            true => layout.starts(&shells),
+            false => Vec::new(),
+        };
         let mut runs = Vec::new();
         let mut section = None;
         for tab in &layout.tabs {
@@ -370,12 +383,7 @@ impl Workspace {
                     }
                     PaneKind::Terminal => {
                         let shell = of(&tab.shells).unwrap_or_default();
-                        match of(&tab.runs) {
-                            Some(run) => runs.push((shell, run)),
-                            None => {
-                                self.setup_terminal(&shell, None, window, cx);
-                            }
-                        }
+                        runs.push((shell, of(&tab.runs)));
                     }
                     PaneKind::Agent => {
                         let agent = tab.agent_panes.iter().find(|(p, _)| p == id);
@@ -404,16 +412,18 @@ impl Workspace {
         }
         let start = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             for (shell, run) in runs {
-                this.setup_terminal(&shell, Some(run), window, cx);
+                this.setup_terminal(&shell, run, window, cx);
             }
         };
-        if own {
-            // The file came with the folder, maybe from someone else.
-            let list: Vec<&str> = start_list(&layout);
+        if !starts.is_empty() {
             self.confirm(
-                "Run this folder's commands?",
-                &format!("Its {} runs:\n{}", ProjectConfig::FILE, list.join("\n")),
-                "Run",
+                "Start this folder’s terminals?",
+                &format!(
+                    "Its {} starts these programs:\n{}",
+                    ProjectConfig::FILE,
+                    starts.join("\n")
+                ),
+                "Start",
                 start,
                 window,
                 cx,
@@ -465,11 +475,6 @@ impl Workspace {
             _ => self.open_file(&path, window, cx),
         }
     }
-}
-
-fn start_list(layout: &hefest_core::LayoutSnapshot) -> Vec<&str> {
-    let runs = layout.tabs.iter().flat_map(|t| &t.runs);
-    runs.map(|(_, r)| r.as_str()).collect()
 }
 
 #[cfg(test)]

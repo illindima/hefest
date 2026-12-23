@@ -85,6 +85,9 @@ pub struct Run {
     pub install: String,
     /// It reports problems only to clients that say they will ask for them.
     pub ask: bool,
+    /// It only reads the project's files and never runs any of its code, so it may also start
+    /// in a folder the user has not trusted (from `PATH`).
+    pub untrusted: bool,
 }
 
 /// Where a program is looked for.
@@ -144,7 +147,9 @@ impl PluginCommand {
 /// Signs a terminal acts on instead of showing, or that change how others are shown.
 fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 fn one_or_many<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
@@ -215,14 +220,31 @@ impl Plugin {
             all.extend(args.iter().map(String::as_str));
             all.join(" ")
         };
+        let server = |r: &Run| {
+            let mut out = line(&r.command, &r.args);
+            if r.from != From::Path {
+                out.push_str("  (the project's own, if it has one)");
+            }
+            if r.untrusted {
+                out.push_str("  (also in folders you do not trust)");
+            }
+            out
+        };
         let servers = self.servers.iter().flat_map(|s| &s.run);
-        let mut out: Vec<String> = servers.map(|r| line(&r.command, &r.args)).collect();
+        let mut out: Vec<String> = servers.map(server).collect();
         out.extend(self.agents.values().map(|a| line(&a.command, &a.args)));
         out.extend(self.commands.iter().map(|c| c.run.clone()));
         out.extend(self.projects.iter().flat_map(Projects::commands));
         let mut seen = BTreeSet::new();
         out.retain(|r| seen.insert(r.clone()));
         out
+    }
+
+    /// What it tells its servers, which may name programs for them to run.
+    pub fn settings(&self) -> Vec<String> {
+        let all = self.servers.iter().filter(|s| !s.settings.is_null());
+        all.filter_map(|s| serde_yaml_ng::to_string(&s.settings).ok())
+            .collect()
     }
 
     /// What it is for, in a few words.

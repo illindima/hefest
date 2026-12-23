@@ -1,20 +1,24 @@
 //! Commit log (via `git log`, paged) and the lane layout of its graph.
 
-use crate::{Repo, Result};
+use crate::{GitError, Repo, Result};
 use hefest_core::model::git::Commit;
 
-const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e";
+/// With `-z`, every field ends with a NUL: the one character that cannot be in a name or a
+/// subject. Any other would let the author of a commit make up fields, and further commits.
+const FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%D%x00%s";
+
+/// A full commit id, which cannot be taken for an option.
+fn is_oid(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
 
 /// Parses the output of `git log` with [`FORMAT`].
 pub fn parse_log(out: &str) -> Vec<Commit> {
-    out.split('\x1e')
-        .filter_map(|rec| {
-            let rec = rec.trim_start_matches(['\n', '\r']);
-            if rec.is_empty() {
-                return None;
-            }
-            let f: Vec<&str> = rec.split('\x1f').collect();
-            if f.len() < 7 {
+    let fields: Vec<&str> = out.split('\0').collect();
+    fields
+        .chunks_exact(7)
+        .filter_map(|f| {
+            if !is_oid(f[0]) {
                 return None;
             }
             Some(Commit {
@@ -43,7 +47,7 @@ impl Repo {
         }
         let skip = format!("--skip={skip}");
         let count = format!("--max-count={count}");
-        let mut args = vec!["log", "--date-order", FORMAT, &skip, &count];
+        let mut args = vec!["log", "-z", "--date-order", FORMAT, &skip, &count];
         if all {
             args.push("--all");
         }
@@ -53,13 +57,18 @@ impl Repo {
     /// A commit's full message and its changes as per-file diffs (merges: against the
     /// first parent).
     pub fn show(&self, oid: &str) -> Result<(String, Vec<hefest_diff::FilePatch>)> {
+        if !is_oid(oid) {
+            return Err(GitError::Failed(format!("{oid} is not a commit")));
+        }
         let out = self.cli().run([
             "show",
             "--format=%B%x00",
             "-M",
             "--diff-merges=first-parent",
             "--no-ext-diff",
+            "--no-textconv",
             "-p",
+            "--end-of-options",
             oid,
         ])?;
         let (message, patch) = out.split_once('\0').unwrap_or((&out, ""));
@@ -73,12 +82,16 @@ mod tests {
 
     #[test]
     fn parses_log_records() {
-        let out = "abc\x1fp1 p2\x1fAda\x1fa@x\x1f1700000000\x1fHEAD -> main, origin/main\x1fMerge it\x1e\ndef\x1f\x1fBob\x1fb@x\x1f1600000000\x1f\x1fRoot\x1e\n";
-        let log = parse_log(out);
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let out = format!(
+            "{a}\0p1 p2\0Ada\0a@x\x001700000000\0HEAD -> main, origin/main\0Merge it\0{b}\0\0Bob\0b@x\x001600000000\0\0Root\0"
+        );
+        let log = parse_log(&out);
         assert_eq!(log.len(), 2);
         assert_eq!(log[0].parents, vec!["p1", "p2"]);
         assert_eq!(log[0].refs, vec!["HEAD -> main", "origin/main"]);
         assert!(log[1].parents.is_empty() && log[1].refs.is_empty());
         assert_eq!(log[1].summary, "Root");
+        assert!(parse_log(&out.replace(&a, "--output=x")).len() == 1);
     }
 }

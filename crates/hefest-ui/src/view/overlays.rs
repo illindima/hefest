@@ -105,6 +105,25 @@ pub(super) fn render_prompt(
 }
 
 /// Which of several things to do. The box, its rows and the first one shown.
+/// `text` in pieces of at most `width` columns.
+fn pieces(text: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+    let mut out = vec![String::new()];
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w > width {
+            out.push("  ".into());
+            used = 2;
+        }
+        used += w;
+        if let Some(last) = out.last_mut() {
+            last.push(c);
+        }
+    }
+    out
+}
+
 pub(super) fn render_choose(
     buf: &mut Buffer,
     body: Rect,
@@ -118,7 +137,18 @@ pub(super) fn render_choose(
         return None;
     }
     let rows = u16::try_from(choose.items.len()).unwrap_or(most);
-    let height = rows.clamp(1, most) + 2;
+    // What it is about, whole, or saying that it is not.
+    let mut about: Vec<String> = Vec::new();
+    for text in &choose.about {
+        about.extend(pieces(text, usize::from(width - 4)));
+    }
+    let room = usize::from(body.height.saturating_sub(rows.clamp(1, most) + 3));
+    if about.len() > room {
+        about.truncate(room.saturating_sub(1));
+        about.push("… and more than fits here".into());
+    }
+    let above = about.len() as u16;
+    let height = rows.clamp(1, most) + 2 + above;
     let area = Rect::new(
         body.x + (body.width - width) / 2,
         body.y + (body.height.saturating_sub(height) / 4).min(3),
@@ -133,8 +163,13 @@ pub(super) fn render_choose(
         .style(popup)
         .title(Line::styled(format!(" {} ", choose.title), theme.heading()))
         .title_bottom(Line::styled(" enter ok · esc cancel ", theme.dimmed()).right_aligned());
-    let inner = block.inner(area);
+    let mut inner = block.inner(area);
     block.render(area, buf);
+    for (y, text) in (inner.y..).zip(&about) {
+        buf.set_stringn(inner.x + 1, y, text, usize::from(inner.width - 1), popup);
+    }
+    inner.y += above;
+    inner.height = inner.height.saturating_sub(above);
     let visible = usize::from(inner.height);
     let first = choose.selected.saturating_sub(visible.saturating_sub(1));
     let shown = choose.items.iter().enumerate().skip(first).take(visible);

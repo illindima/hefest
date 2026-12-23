@@ -156,6 +156,8 @@ impl App {
             env.push(("HEFEST_AGENT_EVENTS".into(), events.display().to_string()));
         }
         env.push(("HEFEST_AGENT_PANE".into(), id.0.to_string()));
+        let own = hefest_sys::process::NOT_FROM_HERE.iter();
+        env.extend(own.map(|(k, v)| (k.to_string(), v.to_string())));
         let spawn = Spawn {
             name,
             program,

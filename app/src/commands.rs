@@ -182,6 +182,8 @@ fn all() -> Vec<Command> {
             "With the project's Prettier or Ruff, else the language server.";
         "check" "Edit: Fix linter problems" FixFile
             "Makes the changes ESLint or Ruff can make by themselves.";
+        "folder" "Folder: Trust…" TrustFolder
+            "Whether this folder may run its own tools, settings and build scripts.";
         "folder" "Setup: Open this folder's" OpenSetup
             "Opens the panes and agents that .hefest.yaml describes.";
         "edit" "Setup: Create for this folder" CreateSetup

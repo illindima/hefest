@@ -8,3 +8,4 @@ servers:
         args: [--stdio]
         from: either
         install: npm i -g yaml-language-server
+        untrusted: true

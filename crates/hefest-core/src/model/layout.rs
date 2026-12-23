@@ -574,6 +574,65 @@ pub struct TabSnapshot {
     pub runs: Vec<(PaneId, String)>,
 }
 
+impl LayoutSnapshot {
+    /// What it starts besides the shells of these names: the commands typed into terminals, and
+    /// programs in place of a shell. Written so that nothing in it is hidden.
+    pub fn starts(&self, shells: &[String]) -> Vec<String> {
+        let plain = |text: &str| {
+            let words = text.split_inclusive(char::is_whitespace);
+            let mut out = String::new();
+            let mut spaces = 0;
+            for word in words {
+                spaces = if word.trim().is_empty() {
+                    spaces + 1
+                } else {
+                    0
+                };
+                match spaces {
+                    0..=3 => out.extend(word.escape_debug()),
+                    4 => out.push_str("[…] "),
+                    _ => {}
+                }
+            }
+            out.trim_end().to_string()
+        };
+        let mut out = Vec::new();
+        for tab in &self.tabs {
+            let other = |s: &&(PaneId, String)| !is_shell(shells, &s.1);
+            out.extend(tab.shells.iter().filter(other).map(|(_, s)| plain(s)));
+            out.extend(tab.runs.iter().map(|(_, r)| plain(r)));
+        }
+        out
+    }
+
+    /// Leaves out what [`LayoutSnapshot::starts`] lists: the terminals open with a shell.
+    pub fn without_starts(mut self, shells: &[String]) -> Self {
+        for tab in &mut self.tabs {
+            tab.runs.clear();
+            tab.shells.retain(|(_, s)| is_shell(shells, s));
+        }
+        self
+    }
+
+    /// Whether every file it opens is named as one inside `root`. Any other path is not even
+    /// looked at: on Windows that may already sign in to someone's server.
+    pub fn stays_in(&self, root: &std::path::Path) -> bool {
+        use std::path::Component;
+        let inside = |p: &PathBuf| {
+            p.strip_prefix(root)
+                .is_ok_and(|rel| rel.components().all(|c| matches!(c, Component::Normal(_))))
+        };
+        self.tabs
+            .iter()
+            .flat_map(|t| &t.paths)
+            .all(|(_, p)| inside(p))
+    }
+}
+
+fn is_shell(shells: &[String], name: &str) -> bool {
+    name.trim().is_empty() || shells.iter().any(|s| s.eq_ignore_ascii_case(name))
+}
+
 impl TabSnapshot {
     /// A tab of `root` with nothing else known about its panes yet.
     pub fn empty(root: Node) -> Self {

@@ -8,15 +8,18 @@ servers:
         args: [--stdio]
         from: either
         install: npm i -g vscode-langservers-extracted
+        untrusted: true
   - languages: [html]
     run:
       - command: vscode-html-language-server
         args: [--stdio]
         from: either
         install: npm i -g vscode-langservers-extracted
+        untrusted: true
   - languages: [json]
     run:
       - command: vscode-json-language-server
         args: [--stdio]
         from: either
         install: npm i -g vscode-langservers-extracted
+        untrusted: true

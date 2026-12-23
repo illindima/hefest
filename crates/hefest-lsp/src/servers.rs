@@ -3,13 +3,19 @@
 //! Prettier; a type checker and Ruff for Python.
 //!
 //! Programs installed in the project (`node_modules/.bin` or a virtual environment, there or
-//! in a folder above) go before the ones on `PATH`: they are the versions it was written for.
+//! in a folder above, up to the opened folder or its repository) go before the ones on `PATH`:
+//! they are the versions it was written for.
+//!
+//! Most servers run code of the project: its own tools, its build scripts, its settings. They
+//! start only in a folder the user trusts.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use hefest_core::config::LspConfig;
 use hefest_core::plugin::{Condition, From as Place, Near, Plugin, Plugins, Run, Server};
+use hefest_sys::paths::OsDirs;
 use hefest_sys::shells::which_in;
 use serde_json::Value;
 
@@ -26,6 +32,9 @@ pub struct Launch {
     pub ask: bool,
     /// Its settings, by the section it asks for.
     pub settings: Value,
+    /// It starts in the opened folder. One in a folder that is not trusted starts outside: a
+    /// program of its own may be looked for where it starts.
+    pub inside: bool,
 }
 
 /// How a server is asked to fix a file.
@@ -64,12 +73,25 @@ pub struct Plan {
     pub formatter: Option<String>,
     /// The server with a linter that fixes the file (ESLint, Ruff).
     pub fixer: Option<(String, Fix)>,
+    /// Something there was not started because the folder is not trusted.
+    pub held: bool,
 }
 
-/// The nearest `name` in the file's folder or one above it.
-fn above(file: &Path, name: &str) -> Option<PathBuf> {
-    let mut dirs = file.ancestors().skip(1).map(|d| d.join(name));
-    dirs.find(|p| p.exists())
+/// The nearest `name` in one of these folders.
+fn nearest<'p>(mut dirs: impl Iterator<Item = &'p Path>, name: &str) -> Option<PathBuf> {
+    dirs.find_map(|d| Some(d.join(name)).filter(|p| p.exists()))
+}
+
+/// The topmost folder whose programs count for the opened one: itself, or the repository it is
+/// a part of. That has to be the user's own, in their home folder: above it, anyone with an
+/// account here may have put a `node_modules`.
+fn top(root: &Path, home: Option<&Path>) -> PathBuf {
+    let home = home.filter(|h| root.starts_with(h));
+    let mut above = root
+        .ancestors()
+        .take_while(|d| home.is_some_and(|h| d.starts_with(h)));
+    let repository = above.find(|d| d.join(".git").exists());
+    repository.unwrap_or(root).to_path_buf()
 }
 
 impl Launch {
@@ -79,6 +101,7 @@ impl Launch {
             name: name.to_string(),
             ask: false,
             settings: Value::Null,
+            inside: true,
             program,
             args,
         }
@@ -87,15 +110,24 @@ impl Launch {
 
 struct Finder<'a> {
     file: &'a Path,
+    /// Nothing above this folder counts.
+    top: PathBuf,
     /// Finds a program on `PATH`.
     path: &'a dyn Fn(&str) -> Option<PathBuf>,
+    trusted: bool,
+    held: Cell<bool>,
 }
 
 impl Finder<'_> {
+    /// The file's folder and those above it that count.
+    fn dirs(&self) -> impl Iterator<Item = &Path> {
+        let all = self.file.ancestors().skip(1);
+        all.take_while(|d| d.starts_with(&self.top))
+    }
+
     /// A folder's virtual environment, and where its programs are.
     fn environment(&self) -> Option<PathBuf> {
-        let mut dirs = self.file.ancestors().skip(1);
-        dirs.find_map(|d| {
+        self.dirs().find_map(|d| {
             let mut names = [".venv", "venv"].into_iter().map(|n| d.join(n));
             names.find(|v| v.join("pyvenv.cfg").is_file())
         })
@@ -108,24 +140,22 @@ impl Finder<'_> {
     }
 
     fn local(&self, program: &str) -> Option<PathBuf> {
-        let mut dirs = self.file.ancestors().skip(1);
+        let mut dirs = self.dirs();
         dirs.find_map(|d| which_in(&d.join("node_modules").join(".bin"), program))
             .or_else(|| self.in_environment(program))
     }
 
     fn holds(&self, c: &Condition, program: Option<&Path>) -> bool {
-        let real;
-        let from = match c.near {
-            Near::File => self.file,
-            Near::Program => match program.map(std::fs::canonicalize) {
-                Some(Ok(p)) => {
-                    real = p;
-                    &real
-                }
-                _ => return false,
-            },
+        let real = match (c.near, program.map(std::fs::canonicalize)) {
+            (Near::File, _) => None,
+            (Near::Program, Some(Ok(p))) => Some(p),
+            (Near::Program, _) => return false,
         };
-        let mut found = c.has.iter().filter_map(|name| above(from, name));
+        let find = |name: &String| match &real {
+            None => nearest(self.dirs(), name),
+            Some(p) => nearest(p.ancestors().skip(1), name),
+        };
+        let mut found = c.has.iter().filter_map(find);
         found.any(|p| c.without.as_ref().is_none_or(|w| !p.join(w).exists()))
     }
 
@@ -152,11 +182,31 @@ impl Finder<'_> {
         own.chain(rest).next()
     }
 
+    /// The one that may start: in a folder that is not trusted, only from `PATH` and only if it
+    /// runs nothing of the project.
+    fn allowed<'r>(&self, runs: &'r [Run]) -> Option<(&'r Run, PathBuf)> {
+        let found = self.first(runs)?;
+        if self.trusted {
+            return Some(found);
+        }
+        let mut safe = runs
+            .iter()
+            .filter(|r| r.untrusted && r.from != Place::Project);
+        let safe = safe.find_map(|r| {
+            let program = (self.path)(&r.command).filter(|p| self.fits(r, p))?;
+            Some((r, program))
+        });
+        if safe.is_none() {
+            self.held.set(true);
+        }
+        safe
+    }
+
     /// The folders that hold these packages, for the file and for the program.
     fn modules(&self, names: &[String], program: &Path) -> String {
         let mut dirs: Vec<PathBuf> = Vec::new();
         for name in names {
-            let package = above(self.file, &format!("node_modules/{name}"));
+            let package = nearest(self.dirs(), &format!("node_modules/{name}"));
             let mut around = package.iter().flat_map(|p| p.ancestors());
             dirs.extend(
                 around
@@ -214,7 +264,7 @@ impl Finder<'_> {
         configured: Option<&Run>,
     ) -> Option<Launch> {
         let runs = configured.map_or(&server.run[..], std::slice::from_ref);
-        let (run, program) = self.first(runs)?;
+        let (run, program) = self.allowed(runs)?;
         let mut places = None;
         let mut id = vec![program.to_string_lossy().into_owned()];
         let mut args = Vec::new();
@@ -252,23 +302,33 @@ impl Finder<'_> {
             // Also when it is the user who names it.
             ask: server.run.iter().any(|r| r.ask && r.command == run.command),
             settings,
+            inside: self.trusted,
         })
     }
 }
 
-/// The servers for `file`, in the language `key`. `path` finds a program on `PATH`.
+/// The servers for `file`, in the language `key`. `path` finds a program on `PATH`; `trusted`
+/// is whether `root`, the opened folder, may run code of its own.
 pub fn plan(
     config: &LspConfig,
     plugins: &Plugins,
     key: &str,
     file: &Path,
     path: &dyn Fn(&str) -> Option<PathBuf>,
+    root: &Path,
+    trusted: bool,
 ) -> Plan {
     let mut plan = Plan::default();
     if !config.enabled {
         return plan;
     }
-    let find = Finder { file, path };
+    let find = Finder {
+        file,
+        top: top(root, OsDirs::detect().home.as_deref()),
+        path,
+        trusted,
+        held: Cell::new(false),
+    };
     let configured = |name: &str| {
         let named = config.servers.get(name)?;
         Some(Run {
@@ -295,6 +355,7 @@ pub fn plan(
         let known = own.first().map_or(&none, |(_, s)| *s);
         match find.launch(known, None, "", Some(&run)) {
             Some(server) => plan.servers.push(server),
+            None if find.held.get() => plan.held = true,
             None => plan.missing.push(unchecked(key, &run)),
         }
     } else if !replaced && !config.off(key) {
@@ -304,6 +365,8 @@ pub fn plan(
             .filter_map(|(p, s)| find.launch(s, Some(&p.texts), &p.name, None));
         if let Some(server) = found.next() {
             plan.servers.push(server);
+        } else if find.held.get() {
+            plan.held = true;
         } else {
             let mut runs = own.iter().flat_map(|(_, s)| &s.run);
             let hint = runs.clone().find(|r| !r.install.is_empty());
@@ -314,6 +377,7 @@ pub fn plan(
     }
     for (plugin, server, id) in tools {
         let run = configured(id);
+        find.held.set(false);
         let found = find.launch(server, Some(&plugin.texts), &plugin.name, run.as_ref());
         match (found, run) {
             (Some(found), _) => {
@@ -325,6 +389,7 @@ pub fn plan(
                 }
                 plan.servers.push(found);
             }
+            (None, _) if find.held.get() => plan.held = true,
             (None, Some(run)) => plan.missing.push(Missing {
                 what: id.to_string(),
                 text: format!("{id} is not used: no {}.", run.command),
@@ -376,13 +441,28 @@ mod tests {
     }
 
     /// With the plugins that come with Hefest.
+    /// The test's folder: the one the system made for it.
+    fn base(file: &Path) -> &Path {
+        let temp = std::env::temp_dir();
+        let own = |d: &&Path| d.parent() == Some(&temp);
+        file.ancestors().find(own).unwrap_or(Path::new("/"))
+    }
+
     fn plan(
         config: &LspConfig,
         key: &str,
         file: &Path,
         path: &dyn Fn(&str) -> Option<PathBuf>,
     ) -> Plan {
-        super::plan(config, &Plugins::default(), key, file, path)
+        super::plan(
+            config,
+            &Plugins::default(),
+            key,
+            file,
+            path,
+            base(file),
+            true,
+        )
     }
 
     fn names(plan: &Plan) -> Vec<&str> {
@@ -569,5 +649,122 @@ mod tests {
         config.servers.insert("sql".into(), own("sqls"));
         let sql = plan(&config, "sql", Path::new("/w/a.sql"), &on_path);
         assert_eq!(names(&sql), ["sqls"]);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_trusted_runs_nothing_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(
+            root,
+            &[
+                "node_modules/typescript/lib/getExePath.js",
+                "node_modules/.bin/tsc",
+                "node_modules/.bin/ngserver",
+                "node_modules/.bin/vscode-css-language-server",
+                "node_modules/@angular/core/package.json",
+                "node_modules/eslint/package.json",
+                "node_modules/prettier/package.json",
+                ".venv/pyvenv.cfg",
+                ".venv/bin/python",
+                ".venv/bin/ruff",
+                ".venv/bin/pyright-langserver",
+            ],
+        );
+        let config = LspConfig::default();
+        let everything = |p: &str| Some(PathBuf::from("/bin").join(p));
+        let nothing = |_: &str| None;
+        let see = |key: &str, path: &dyn Fn(&str) -> Option<PathBuf>| {
+            let file = root.join("src/a");
+            super::plan(&config, &Plugins::default(), key, &file, path, root, false)
+        };
+        for key in [
+            "typescript",
+            "tsx",
+            "javascript",
+            "python",
+            "css",
+            "html",
+            "rust",
+            "c#",
+            "ruby",
+        ] {
+            for plan in [see(key, &everything), see(key, &nothing)] {
+                for s in &plan.servers {
+                    assert!(s.program.starts_with("/bin"), "{key}: {s:?}");
+                    assert!(
+                        ["ruff", "vscode-css-language-server"].contains(&&*s.name),
+                        "{key}: {s:?}"
+                    );
+                    assert!(s.settings.is_null() && !s.inside);
+                }
+            }
+        }
+        // Said, instead of that something is missing.
+        let ts = see("typescript", &everything);
+        assert_eq!((ts.held, ts.missing.len(), ts.servers.len()), (true, 0, 0));
+        // Those that only read may start, but not the project's copy of them.
+        let py = see("python", &everything);
+        assert_eq!((names(&py), py.held), (vec!["ruff"], true));
+        assert!(see("css", &nothing).held);
+        // One from the user's settings runs the project's code as well as any other.
+        let mut own = LspConfig::default();
+        let server = ServerConfig {
+            command: "mine".into(),
+            args: vec![],
+        };
+        own.servers.insert("go".into(), server);
+        let go = super::plan(
+            &own,
+            &Plugins::default(),
+            "go",
+            &root.join("a.go"),
+            &everything,
+            root,
+            false,
+        );
+        assert!(go.held && go.servers.is_empty());
+        // Nothing there to start: nothing to ask about.
+        let lua = see("lua", &nothing);
+        assert_eq!((lua.held, lua.missing.len()), (false, 1));
+    }
+
+    #[test]
+    fn programs_above_the_folder_are_not_the_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let (repo, package) = (home.join("repo"), home.join("repo/packages/a"));
+        let loose = home.join("loose");
+        for d in [&repo.join(".git"), &package, &loose] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        assert_eq!(top(&package, Some(&home)), repo);
+        assert_eq!(top(&repo, Some(&home)), repo);
+        assert_eq!(top(&loose, Some(&home)), loose);
+        // Outside the home folder anyone may have put a `.git` above.
+        assert_eq!(top(&package, Some(&loose)), package);
+        assert_eq!(top(&package, None), package);
+
+        touch(
+            dir.path(),
+            &[
+                "node_modules/eslint/package.json",
+                ".venv/pyvenv.cfg",
+                ".venv/bin/ruff",
+            ],
+        );
+        let see = |key: &str| {
+            let (config, file) = (LspConfig::default(), loose.join("a"));
+            super::plan(
+                &config,
+                &Plugins::default(),
+                key,
+                &file,
+                &|_| None,
+                &loose,
+                true,
+            )
+        };
+        assert!(see("python").servers.is_empty() && see("typescript").servers.is_empty());
     }
 }

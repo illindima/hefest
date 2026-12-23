@@ -303,9 +303,22 @@ editor:
 The first file of a language without its server says how to install it, once. A server
 starts with the first file it checks and runs in the folder you opened.
 
-> **Opening a file runs the project's code.** ESLint and Prettier load the project's settings
-> and plugins, and language servers may run its build scripts. That is how every editor
-> does it, but for a project you do not trust, set `lsp.enabled: false` first.
+### Trusting a folder
+
+Checking a project's code often runs some of it: ESLint and Prettier load its settings and
+plugins, TypeScript comes from its `node_modules`, rust-analyzer runs its build scripts. A
+repository's git settings can name programs too. So the first time a folder would run something
+of its own, Hefest asks whether you trust its authors.
+
+- **Do not trust** (or no answer) keeps those off. Editing, highlighting and search work, git
+  only looks (changes, history), and the few language servers that only read files (Ruff, CSS,
+  HTML, JSON, YAML) start if they are installed on your computer.
+- **Trust** starts them, now and every later time.
+
+The answer counts for that folder only, and is kept in Hefest's data folder. To change it, run
+**Folder: trust** from the palette. Programs and commands in a folder's own `.hefest.yaml` are
+shown and asked about each time they would start. What you start yourself (a terminal, an agent, a build
+or a test) is not asked about. To have no language servers at all, set `lsp.enabled: false`.
 
 ### Running and testing
 

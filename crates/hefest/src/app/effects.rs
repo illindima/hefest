@@ -106,6 +106,9 @@ impl App {
                 Effect::PromptSubmit { kind, text } => self.prompt_submit(kind, text),
                 Effect::OpenWorkspace(path) => self.switch_workspace(path),
                 Effect::CreateSetup => self.create_setup(),
+                Effect::AnswerSetup(answer) => self.answer_setup(answer),
+                Effect::AskTrust => self.ask_trust(),
+                Effect::Trust(yes) => self.set_trust(yes),
                 Effect::OpenSetup => {
                     let root = self.index.root().to_path_buf();
                     if !self.open_setup(&root) {

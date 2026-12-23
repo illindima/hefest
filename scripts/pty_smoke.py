@@ -104,6 +104,10 @@ def main() -> int:
         f.write(b"target/\n")
     with open(os.path.join(ws, "target", "junk.rs"), "wb") as f:
         f.write(b"println ignored\n")
+    # Not trusted: no language server starts, and no question about one takes the keys.
+    os.makedirs(os.path.join(root, "data"))
+    with open(os.path.join(root, "data", "trusted.json"), "w") as f:
+        json.dump({os.path.realpath(ws): False}, f)
     env = dict(
         os.environ,
         HEFEST_KITTY_KEYBOARD="0",  # the harness cannot answer the keyboard query
@@ -574,8 +578,10 @@ def git_main(binary: str) -> list:
                 out.extend(data)
 
     wait_for_frame(fd, out, pump)
-    # ctrl+g source control, a stage all, c message box, type, ctrl+s commit.
-    for delay, data in [(1.5, b"\x07"), (0.8, b"a"), (0.8, b"c"), (0.3, b"Smoke commit"),
+    # ctrl+g source control, a stage all (asks for trust first: 2 and enter), a again, c message
+    # box, type, ctrl+s commit.
+    for delay, data in [(1.5, b"\x07"), (0.8, b"a"), (1.0, b"2"), (0.3, b"\r"), (1.5, b"a"),
+                        (0.8, b"c"), (0.3, b"Smoke commit"),
                         (0.3, b"\x13")]:
         pump(delay)
         os.write(fd, data)
@@ -596,7 +602,7 @@ def git_main(binary: str) -> list:
     elif status != 0:
         failures.append(f"git: hefest exited with status {status}")
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(out))
-    for needle in [b"Git (2)", b"main", b"Committed"]:
+    for needle in [b"Git (2)", b"main", b"Do you trust", b"Committed"]:
         if needle not in plain:
             failures.append(f"git: never saw {needle.decode()!r} on screen")
     log = git("log", "--format=%s")

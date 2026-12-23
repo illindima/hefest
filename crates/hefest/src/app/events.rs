@@ -1,5 +1,6 @@
 //! What comes back: pane outcomes, worker messages, file system changes.
 
+use hefest_sys::files::{LARGE, read};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -94,7 +95,7 @@ impl App {
                     for path in self.docs.paths() {
                         let tx = self.msg_tx.clone();
                         tokio::task::spawn_blocking(move || {
-                            if let Ok(bytes) = std::fs::read(&path) {
+                            if let Ok(bytes) = read(&path, LARGE) {
                                 let _ = tx.send(AppMsg::DiskRead { path, bytes });
                             }
                         });
@@ -107,7 +108,7 @@ impl App {
             },
             AppMsg::Fs(batch) => self.on_fs(batch),
             AppMsg::FileOp(result) => self.file_op_done(result),
-            AppMsg::Lsp { server, event } => self.on_lsp(server, event),
+            AppMsg::Lsp { run, server, event } => self.on_lsp(run, server, event),
             AppMsg::LspLate(token) => self.lsp_late(token),
             AppMsg::Tasks(what, tasks) => self.on_tasks(what, tasks),
             AppMsg::TypeInto(pane, keys) => {
@@ -273,7 +274,7 @@ impl App {
                             if self.docs.get(&abs).is_some() {
                                 let tx = self.msg_tx.clone();
                                 tokio::task::spawn_blocking(move || {
-                                    if let Ok(bytes) = std::fs::read(&abs) {
+                                    if let Ok(bytes) = read(&abs, LARGE) {
                                         let _ = tx.send(AppMsg::DiskRead { path: abs, bytes });
                                     }
                                 });

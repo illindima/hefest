@@ -68,6 +68,7 @@ commands! {
     "pane.shrink_height", "Pane: decrease height" =>
         Action::ResizePane { axis: Axis::Vertical, grow: false };
 
+    "folder.trust", "Folder: trust it, or stop trusting it…" => Action::AskTrust;
     "setup.open", "Setup: open this folder's tabs (replaces the current ones)" => Action::OpenSetup;
     "setup.create", "Setup: write a .hefest.yaml for this folder" => Action::CreateSetup;
     "hefest.update", "Hefest: update to the newest release" => Action::UpdateHefest;

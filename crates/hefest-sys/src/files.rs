@@ -1,12 +1,56 @@
-//! Writing a file so that a crash never leaves half of it: a temporary file first, then a
-//! rename over the target.
+//! Reading files that may be anything, and writing a file so that a crash never leaves half of
+//! it: a temporary file first, then a rename over the target.
 
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The ending of the temporary files, for those who watch folders.
 pub const TMP_SUFFIX: &str = ".hefest-tmp";
+
+/// The most that is read of a project's file: one that is shown, and one with settings.
+pub const LARGE: u64 = 512 * 1024 * 1024;
+pub const SMALL: u64 = 8 * 1024 * 1024;
+
+/// Reads a file of at most `most` bytes. A project's file may be a link to something that never
+/// ends or never answers (`/dev/zero`, a pipe): only a regular file is read.
+pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let no = |why: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    // Before it is opened: opening a pipe can wait forever.
+    if !std::fs::metadata(path)?.is_file() {
+        return no("not a file");
+    }
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path)?;
+    file.take(most.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return no("too large");
+    }
+    Ok(bytes)
+}
+
+/// The same for text.
+pub fn read_text(path: &Path, most: u64) -> io::Result<String> {
+    String::from_utf8(read(path, most)?).map_err(io::Error::other)
+}
+
+/// Makes the folder (and those above it) for this user only. One that was there is closed to
+/// others too.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    let mut new = std::fs::DirBuilder::new();
+    new.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        new.mode(0o700).create(dir)?;
+        if std::fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    new.create(dir)
+}
 
 /// Writes `bytes` to a new file beside `path`, with the permissions of `path` if it exists.
 /// The caller renames it over `path`.
@@ -60,6 +104,36 @@ mod tests {
         assert!(a.to_string_lossy().ends_with(TMP_SUFFIX));
         assert_eq!(std::fs::read(&a).unwrap(), b"one");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn only_regular_files_of_a_sensible_size_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, "1234").unwrap();
+        assert_eq!(read_text(&path, 4).unwrap(), "1234");
+        assert!(read(&path, 3).is_err());
+        assert!(read(dir.path(), 99).is_err());
+        #[cfg(unix)]
+        {
+            let endless = dir.path().join("endless");
+            std::os::unix::fs::symlink("/dev/zero", &endless).unwrap();
+            assert!(read(&endless, 99).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_folders_are_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("a/b"));
+        std::fs::create_dir(&old).unwrap();
+        for d in [&old, &new] {
+            private_dir(d).unwrap();
+            let mode = std::fs::metadata(d).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
     }
 
     #[cfg(unix)]

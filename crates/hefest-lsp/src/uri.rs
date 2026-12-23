@@ -1,6 +1,6 @@
 //! `file://` URIs for paths, and back.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 fn keep(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/')
@@ -56,6 +56,19 @@ pub fn to_path(uri: &str) -> Option<PathBuf> {
         }
     }
     Some(PathBuf::from(s))
+}
+
+/// Whether a server names a file on another computer than the opened folder's. Windows would
+/// sign in there just to look at it.
+pub fn elsewhere(path: &Path, root: &Path) -> bool {
+    let first = path.components().next();
+    let network = match first {
+        Some(Component::Prefix(p)) => {
+            !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        }
+        _ => false,
+    };
+    network && first != root.components().next()
 }
 
 #[cfg(test)]

@@ -173,6 +173,10 @@ pub fn search(
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(rel) = files.get(i) else { break };
                     let path = rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c));
+                    // A link may lead to a device or a pipe, which would never be done.
+                    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+                        continue;
+                    }
                     let mut hits = Vec::new();
                     let result = searcher.search_path(
                         &matcher,

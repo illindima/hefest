@@ -122,7 +122,7 @@ impl App {
                 tokio::task::spawn_blocking(move || {
                     let text = match open {
                         Some(t) => Ok(t),
-                        None => std::fs::read(&path)
+                        None => hefest_sys::files::read(&path, hefest_sys::files::LARGE)
                             .map(|b| String::from_utf8_lossy(&b).into_owned())
                             .map_err(|e| format!("{}: {e}", path.display())),
                     };
@@ -157,7 +157,7 @@ impl App {
                     if too_big {
                         return;
                     }
-                    match std::fs::read(&path) {
+                    match hefest_sys::files::read(&path, hefest_sys::files::LARGE) {
                         Ok(b) => String::from_utf8_lossy(&b).into_owned(),
                         Err(_) => return,
                     }
