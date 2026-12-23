@@ -1,0 +1,10 @@
+name: elixir
+description: Elixir, checked by ElixirLS or Lexical
+
+servers:
+  - languages: [elixir]
+    run:
+      - command: elixir-ls
+        install: install elixir-ls
+      - command: lexical
+        install: install lexical

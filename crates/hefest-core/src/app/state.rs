@@ -3,12 +3,15 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::app::choose::Choose;
 use crate::app::keymap::Keymap;
 use crate::app::palette::PaletteState;
 use crate::config::Config;
 use crate::model::agent::{AgentInfo, AgentSaved};
 use crate::model::key::Key;
 use crate::model::layout::{LayoutSnapshot, Node, PaneId, PaneKind, TabSnapshot};
+use crate::model::task::Task;
+use crate::plugin::Plugins;
 use crate::{GitSummary, Prompt};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +44,8 @@ pub enum Mode {
     Finder,
     /// A one-line question (URL, branch name, folder).
     Prompt(Prompt),
+    /// Which of several things to do.
+    Choose(Choose),
     /// The Find in Files popup is open; its state lives in the UI layer.
     FindInFiles,
     /// Moving the focused pane: arrows (or h j k l) move it, anything else ends.
@@ -80,6 +85,8 @@ pub struct AppState {
     pub status: Option<Status>,
     pub keymap: Keymap,
     pub config: Config,
+    /// What is known about languages and tools.
+    pub plugins: Plugins,
     /// Branch and changes of the workspace repository, when there is one.
     pub git: Option<GitSummary>,
     /// Recently opened workspaces, newest first.
@@ -90,6 +97,8 @@ pub struct AppState {
     pub terminal_shells: BTreeMap<PaneId, String>,
     /// Commands typed into terminal panes when they start (from the setup).
     pub terminal_runs: BTreeMap<PaneId, String>,
+    /// Terminal panes started for a task (running a project). Not saved: what ran is over.
+    pub terminal_tasks: BTreeMap<PaneId, Task>,
     /// Agent panes: what they run and what they are doing.
     pub agents: BTreeMap<PaneId, AgentInfo>,
     /// The open folder (none until the app has looked at it).
@@ -128,11 +137,13 @@ impl AppState {
             status: None,
             keymap,
             config,
+            plugins: Plugins::default(),
             git: None,
             recent: Vec::new(),
             shells: Vec::new(),
             terminal_shells: BTreeMap::new(),
             terminal_runs: BTreeMap::new(),
+            terminal_tasks: BTreeMap::new(),
             folder: None,
             new_release: None,
             update_command: None,
@@ -163,9 +174,7 @@ impl AppState {
     pub fn palette(&self) -> Option<&PaletteState> {
         match &self.mode {
             Mode::Palette(p) => Some(p),
-            Mode::Normal | Mode::Finder | Mode::Prompt(_) | Mode::FindInFiles | Mode::MovePane => {
-                None
-            }
+            _ => None,
         }
     }
 
@@ -230,6 +239,7 @@ impl AppState {
         self.tabs.clear();
         self.terminal_shells.clear();
         self.terminal_runs.clear();
+        self.terminal_tasks.clear();
         self.agents.clear();
         let mut max_id = 0;
         for tab in snap.tabs {

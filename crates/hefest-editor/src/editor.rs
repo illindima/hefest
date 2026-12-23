@@ -107,6 +107,8 @@ pub struct Editor {
     pub last_search: Option<(String, SearchOptions)>,
     pub vim: Option<VimState>,
     pub scrolloff: usize,
+    /// Typing an opening bracket or quote adds the closing one.
+    pub auto_close: bool,
     /// Document version this view last synchronized with.
     seen_version: u64,
     /// While a mouse button is held: the unit first clicked (from, to) and its granularity
@@ -128,6 +130,7 @@ impl Editor {
             last_search: None,
             vim: vim.then(VimState::default),
             scrolloff: 3,
+            auto_close: true,
             seen_version: 0,
             mouse_anchor: None,
         }
@@ -139,9 +142,19 @@ impl Editor {
         self.selection.primary()
     }
 
-    /// Keeps the selection valid if the document changed through another view or a reload.
+    /// Follows edits made through another view: the cursors and the first visible line stay
+    /// with their text. After a reload they are only kept inside the document.
     pub fn sync(&mut self, doc: &Document) {
         if doc.version() != self.seen_version {
+            if let Some((before, edits)) = doc.since(self.seen_version) {
+                let mut top = before.line_to_char(self.scroll_line.min(before.len_lines()));
+                for cs in edits {
+                    self.selection = self.selection.map(cs);
+                    top = cs.map_pos(top, false);
+                }
+                let rope = doc.text();
+                self.scroll_line = rope.char_to_line(top.min(rope.len_chars()));
+            }
             let len = doc.text().len_chars();
             self.selection = self
                 .selection
@@ -376,6 +389,9 @@ impl Editor {
     /// Inserts a line break plus the current line's indentation (one level more after an
     /// opening bracket or a colon).
     pub fn newline(&mut self, doc: &mut Document) {
+        if self.open_block(doc) {
+            return;
+        }
         let le = doc.line_ending.as_str();
         let unit = doc.indent.unit();
         self.typing_streak = None;
@@ -399,10 +415,15 @@ impl Editor {
 
     pub fn delete_backward(&mut self, doc: &mut Document) {
         let unit = doc.indent;
+        let (auto_close, lang) = (self.auto_close, doc.lang);
         self.typing_streak = None;
         self.edit(doc, false, |rope, r| {
             if !r.is_empty() {
                 return (r.from(), r.to(), String::new());
+            }
+            // An empty pair goes as one, the way it was typed.
+            if auto_close && crate::pairs::inside_pair(rope, r.head, lang) {
+                return (r.head - 1, r.head + 1, String::new());
             }
             let line = rope.char_to_line(r.head);
             let start = rope.line_to_char(line);
@@ -1106,16 +1127,18 @@ impl Editor {
         clipboard: &mut dyn Clipboard,
     ) -> Outcome {
         self.sync(doc);
-        if key.mods.cmd {
-            return self.cmd_key(doc, key, clipboard);
-        }
-        if self.prompt.is_some() {
-            return self.prompt_key(doc, key);
-        }
-        if self.vim.is_some() {
-            return crate::vim::handle_key(self, doc, key, clipboard);
-        }
-        self.default_key(doc, key, clipboard)
+        let out = if key.mods.cmd {
+            self.cmd_key(doc, key, clipboard)
+        } else if self.prompt.is_some() {
+            self.prompt_key(doc, key)
+        } else if self.vim.is_some() {
+            crate::vim::handle_key(self, doc, key, clipboard)
+        } else {
+            self.default_key(doc, key, clipboard)
+        };
+        // Whatever it edited, the cursors are already where they belong.
+        self.seen_version = doc.version();
+        out
     }
 
     /// macOS Command shortcuts. Letters act like their `ctrl` versions (also in vim mode,
@@ -1282,10 +1305,7 @@ impl Editor {
                 'k' => self.delete_lines(doc),
                 _ => return Outcome::Ignored,
             },
-            KeyCode::Char(c) if !alt => {
-                let mut buf = [0u8; 4];
-                self.insert_text(doc, c.encode_utf8(&mut buf));
-            }
+            KeyCode::Char(c) if !alt => self.type_char(doc, c),
             _ => return Outcome::Ignored,
         }
         Outcome::Consumed
@@ -1440,6 +1460,47 @@ mod tests {
     use super::*;
     use crate::document::DocId;
     use hefest_core::Mods;
+
+    #[test]
+    fn a_second_view_stays_with_its_text_while_the_first_edits() {
+        let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        let mut d = doc(&text);
+        let (mut a, mut b) = (Editor::new(false), Editor::new(false));
+        b.goto_line(&d, 30, 5);
+        b.scroll_line = 25;
+        typ(&mut a, &mut d, "x");
+        keys(&mut a, &mut d, "enter enter");
+        b.sync(&d);
+        assert_eq!(b.cursor_line_col(&d), (32, 5));
+        assert_eq!(b.scroll_line, 27);
+        // Back again, and nothing moves twice.
+        keys(&mut a, &mut d, "ctrl+z ctrl+z ctrl+z");
+        assert_eq!(d.text().to_string(), text);
+        b.sync(&d);
+        b.sync(&d);
+        assert_eq!(b.cursor_line_col(&d), (30, 5));
+        // The view that edits is where its edit left it.
+        let at = a.primary();
+        a.sync(&d);
+        assert_eq!(a.primary(), at);
+        // After a reload, only kept inside.
+        d.on_disk_change(b"short\n");
+        b.sync(&d);
+        assert!(b.primary().head <= 6);
+    }
+
+    #[test]
+    fn a_vim_view_does_not_follow_its_own_edits() {
+        let mut d = doc("one two\nthree\n");
+        let mut ed = Editor::new(true);
+        keys(&mut ed, &mut d, "w x");
+        let at = ed.primary();
+        ed.sync(&d);
+        assert_eq!(
+            (d.text().to_string().as_str(), ed.primary()),
+            ("one wo\nthree\n", at)
+        );
+    }
 
     fn doc(text: &str) -> Document {
         Document::from_bytes(DocId(1), Some("t.rs".into()), text.as_bytes()).unwrap()

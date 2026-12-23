@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hefest_core::model::agent::is_session_id;
 use hefest_core::{Action, AgentStatus, PaneId, PaneKind, StatusLevel};
 use hefest_sys::shells::which;
 use hefest_term::{Spawn, Terminal};
@@ -107,7 +108,8 @@ impl App {
             _ => format!("{program} was not found"),
         })?;
         if info.has_hooks() {
-            if let Some(s) = &info.session {
+            // It may come from a saved layout, so it is checked here too.
+            if let Some(s) = info.session.as_ref().filter(|s| is_session_id(s)) {
                 args.extend(["--resume".into(), s.clone()]);
             }
             if !cfg.model.trim().is_empty() {
@@ -442,7 +444,7 @@ pub(crate) fn hook_status(
             .unwrap_or("")
             .to_string()
     };
-    let session = Some(s("session_id")).filter(|s| !s.is_empty());
+    let session = Some(s("session_id")).filter(|s| is_session_id(s));
     let (status, detail) = match s("hook_event_name").as_str() {
         "SessionStart" => (AgentStatus::Idle, String::new()),
         "UserPromptSubmit" => (
@@ -542,6 +544,14 @@ pub fn run_hook(input: &str, events: Option<&Path>) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_session_id_from_a_hook_cannot_be_an_option() {
+        let event = |id: &str| serde_json::json!({"hook_event_name": "Stop", "session_id": id});
+        let of = |id| hook_status(&event(id), AgentStatus::Working).unwrap().2;
+        assert_eq!(of("conv-1").as_deref(), Some("conv-1"));
+        assert_eq!(of("--dangerously-skip-permissions"), None);
+    }
 
     #[test]
     fn hook_events_become_statuses() {

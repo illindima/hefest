@@ -138,6 +138,24 @@ impl App {
             }
             return true;
         }
+        if matches!(self.state.mode, Mode::Choose(_)) {
+            let at = (x, y).into();
+            match (mouse.kind, self.layout.choose) {
+                (MouseKind::ScrollUp, _) => {
+                    self.dispatch(Action::ChooseKey(Key::plain(KeyCode::Up)));
+                }
+                (MouseKind::ScrollDown, _) => {
+                    self.dispatch(Action::ChooseKey(Key::plain(KeyCode::Down)));
+                }
+                (MouseKind::Down(_), Some((_, list, first))) if list.contains(at) => {
+                    self.dispatch(Action::ChooseRun(first + usize::from(y - list.y)));
+                }
+                (MouseKind::Down(_), Some((area, ..))) if area.contains(at) => {}
+                (MouseKind::Down(_), _) => self.dispatch(Action::CloseChoose),
+                _ => return false,
+            }
+            return true;
+        }
         if self.state.mode == Mode::FindInFiles {
             match self.find.as_mut().map(|f| f.handle_mouse(mouse, clicks)) {
                 Some(outcome) => self.on_find_outcome(outcome),
@@ -214,7 +232,8 @@ impl App {
                 Some(pane) => self.forward_mouse(pane, mouse, 1),
                 None => false,
             },
-            MouseKind::Drag(_) | MouseKind::Moved => false,
+            MouseKind::Moved => self.pointer_moved(x, y),
+            MouseKind::Drag(_) => false,
         }
     }
 }

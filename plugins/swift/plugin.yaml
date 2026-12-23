@@ -1,0 +1,8 @@
+name: swift
+description: Swift, checked by SourceKit
+
+servers:
+  - languages: [swift]
+    run:
+      - command: sourcekit-lsp
+        install: install Xcode or a Swift toolchain

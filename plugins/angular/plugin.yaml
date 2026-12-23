@@ -1,0 +1,16 @@
+name: angular
+description: Angular templates, in their own files and in components
+
+servers:
+  - id: angular
+    languages: [typescript, html]
+    when:
+      - {has: [angular.json, node_modules/@angular/core]}
+    # It is the one that knows the templates.
+    replaces: [html]
+    run:
+      - command: ngserver
+        args: [--stdio, --tsProbeLocations, "{modules}", --ngProbeLocations, "{modules}"]
+        from: either
+    modules: ["@angular/core", "@angular/language-service", "@angular/language-server", typescript]
+    missing: "Angular template files are not checked: no ngserver. To install it: npm i -D @angular/language-server"

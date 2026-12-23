@@ -27,6 +27,7 @@ pub fn on_key(state: &mut AppState, key: Key) -> KeyResult {
         Mode::Palette(_) => return KeyResult::Handled(update(state, Action::PaletteKey(key))),
         Mode::Finder | Mode::FindInFiles => return KeyResult::Overlay(key),
         Mode::Prompt(_) => return KeyResult::Handled(update(state, Action::PromptKey(key))),
+        Mode::Choose(_) => return KeyResult::Handled(update(state, Action::ChooseKey(key))),
         Mode::MovePane => {
             if let Some(dir) = move_key(&key) {
                 return KeyResult::Handled(update(state, Action::MovePane(dir)));
@@ -47,6 +48,7 @@ pub fn on_key(state: &mut AppState, key: Key) -> KeyResult {
             .kind_of(state.focused())
             .is_some_and(PaneKind::captures_keys)
         && !reserved_in_terminals(&key)
+        && !runs_again(state, &key)
     {
         return KeyResult::Forward(state.focused(), key);
     }
@@ -71,6 +73,11 @@ pub fn on_key(state: &mut AppState, key: Key) -> KeyResult {
             KeyResult::Handled(Vec::new())
         }
     }
+}
+
+/// F5 in the terminal of a task runs or tests again; in others it is the program's.
+fn runs_again(state: &AppState, key: &Key) -> bool {
+    key.code == KeyCode::F(5) && state.terminal_tasks.contains_key(&state.focused())
 }
 
 /// The direction a key moves a pane in move mode: arrows, h j k l, or H J K L.
@@ -119,10 +126,10 @@ pub(super) fn palette_key(state: &mut AppState, key: Key) -> Vec<Effect> {
         KeyCode::Esc => state.mode = Mode::Normal,
         KeyCode::Char('c') if ctrl => state.mode = Mode::Normal,
         KeyCode::Enter => {
-            let cmd = p.selected_command();
+            let cmd = p.selected_action();
             state.mode = Mode::Normal;
             if let Some(cmd) = cmd {
-                return update(state, cmd.action.clone());
+                return update(state, cmd);
             }
         }
         KeyCode::Up => p.move_selection(-1),

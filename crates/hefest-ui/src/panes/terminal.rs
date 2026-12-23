@@ -41,6 +41,8 @@ pub struct TerminalPane {
     error: Option<String>,
     /// Set by the program (OSC 0/2).
     title: Option<String>,
+    /// What it was started for; stands in for what the shell calls itself.
+    task: Option<String>,
     copy: Option<CopyMode>,
     copy_on_select: bool,
     /// Grid area from the last render.
@@ -56,6 +58,7 @@ impl TerminalPane {
             term: None,
             error: None,
             title: None,
+            task: None,
             copy: None,
             copy_on_select,
             area: Rect::default(),
@@ -450,9 +453,10 @@ impl Pane for TerminalPane {
             .as_ref()
             .map(|t| t.spawn_spec().name.clone())
             .unwrap_or_else(|| "Terminal".into());
-        let mut title = match self.title.as_deref().filter(|t| !t.is_empty()) {
+        let own = self.title.as_deref().filter(|t| !t.is_empty());
+        let mut title = match self.task.as_deref().map_or(own, |_| None) {
             Some(t) => format!("{name}: {t}"),
-            None => name,
+            None => self.task.clone().unwrap_or(name),
         };
         if let Some(exit) = self.term.as_ref().and_then(Terminal::exit) {
             title.push_str(&match exit.code {
@@ -724,6 +728,17 @@ impl Pane for TerminalPane {
                 self.error = Some(e);
                 PaneOutcome::Consumed
             }
+            PaneMsg::Task(title) => {
+                self.task = Some(title);
+                PaneOutcome::Consumed
+            }
+            PaneMsg::Type(keys) => match self.term.as_ref().filter(|t| t.exit().is_none()) {
+                Some(term) => {
+                    term.write(&keys);
+                    PaneOutcome::Consumed
+                }
+                None => PaneOutcome::Ignored,
+            },
             PaneMsg::TerminalActivity => {
                 let Some(term) = self.term.as_ref() else {
                     return PaneOutcome::Ignored;
@@ -807,9 +822,12 @@ fn button_of(b: MouseButton) -> hefest_term::MouseButton {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    #[cfg(unix)]
     use std::sync::Arc;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
+    #[cfg(unix)]
     fn draw(p: &mut TerminalPane, w: u16, h: u16) -> Buffer {
         let theme = crate::theme::Theme::new(hefest_core::config::ThemeName::Dark, true);
         let glyphs = crate::theme::Glyphs::unicode();
@@ -829,6 +847,7 @@ mod tests {
         buf
     }
 
+    #[cfg(unix)]
     fn text(buf: &Buffer) -> String {
         let a = buf.area;
         (a.y..a.bottom())

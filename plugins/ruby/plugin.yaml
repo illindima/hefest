@@ -1,0 +1,8 @@
+name: ruby
+description: Ruby, checked by Ruby LSP
+
+servers:
+  - languages: [ruby]
+    run:
+      - command: ruby-lsp
+        install: gem install ruby-lsp

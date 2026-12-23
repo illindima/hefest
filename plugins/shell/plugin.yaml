@@ -1,0 +1,10 @@
+name: shell
+description: Shell scripts, checked by Bash Language Server
+
+servers:
+  - languages: [shell]
+    run:
+      - command: bash-language-server
+        args: [start]
+        from: either
+        install: npm i -g bash-language-server

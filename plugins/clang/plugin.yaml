@@ -1,0 +1,8 @@
+name: clang
+description: C and C++, checked by clangd
+
+servers:
+  - languages: [c, c++]
+    run:
+      - command: clangd
+        install: install clangd (LLVM)

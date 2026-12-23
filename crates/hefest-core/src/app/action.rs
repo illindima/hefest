@@ -2,10 +2,12 @@
 
 use std::path::PathBuf;
 
+use crate::app::choose::Choose;
 use crate::app::state::StatusLevel;
 use crate::model::find::FindRequest;
 use crate::model::key::Key;
 use crate::model::layout::{Axis, Dir, LayoutSnapshot, PaneId, PaneKind};
+use crate::model::task::{Task, What};
 use crate::{DiffTarget, GitSummary, PromptKind};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +103,10 @@ pub enum Action {
     FindUsages,
     /// Jumps to where the name under the cursor is defined (usages when already there).
     GotoDefinition,
+    /// Format the focused file, or make the linter's fixes in it.
+    RewriteFile {
+        fix: bool,
+    },
     /// Opens a terminal below the focused pane: the named shell, or the configured one.
     NewTerminal {
         shell: Option<String>,
@@ -160,6 +166,20 @@ pub enum Action {
     PromptPaste(String),
     ClosePrompt,
 
+    /// Asks which of several things to do.
+    Choose(Choose),
+    ChooseKey(Key),
+    /// A click on choice `n`.
+    ChooseRun(usize),
+    CloseChoose,
+
+    /// Runs, tests or builds a project of the folder.
+    Task(What),
+    /// The one to run is known: saves what is edited first.
+    StartTask(Task),
+    /// Runs it in a terminal: the one it ran in before, or a new one.
+    RunTask(Task),
+
     /// Switches the window to another folder (fresh layout with its file tree).
     OpenWorkspace(PathBuf),
     /// A file or folder moved from `from` to `to` (absolute paths): editors showing it,
@@ -194,11 +214,19 @@ pub enum PaneCommand {
     Undo,
     Redo,
     SelectAll,
+    /// Editor: move the selected lines up / down, copy them below, comment them.
+    MoveLinesUp,
+    MoveLinesDown,
+    DuplicateLines,
+    ToggleComment,
     /// Toggle git blame annotations (editor).
     Blame,
     /// Editor: go to the next / previous problem a language server reported.
     NextProblem,
     PrevProblem,
+    /// Editor: what the name at the cursor is (type, documentation), and what could be typed.
+    Info,
+    Suggest,
     /// Terminal: keyboard selection and search in the scrollback.
     CopyMode,
     /// Terminal: send the leader key itself (ctrl+], byte 0x1d) to the program.
@@ -218,6 +246,10 @@ pub enum Effect {
     /// Find usages of the focused editor's word (the app reads it from the pane).
     FindUsages,
     GotoDefinition,
+    /// Format the focused file, or make the linter's fixes in it.
+    RewriteFile {
+        fix: bool,
+    },
     AttachToAgent,
     CreateBrain,
     /// An agent wants you while you look elsewhere: tell the outer terminal (bell and a
@@ -226,6 +258,11 @@ pub enum Effect {
         title: String,
         body: String,
     },
+    /// Finds what can be run, tested or built.
+    Task(What),
+    StartTask(Task),
+    /// Stops what runs in this terminal and runs its task.
+    RunAgain(PaneId),
     NoteFromSelection,
     CopyBrainContext,
     Navigate {

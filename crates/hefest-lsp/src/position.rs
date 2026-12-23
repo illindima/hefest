@@ -44,6 +44,15 @@ pub fn char_col(line: &str, col: u32, enc: Encoding) -> usize {
     line.chars().count()
 }
 
+/// The other way: char `col` of `line` in `enc` units.
+pub fn unit_col(line: &str, col: usize, enc: Encoding) -> u32 {
+    let units = line.chars().take(col).map(|c| match enc {
+        Encoding::Utf8 => c.len_utf8(),
+        Encoding::Utf16 => c.len_utf16(),
+    });
+    u32::try_from(units.sum::<usize>()).unwrap_or(u32::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,6 +66,8 @@ mod tests {
         assert_eq!(char_col(line, 4, Encoding::Utf16), 3);
         assert_eq!(char_col(line, 3, Encoding::Utf8), 2);
         assert_eq!(char_col(line, 7, Encoding::Utf8), 3);
+        assert_eq!(unit_col(line, 3, Encoding::Utf16), 4);
+        assert_eq!(unit_col(line, 3, Encoding::Utf8), 7);
         // Past the end: the end of the line, never the line break.
         assert_eq!(char_col(line, 99, Encoding::Utf16), 4);
         assert_eq!(char_col("", 5, Encoding::Utf8), 0);

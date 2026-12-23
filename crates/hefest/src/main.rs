@@ -4,6 +4,7 @@ mod app;
 mod args;
 mod keys;
 mod logging;
+mod plugins;
 mod services;
 mod update;
 
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use crossterm::event::EventStream;
 use hefest_core::config::Config;
+use hefest_core::plugin::Plugins;
 use hefest_core::{AppState, Keymap, StatusLevel};
 use hefest_sys::terminal::TerminalOptions;
 use hefest_sys::{Capabilities, Paths, TerminalGuard, install_panic_hook, restore_terminal};
@@ -69,7 +71,9 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
             return Ok(());
         }
         Mode::Update => return update::run(),
+        Mode::Ui => return update::ui(args.workspace.as_deref()),
         Mode::Run | Mode::StartupProbe | Mode::PrintPaths | Mode::Mcp | Mode::Keys => {}
+        Mode::Plugin(_) => {}
     }
 
     let paths = Paths::detect()?;
@@ -80,6 +84,12 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         println!("log dir:     {}", paths.log_dir().display());
         println!("brain:       {}", paths.brain_dir.display());
         return Ok(());
+    }
+
+    if let Mode::Plugin(words) = &args.mode {
+        let config = load_config(&config_path, args.config.is_some())?.0;
+        let folder = hefest_plugins::folder(&paths.data_dir);
+        return plugins::run(words, &folder, &config.plugins);
     }
 
     let _log_guard = logging::init(&paths.log_dir());
@@ -102,7 +112,11 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         "starting"
     );
 
-    let (config, mut warnings) = load_config(&config_path, args.config.is_some())?;
+    let (mut config, mut warnings) = load_config(&config_path, args.config.is_some())?;
+    let (installed, problems) = hefest_plugins::load(&hefest_plugins::folder(&paths.data_dir));
+    warnings.extend(problems);
+    let plugins = Plugins::new(installed, &config.plugins);
+    plugins.add_agents(&mut config.agents);
     let caps = Capabilities::detect();
     // The keyboard protocol tells ctrl+shift+b from ctrl+b and reports Option/Alt reliably:
     // without it many shortcuts misfire. Known terminals are listed; others are asked.
@@ -138,6 +152,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
     let workspace = resolve_workspace(args.workspace.as_deref())?;
     let open_tree = args.workspace.is_some();
     let mut state = AppState::new(config, keymap);
+    state.plugins = plugins;
     state.full_keyboard = full_keyboard;
     for w in &warnings {
         tracing::warn!("{w}");

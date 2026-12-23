@@ -145,6 +145,29 @@ fn changes<'a>(old: &'a str, new: &'a str) -> (InternedInput<&'a str>, Vec<imara
     (input, hunks)
 }
 
+/// The lines to replace to turn `old` into `new`: chars of `old`, and what goes there.
+/// Everything that stays is left alone, so cursors and marks in it can stay as well.
+pub fn edits(old: &str, new: &str) -> Vec<(Range<usize>, String)> {
+    let starts = |text: &str| {
+        let mut at = 0;
+        let mut out = vec![0];
+        out.extend(split_lines(text).iter().map(|l| {
+            at += l.chars().count();
+            at
+        }));
+        out
+    };
+    let (from, new_lines) = (starts(old), split_lines(new));
+    let (_input, raw) = changes(old, new);
+    raw.into_iter()
+        .map(|h| {
+            let chars = from[h.before.start as usize]..from[h.before.end as usize];
+            let lines = &new_lines[h.after.start as usize..h.after.end as usize];
+            (chars, lines.concat())
+        })
+        .collect()
+}
+
 /// A line diff of `old` → `new` grouped into hunks with `context` lines around changes.
 pub fn diff(old: &str, new: &str, context: u32) -> FileDiff {
     let old_lines: Vec<&str> = split_lines(old);
@@ -270,6 +293,28 @@ fn strip_eol(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_replace_only_the_lines_that_differ() {
+        let cases = [
+            ("ї = 1\nb\nc\n", "ї = 1;\nb\nc;\nd\n"),
+            ("a\nb", "a\nb\n"),
+            ("", "a\n"),
+            ("a\nb\nc\n", "a\nc\n"),
+            ("same\n", "same\n"),
+        ];
+        for (old, new) in cases {
+            let mut out: Vec<char> = old.chars().collect();
+            let edits = edits(old, new);
+            for (at, text) in edits.iter().rev() {
+                out.splice(at.clone(), text.chars());
+            }
+            assert_eq!(out.into_iter().collect::<String>(), new);
+            assert!(old != new || edits.is_empty());
+        }
+        let edits = edits("a\nb\nc\n", "a\nB\nc\n");
+        assert_eq!(edits, [(2..4, "B\n".to_string())]);
+    }
 
     fn kinds(h: &Hunk) -> String {
         h.lines

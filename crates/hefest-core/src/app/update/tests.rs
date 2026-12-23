@@ -276,7 +276,7 @@ fn palette_filters_and_runs_command() {
         on_key(&mut s, Key::char(c));
     }
     assert_eq!(
-        s.palette().unwrap().selected_command().unwrap().id,
+        s.palette().unwrap().items[s.palette().unwrap().selected].id,
         "pane.split_down"
     );
     let r = on_key(&mut s, Key::plain(KeyCode::Enter));
@@ -699,7 +699,7 @@ fn palette_click_runs_command() {
         .unwrap()
         .items
         .iter()
-        .position(|it| it.command.id == "tab.new")
+        .position(|it| it.id == "tab.new")
         .unwrap();
     update(&mut s, Action::PaletteRun(i));
     assert_eq!(s.tabs.len(), 2);
@@ -921,5 +921,82 @@ fn editors_follow_moved_files_and_folders() {
         },
     );
     assert!(fx.is_empty());
+    assert_consistent(&s);
+}
+
+#[test]
+fn a_list_is_chosen_from_by_arrow_number_or_not_at_all() {
+    let task = |n: &str| crate::model::task::Task {
+        what: Some(crate::model::task::What::Run),
+        slot: n.into(),
+        title: n.into(),
+        detail: String::new(),
+        command: format!("run {n}"),
+    };
+    let list = || {
+        let items = ["a", "b", "c"].map(|n| Choice {
+            title: n.into(),
+            detail: String::new(),
+            action: Action::StartTask(task(n)),
+        });
+        Action::Choose(Choose::new("Which?", items.into()))
+    };
+    for (seq, chosen) in [
+        ("enter", Some("a")),
+        ("down enter", Some("b")),
+        ("up enter", Some("c")),
+        ("j j k enter", Some("b")),
+        ("3", Some("c")),
+        ("9 esc", None),
+    ] {
+        let mut s = st();
+        update(&mut s, list());
+        let last = keys(&mut s, seq).pop().unwrap();
+        assert_eq!(s.mode, Mode::Normal, "{seq}");
+        let started = match last {
+            KeyResult::Handled(fx) => fx.into_iter().find_map(|f| match f {
+                Effect::StartTask(t) => Some(t.title),
+                _ => None,
+            }),
+            _ => None,
+        };
+        assert_eq!(started.as_deref(), chosen, "{seq}");
+    }
+}
+
+#[test]
+fn a_task_keeps_its_terminal_and_f5_there_runs_it_again() {
+    let task = |slot: &str, title: &str| {
+        Action::RunTask(crate::model::task::Task {
+            what: Some(crate::model::task::What::Run),
+            slot: slot.into(),
+            title: title.into(),
+            detail: String::new(),
+            command: title.into(),
+        })
+    };
+    let mut s = st();
+    update(&mut s, task("test", "Test one"));
+    let first = s.focused();
+    assert_eq!(s.kind_of(first), Some(PaneKind::Terminal));
+    // Another test, asked for in another tab: the same terminal.
+    update(&mut s, Action::NewTab);
+    let fx = update(&mut s, task("test", "Test all"));
+    assert!(fx.contains(&Effect::RunAgain(first)), "{fx:?}");
+    assert_eq!((s.active, s.focused()), (0, first));
+    assert_eq!(s.terminal_tasks[&first].title, "Test all");
+    // Something else gets its own.
+    update(&mut s, task("run", "Run"));
+    let second = s.focused();
+    assert_ne!(second, first);
+    // F5 is taken from these terminals, not from a plain one.
+    assert!(matches!(keys(&mut s, "f5")[0], KeyResult::Handled(_)));
+    s.terminal_tasks.remove(&second);
+    assert!(matches!(keys(&mut s, "f5")[0], KeyResult::Forward(..)));
+    // A closed terminal is not used again.
+    focus(&mut s, first);
+    update(&mut s, Action::ClosePane);
+    update(&mut s, task("test", "Test one"));
+    assert_ne!(s.focused(), first);
     assert_consistent(&s);
 }

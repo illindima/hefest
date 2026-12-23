@@ -15,7 +15,7 @@ mod status;
 mod tabs;
 
 use leader::{render_leader, render_move_box};
-use overlays::{render_palette, render_prompt};
+use overlays::{render_choose, render_palette, render_prompt};
 use panes::render_panes;
 use status::render_status_bar;
 use tabs::{render_large_tabs, render_tab_bar};
@@ -30,6 +30,8 @@ pub struct FrameLayout {
     pub dividers: Vec<hefest_core::Divider>,
     /// The palette popup, its list area and the command index of the first visible row.
     pub palette: Option<(Rect, Rect, usize)>,
+    /// The list to choose from: like the palette.
+    pub choose: Option<(Rect, Rect, usize)>,
     /// The close button in each pane's title bar.
     pub close_buttons: Vec<(PaneId, Rect)>,
 }
@@ -146,6 +148,8 @@ pub fn render_with(
         if let Some(pos) = render_prompt(frame.buffer_mut(), body, prompt, state, theme, glyphs) {
             frame.set_cursor_position(pos);
         }
+    } else if let hefest_core::Mode::Choose(choose) = &state.mode {
+        layout.choose = render_choose(frame.buffer_mut(), body, choose, theme, glyphs);
     } else if let (Overlay::Finder(finder), hefest_core::Mode::Finder) = (&mut overlay, &state.mode)
     {
         if let Some(pos) = finder.render(body, frame.buffer_mut(), theme, glyphs) {

@@ -1,11 +1,12 @@
 //! A text document: rope, file metadata, undo history and syntax state.
 
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use ropey::Rope;
 
-use crate::change::ChangeSet;
+use crate::change::{Change, ChangeSet};
 use crate::history::History;
 use crate::selection::Selection;
 use crate::syntax::{Lang, MAX_HIGHLIGHT_BYTES, Syntax};
@@ -36,6 +37,18 @@ impl Indent {
     }
 }
 
+/// How many edits are remembered for other views. They follow at once or at their next
+/// drawing, so few are enough.
+const EDITS: usize = 64;
+
+/// An edit: the version and text it was made on (ropes share their text), and what changed.
+#[derive(Debug)]
+struct Edit {
+    version: u64,
+    before: Rope,
+    changes: ChangeSet,
+}
+
 #[derive(Debug)]
 pub struct Document {
     pub id: DocId,
@@ -48,6 +61,8 @@ pub struct Document {
     history: History,
     /// Increments on every change (edit, undo, redo, reload).
     version: u64,
+    /// The latest edits, for views that did not make them.
+    edits: VecDeque<Edit>,
     /// History node that matches the file on disk.
     saved_node: Option<usize>,
     /// Hash of the bytes last read from or written to disk, to ignore our own writes.
@@ -103,6 +118,7 @@ impl Document {
             tab_width: 4,
             history: History::new(),
             version: 0,
+            edits: VecDeque::new(),
             saved_node: None,
             disk_hash: None,
             syntax: None,
@@ -150,6 +166,25 @@ impl Document {
         &self.rope
     }
 
+    /// The text at `version` and the edits made since, for a view that has to move its
+    /// cursors through them. `None` if that is too long ago, or the file was reloaded.
+    pub(crate) fn since(&self, version: u64) -> Option<(&Rope, impl Iterator<Item = &ChangeSet>)> {
+        let first = self.edits.iter().position(|e| e.version == version)?;
+        let later = self.edits.iter().skip(first);
+        Some((&self.edits[first].before, later.map(|e| &e.changes)))
+    }
+
+    fn remember(&mut self, changes: ChangeSet) {
+        if self.edits.len() == EDITS {
+            self.edits.pop_front();
+        }
+        self.edits.push_back(Edit {
+            version: self.version,
+            before: self.rope.clone(),
+            changes,
+        });
+    }
+
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -176,12 +211,24 @@ impl Document {
         if cs.is_empty() {
             return;
         }
+        self.remember(cs.clone());
         let (inverse, edits) = cs.apply(&mut self.rope);
         if let Some(syntax) = &mut self.syntax {
             syntax.on_edits(&edits);
         }
         self.history.commit(cs, inverse, before, after, merge);
         self.version += 1;
+    }
+
+    /// Replaces ranges of chars, as a formatter does. One undo step; `at` is the selection
+    /// it goes back to. Views move their cursors along with the text.
+    pub fn rewrite(&mut self, edits: Vec<(std::ops::Range<usize>, String)>, at: Selection) {
+        let changes = edits.into_iter().map(|(chars, text)| Change {
+            from: chars.start,
+            to: chars.end,
+            text,
+        });
+        self.apply(ChangeSet::new(changes.collect()), at.clone(), at, false);
     }
 
     /// Undoes the last group; returns the selection to restore.
@@ -198,6 +245,7 @@ impl Document {
     fn replay(&mut self, steps: Vec<crate::history::Step>) -> Option<Selection> {
         let mut selection = None;
         for step in steps {
+            self.remember(step.changes.clone());
             let (_, edits) = step.changes.apply(&mut self.rope);
             if let Some(syntax) = &mut self.syntax {
                 syntax.on_edits(&edits);
@@ -242,6 +290,8 @@ impl Document {
                 let cs = ChangeSet::single(0, old_len, decoded.rope.to_string());
                 let sel = Selection::point(0);
                 self.apply(cs, sel.clone(), sel, false);
+                // Positions in the old text say nothing about the new one.
+                self.edits.clear();
                 self.encoding = decoded.encoding;
                 self.line_ending = decoded.line_ending;
                 self.saved_node = Some(self.history.current());

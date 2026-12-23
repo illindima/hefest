@@ -277,17 +277,7 @@ fn select(diff: &FileDiff, picked: &[PickedLine]) -> (Vec<(usize, usize)>, bool)
 /// Writes through a temp file in the same directory, then renames over the target.
 fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     let io = |e: std::io::Error| GitError::Io(format!("{}: {e}", path.display()));
-    let dir = path.parent().unwrap_or(std::path::Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.hefest-tmp"));
-    let perms = std::fs::metadata(path).map(|m| m.permissions()).ok();
-    std::fs::write(&tmp, bytes).map_err(io)?;
-    if let Some(p) = perms {
-        let _ = std::fs::set_permissions(&tmp, p);
-    }
+    let tmp = hefest_sys::files::temp_beside(path, bytes).map_err(io)?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         io(e)

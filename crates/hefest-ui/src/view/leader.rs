@@ -126,6 +126,7 @@ pub(super) fn short_label(cmd: &hefest_core::Command) -> String {
         "search.project" => "find in files",
         "workspace.open" => "open folder",
         "git.log" => "git history",
+        "editor.duplicate_line" => "clone line",
         "pane.zoom" => "zoom",
         "tab.close" => "close tab",
         "tab.new" => "new tab",

@@ -12,6 +12,7 @@ serde.workspace = true
 serde_yaml_ng.workspace = true
 serde_ignored = "0.1.14"
 nucleo-matcher.workspace = true
+regex.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -3,6 +3,7 @@
 use crate::app::action::{Action, PaneCommand};
 use crate::model::find::FindRequest;
 use crate::model::layout::{Axis, Dir, PaneKind};
+use crate::model::task::What;
 use crate::{GitCommand, PromptKind};
 
 #[derive(Debug, PartialEq)]
@@ -118,12 +119,32 @@ commands! {
     "editor.undo", "Editor: undo" => Action::PaneCommand(PaneCommand::Undo);
     "editor.redo", "Editor: redo" => Action::PaneCommand(PaneCommand::Redo);
     "editor.select_all", "Editor: select all" => Action::PaneCommand(PaneCommand::SelectAll);
+    "editor.move_line_up", "Editor: move the line (or selected lines) up" =>
+        Action::PaneCommand(PaneCommand::MoveLinesUp);
+    "editor.move_line_down", "Editor: move the line (or selected lines) down" =>
+        Action::PaneCommand(PaneCommand::MoveLinesDown);
+    "editor.duplicate_line", "Editor: duplicate the line (or selected lines)" =>
+        Action::PaneCommand(PaneCommand::DuplicateLines);
+    "editor.toggle_comment", "Editor: comment or uncomment the line (or selected lines)" =>
+        Action::PaneCommand(PaneCommand::ToggleComment);
 
+    "editor.suggest", "Editor: suggest what to type (language server)" =>
+        Action::PaneCommand(PaneCommand::Suggest);
+    "editor.info", "Editor: what is this (type and documentation)" =>
+        Action::PaneCommand(PaneCommand::Info);
+    "editor.format", "Editor: format the file (Prettier, Ruff or the language server)" =>
+        Action::RewriteFile { fix: false };
+    "editor.fix", "Editor: fix what the linter can (ESLint, Ruff)" => Action::RewriteFile { fix: true };
     "editor.blame", "Git: blame (who changed each line)" => Action::PaneCommand(PaneCommand::Blame);
     "editor.next_problem", "Go to the next problem (error, warning)" =>
         Action::PaneCommand(PaneCommand::NextProblem);
     "editor.prev_problem", "Go to the previous problem" =>
         Action::PaneCommand(PaneCommand::PrevProblem);
+
+    "project.run", "Project: run…" => Action::Task(What::Run);
+    "project.test", "Project: test (the one at the cursor, its class, a project)…" =>
+        Action::Task(What::Test);
+    "project.build", "Project: build" => Action::Task(What::Build);
 
     "git.open", "Git: source control (status, stage, commit)" => Action::ToggleGit;
     "git.log", "Git: history" => Action::OpenLog;

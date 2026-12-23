@@ -1,0 +1,8 @@
+name: nix
+description: Nix, checked by nil
+
+servers:
+  - languages: [nix]
+    run:
+      - command: nil
+        install: 'nix profile install nixpkgs#nil'

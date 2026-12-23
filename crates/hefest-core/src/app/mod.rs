@@ -5,6 +5,7 @@
 //! layers to run. Nothing here performs I/O.
 
 pub mod action;
+pub mod choose;
 pub mod command;
 pub mod keymap;
 pub mod palette;

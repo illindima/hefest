@@ -1,0 +1,8 @@
+name: rust
+description: Rust, checked by rust-analyzer
+
+servers:
+  - languages: [rust]
+    run:
+      - command: rust-analyzer
+        install: rustup component add rust-analyzer

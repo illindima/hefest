@@ -8,12 +8,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use hefest_core::config::KeymapMode;
+use hefest_core::model::assist::{More, Part, Suggestion};
 use hefest_core::model::files::FileIndex;
 use hefest_core::model::find::{Hit, SearchQuery, SearchStats};
 use hefest_core::model::git::{BlameLine, Branch, Stash, Worktree};
 use hefest_core::model::git::{Commit, FileDiffView, PickedLine, Status};
 use hefest_core::{Action, AppState, Key, Mouse, PaneCommand, PaneId, PaneKind};
 use hefest_diff::{FilePatch, Mark};
+use hefest_editor::complete::{Accepted, Ask};
 use hefest_editor::{Clipboard, DocId, Document, MemoryClipboard};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -229,6 +231,46 @@ pub enum PaneMsg {
         marks: LineMarks,
     },
     Blame(Option<Arc<Vec<BlameLine>>>),
+    /// Editor: whether to suggest while typing, and after which signs its servers do.
+    Typing {
+        auto: bool,
+        signs: String,
+    },
+    /// Editor: answers to question `number`, from one of the servers.
+    Suggestions {
+        number: u64,
+        items: Vec<Suggestion>,
+        incomplete: bool,
+    },
+    /// Editor: all there is to say about a suggestion of its list (none: about one of a list
+    /// that is gone).
+    More(Option<(usize, More)>),
+    /// Editor: the rest of a suggestion that is in the text.
+    Finish(Accepted, More),
+    /// Editor: what a server says about the name at char `at`.
+    Info {
+        at: usize,
+        by_key: bool,
+        said: Vec<Part>,
+    },
+    /// Terminal: what it was started for, as its title.
+    Task(String),
+    /// Terminal: keys for its program (ignored when that has ended).
+    Type(Vec<u8>),
+}
+
+/// What an editor would like to know from language servers. The app takes these after each
+/// input ([`Pane::take_wishes`]) and answers with a [`PaneMsg`].
+#[derive(Debug, Clone)]
+pub enum Wish {
+    /// What could be typed here (answered with [`PaneMsg::Suggestions`]).
+    Suggest(Ask),
+    /// More about the selected suggestion ([`PaneMsg::More`]).
+    Tell(usize),
+    /// A suggestion is in, but its server may have more to change ([`PaneMsg::Finish`]).
+    Accepted(Accepted),
+    /// What the name at a char is, and whether a key asked ([`PaneMsg::Info`]).
+    Info { at: usize, by_key: bool },
 }
 
 /// Extra status-bar information from the focused pane.
@@ -321,6 +363,27 @@ pub trait Pane: std::fmt::Debug {
         None
     }
 
+    /// What an editor wants to ask since it was last taken.
+    fn take_wishes(&mut self) -> Vec<Wish> {
+        Vec::new()
+    }
+
+    /// Whether an editor still waits for the answer to question `number`.
+    fn waits_for(&self, _number: u64) -> bool {
+        false
+    }
+
+    /// Whether an editor shows what a name is.
+    fn shows_info(&self) -> bool {
+        false
+    }
+
+    /// The pointer is over this cell with no button held: just now, or resting there.
+    /// Returns whether the screen changes.
+    fn pointed(&mut self, _x: u16, _y: u16, _rests: bool) -> bool {
+        false
+    }
+
     /// What a search started from this pane looks for: the selection or the word under
     /// the cursor (`word_only`: just the word, for usages).
     fn search_seed(&self, _word_only: bool) -> Option<String> {
@@ -349,6 +412,7 @@ pub trait Pane: std::fmt::Debug {
 pub struct Panes {
     map: HashMap<PaneId, Box<dyn Pane>>,
     vim: bool,
+    auto_close: bool,
     copy_on_select: bool,
     clipboard: SharedClipboard,
 }
@@ -362,6 +426,7 @@ impl Panes {
     pub fn from_state(state: &AppState) -> Self {
         let mut panes = Self {
             vim: state.config.keymap.mode == KeymapMode::Vim,
+            auto_close: state.config.editor.auto_close,
             copy_on_select: state.config.terminal.copy_on_select.0,
             ..Self::default()
         };
@@ -380,7 +445,11 @@ impl Panes {
             PaneKind::Welcome => Box::new(WelcomePane::new()),
             PaneKind::Help => Box::new(HelpPane::new()),
             PaneKind::Scratch => Box::new(ScratchPane::new(id)),
-            PaneKind::Editor => Box::new(EditorPane::new(self.vim, self.clipboard.clone())),
+            PaneKind::Editor => Box::new(EditorPane::new(
+                self.vim,
+                self.auto_close,
+                self.clipboard.clone(),
+            )),
             PaneKind::FileTree => Box::new(FileTreePane::new()),
             PaneKind::Search => Box::new(SearchPane::new()),
             PaneKind::Git => Box::new(GitPane::new()),

@@ -367,8 +367,10 @@ pub fn detached(cols: usize, rows: usize) -> (Term<Listener>, Events) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
+    #[cfg(unix)]
     fn shell() -> Spawn {
         let p = hefest_sys::shells::shell_profiles()
             .into_iter()
@@ -384,6 +386,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn wait_for(t: &Terminal, what: &str, done: impl Fn(&Terminal) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done(t) {

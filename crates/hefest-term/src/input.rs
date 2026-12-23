@@ -84,7 +84,7 @@ pub fn encode_key(key: Key, mode: TermMode) -> Vec<u8> {
                 '\\' | '4' => Some(0x1c),
                 ']' | '5' => Some(0x1d),
                 '^' | '6' => Some(0x1e),
-                '_' | '-' | '7' => Some(0x1f),
+                '_' | '-' | '/' | '7' => Some(0x1f),
                 '?' | '8' => Some(0x7f),
                 _ => None,
             };

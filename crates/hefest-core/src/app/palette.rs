@@ -1,14 +1,21 @@
 //! Command palette state and fuzzy filtering (nucleo-matcher).
 
+use std::borrow::Cow;
+
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
-use crate::app::command::{COMMANDS, Command};
+use crate::app::action::Action;
+use crate::app::command::COMMANDS;
+use crate::plugin::PluginCommand;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaletteItem {
-    pub command: &'static Command,
-    /// Char indices into `command.title` that matched the query (for highlighting).
+    /// Empty for a plugin's command.
+    pub id: &'static str,
+    pub title: Cow<'static, str>,
+    pub action: Action,
+    /// Char indices into `title` that matched the query (for highlighting).
     pub indices: Vec<u32>,
 }
 
@@ -17,13 +24,42 @@ pub struct PaletteState {
     pub query: String,
     pub selected: usize,
     pub items: Vec<PaletteItem>,
+    /// From plugins, after Hefest's own.
+    more: Vec<PluginCommand>,
 }
 
 impl PaletteState {
     pub fn new() -> Self {
-        let mut s = Self::default();
+        Self::with(Vec::new())
+    }
+
+    pub fn with(more: Vec<PluginCommand>) -> Self {
+        let mut s = Self {
+            more,
+            ..Self::default()
+        };
         s.refilter();
         s
+    }
+
+    /// How many there are without a query.
+    pub fn total(&self) -> usize {
+        COMMANDS.len() + self.more.len()
+    }
+
+    fn all(&self) -> impl Iterator<Item = PaletteItem> {
+        let own = COMMANDS.iter().map(|c| PaletteItem {
+            id: c.id,
+            title: c.title.into(),
+            action: c.action.clone(),
+            indices: Vec::new(),
+        });
+        own.chain(self.more.iter().map(|c| PaletteItem {
+            id: "",
+            title: c.title.clone().into(),
+            action: Action::StartTask(c.task()),
+            indices: Vec::new(),
+        }))
     }
 
     pub fn set_query(&mut self, query: String) {
@@ -31,8 +67,8 @@ impl PaletteState {
         self.refilter();
     }
 
-    pub fn selected_command(&self) -> Option<&'static Command> {
-        self.items.get(self.selected).map(|i| i.command)
+    pub fn selected_action(&self) -> Option<Action> {
+        self.items.get(self.selected).map(|i| i.action.clone())
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -51,40 +87,27 @@ impl PaletteState {
         self.selected = 0;
         let query = self.query.trim();
         if query.is_empty() {
-            self.items = COMMANDS
-                .iter()
-                .map(|command| PaletteItem {
-                    command,
-                    indices: Vec::new(),
-                })
-                .collect();
+            self.items = self.all().collect();
             return;
         }
         let mut matcher = Matcher::new(Config::DEFAULT);
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
         let mut buf = Vec::new();
-        let mut scored: Vec<(u32, usize, PaletteItem)> = COMMANDS
-            .iter()
+        let mut scored: Vec<(u32, usize, PaletteItem)> = self
+            .all()
             .enumerate()
-            .filter_map(|(order, command)| {
+            .filter_map(|(order, mut item)| {
+                let title = Utf32Str::new(&item.title, &mut buf);
                 let mut indices = Vec::new();
-                let title = Utf32Str::new(command.title, &mut buf);
                 if let Some(score) = pattern.indices(title, &mut matcher, &mut indices) {
                     indices.sort_unstable();
                     indices.dedup();
-                    return Some((score, order, PaletteItem { command, indices }));
+                    item.indices = indices;
+                    return Some((score, order, item));
                 }
-                let id = Utf32Str::new(command.id, &mut buf);
-                pattern.score(id, &mut matcher).map(|score| {
-                    (
-                        score,
-                        order,
-                        PaletteItem {
-                            command,
-                            indices: Vec::new(),
-                        },
-                    )
-                })
+                let id = Utf32Str::new(item.id, &mut buf);
+                let score = pattern.score(id, &mut matcher)?;
+                Some((score, order, item))
             })
             .collect();
         // Best score first; registry order breaks ties so results are stable.
@@ -101,14 +124,33 @@ mod tests {
     fn empty_query_lists_everything() {
         let p = PaletteState::new();
         assert_eq!(p.items.len(), COMMANDS.len());
-        assert_eq!(p.selected_command().map(|c| c.id), Some("app.quit"));
+        assert_eq!(p.items.get(p.selected).map(|c| c.id), Some("app.quit"));
+    }
+
+    #[test]
+    fn commands_of_plugins_are_found_too() {
+        let pods = PluginCommand {
+            title: "Kubernetes: pods".into(),
+            run: "k9s".into(),
+            ..PluginCommand::default()
+        };
+        let mut p = PaletteState::with(vec![pods]);
+        assert_eq!(p.items.len(), p.total());
+        p.set_query("kube pods".into());
+        match p.selected_action() {
+            Some(Action::StartTask(t)) => assert_eq!(t.command, "k9s"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
     fn fuzzy_query_ranks_matches() {
         let mut p = PaletteState::new();
         p.set_query("splt rght".into());
-        assert_eq!(p.selected_command().map(|c| c.id), Some("pane.split_right"));
+        assert_eq!(
+            p.items.get(p.selected).map(|c| c.id),
+            Some("pane.split_right")
+        );
         assert!(!p.items[0].indices.is_empty());
     }
 
@@ -116,7 +158,7 @@ mod tests {
     fn matches_command_ids_too() {
         let mut p = PaletteState::new();
         p.set_query("layout.save".into());
-        assert_eq!(p.selected_command().map(|c| c.id), Some("layout.save"));
+        assert_eq!(p.items.get(p.selected).map(|c| c.id), Some("layout.save"));
     }
 
     #[test]
@@ -124,7 +166,7 @@ mod tests {
         let mut p = PaletteState::new();
         p.set_query("zzzzqqqq".into());
         assert!(p.items.is_empty());
-        assert!(p.selected_command().is_none());
+        assert!(p.selected_action().is_none());
         p.move_selection(1);
         assert_eq!(p.selected, 0);
 

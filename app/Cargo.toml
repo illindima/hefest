@@ -1,0 +1,58 @@
+# Hefest.app and Hefest.exe: a native window for Hefest on macOS and Windows, drawn with GPUI. Its version is the release's.
+# Its own workspace, so the main build never compiles GPUI.
+[workspace]
+
+[package]
+name = "hefest-app"
+version = "0.4.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+gpui = "0.3.0"
+# `runtime_shaders`: compiled at launch, so building needs no Metal toolchain from Xcode.
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+hefest-brain = { path = "../crates/hefest-brain" }
+hefest-core = { path = "../crates/hefest-core" }
+hefest-diff = { path = "../crates/hefest-diff" }
+hefest-editor = { path = "../crates/hefest-editor" }
+hefest-fs = { path = "../crates/hefest-fs" }
+hefest-git = { path = "../crates/hefest-git" }
+hefest-lsp = { path = "../crates/hefest-lsp" }
+hefest-plugins = { path = "../crates/hefest-plugins" }
+hefest-sys = { path = "../crates/hefest-sys" }
+hefest-term = { path = "../crates/hefest-term" }
+hefest-update = { path = "../crates/hefest-update" }
+anyhow = "1"
+dunce = "1"
+futures = "0.3"
+nucleo-matcher = "0.3"
+ropey = "1.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+
+[build-dependencies]
+# The icon in Hefest.exe.
+embed-resource = "3"
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
+
+[features]
+# Lets a script type into the real window and save pictures of it.
+drive = ["gpui/test-support", "gpui_platform/test-support"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+strip = "symbols"

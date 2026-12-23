@@ -104,6 +104,62 @@ pub(super) fn render_prompt(
     ))
 }
 
+/// Which of several things to do. The box, its rows and the first one shown.
+pub(super) fn render_choose(
+    buf: &mut Buffer,
+    body: Rect,
+    choose: &hefest_core::Choose,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) -> Option<(Rect, Rect, usize)> {
+    let width = body.width.saturating_sub(4).min(72);
+    let most = body.height.saturating_sub(4).min(14);
+    if width < 20 || most < 1 {
+        return None;
+    }
+    let rows = u16::try_from(choose.items.len()).unwrap_or(most);
+    let height = rows.clamp(1, most) + 2;
+    let area = Rect::new(
+        body.x + (body.width - width) / 2,
+        body.y + (body.height.saturating_sub(height) / 4).min(3),
+        width,
+        height,
+    );
+    let popup = Style::new().bg(theme.popup_bg).fg(theme.fg);
+    Clear.render(area, buf);
+    let block = Block::bordered()
+        .border_set(glyphs.border_focused)
+        .border_style(Style::new().fg(theme.border_focused).bg(theme.popup_bg))
+        .style(popup)
+        .title(Line::styled(format!(" {} ", choose.title), theme.heading()))
+        .title_bottom(Line::styled(" enter ok · esc cancel ", theme.dimmed()).right_aligned());
+    let inner = block.inner(area);
+    block.render(area, buf);
+    let visible = usize::from(inner.height);
+    let first = choose.selected.saturating_sub(visible.saturating_sub(1));
+    let shown = choose.items.iter().enumerate().skip(first).take(visible);
+    for (y, (i, item)) in (inner.y..).zip(shown) {
+        let row = Rect::new(inner.x, y, inner.width, 1);
+        let base = if i == choose.selected {
+            popup.bg(theme.selection_bg).add_modifier(Modifier::BOLD)
+        } else {
+            popup
+        };
+        buf.set_style(row, base);
+        let number = match i {
+            0..9 => format!(" {} ", i + 1),
+            _ => "   ".to_string(),
+        };
+        Line::from(vec![
+            Span::styled(number, base.fg(theme.dim)),
+            Span::styled(item.title.as_str(), base),
+            Span::styled(format!("  {}", item.detail), base.fg(theme.dim)),
+        ])
+        .render(row, buf);
+    }
+    Some((area, inner, first))
+}
+
 pub(super) fn render_palette(
     frame: &mut Frame<'_>,
     body: Rect,
@@ -136,7 +192,7 @@ pub(super) fn render_palette(
         .title(Line::styled(" Commands ", theme.heading()))
         .title_bottom(
             Line::styled(
-                format!(" {}/{} ", palette.items.len(), hefest_core::COMMANDS.len()),
+                format!(" {}/{} ", palette.items.len(), palette.total()),
                 theme.dimmed(),
             )
             .right_aligned(),
@@ -194,7 +250,7 @@ pub(super) fn render_palette(
             if !glyphs.unicode && selected {
                 spans[0] = Span::styled(" > ", base);
             }
-            for (ci, ch) in item.command.title.chars().enumerate() {
+            for (ci, ch) in item.title.chars().enumerate() {
                 let style = if item.indices.binary_search(&(ci as u32)).is_ok() {
                     base.fg(theme.matched).add_modifier(Modifier::UNDERLINED)
                 } else {
@@ -204,7 +260,7 @@ pub(super) fn render_palette(
             }
             Line::from(spans).render(row_area, buf);
 
-            if let Some(keys) = state.keymap.bindings_for(item.command.id).first() {
+            if let Some(keys) = state.keymap.bindings_for(item.id).first() {
                 let hint = format!("{keys} ");
                 Line::styled(hint, base.fg(theme.dim))
                     .right_aligned()

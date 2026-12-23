@@ -1,0 +1,26 @@
+name: eslint-prettier
+description: The project's own ESLint and Prettier
+
+# server.js speaks for both, one at a time.
+servers:
+  - id: eslint
+    name: ESLint
+    languages: [typescript, tsx, javascript, vue, html, css, json, markdown, yaml]
+    when:
+      - {has: node_modules/eslint/package.json}
+    run:
+      - command: node
+        args: ["-e", "{text:server.js}", no-prettier]
+    fixer: hefest/fix
+    missing: "ESLint is not used: no node on PATH."
+
+  - id: prettier
+    name: Prettier
+    languages: [typescript, tsx, javascript, vue, html, css, json, markdown, yaml]
+    when:
+      - {has: node_modules/prettier/package.json}
+    run:
+      - command: node
+        args: ["-e", "{text:server.js}", no-eslint]
+    formats: true
+    missing: "Prettier is not used: no node on PATH."

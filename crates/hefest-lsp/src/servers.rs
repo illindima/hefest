@@ -1,0 +1,573 @@
+//! Which servers check a file, by what the plugins say. Most languages have one; some files
+//! have several: TypeScript, Angular for the templates, and the project's own ESLint and
+//! Prettier; a type checker and Ruff for Python.
+//!
+//! Programs installed in the project (`node_modules/.bin` or a virtual environment, there or
+//! in a folder above) go before the ones on `PATH`: they are the versions it was written for.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use hefest_core::config::LspConfig;
+use hefest_core::plugin::{Condition, From as Place, Near, Plugin, Plugins, Run, Server};
+use hefest_sys::shells::which_in;
+use serde_json::Value;
+
+/// A server to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// Files with the same one share the server.
+    pub id: String,
+    /// For messages.
+    pub name: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// It reports problems only to clients that say they will ask for them.
+    pub ask: bool,
+    /// Its settings, by the section it asks for.
+    pub settings: Value,
+}
+
+/// How a server is asked to fix a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fix {
+    /// By a method of its own.
+    Method(String),
+    /// For a code action of this kind.
+    Action(String),
+}
+
+impl From<&str> for Fix {
+    fn from(how: &str) -> Self {
+        if how.contains('/') {
+            Fix::Method(how.to_string())
+        } else {
+            Fix::Action(how.to_string())
+        }
+    }
+}
+
+/// A server that is not installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    /// What goes unchecked; told once.
+    pub what: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Plan {
+    pub servers: Vec<Launch>,
+    pub missing: Vec<Missing>,
+    /// The server that formats the file, when a tool for that is there (Prettier, Ruff).
+    /// Otherwise the language's own server may.
+    pub formatter: Option<String>,
+    /// The server with a linter that fixes the file (ESLint, Ruff).
+    pub fixer: Option<(String, Fix)>,
+}
+
+/// The nearest `name` in the file's folder or one above it.
+fn above(file: &Path, name: &str) -> Option<PathBuf> {
+    let mut dirs = file.ancestors().skip(1).map(|d| d.join(name));
+    dirs.find(|p| p.exists())
+}
+
+impl Launch {
+    pub fn new(name: &str, program: PathBuf, args: Vec<String>) -> Self {
+        Launch {
+            id: format!("{} {}", program.display(), args.join(" ")),
+            name: name.to_string(),
+            ask: false,
+            settings: Value::Null,
+            program,
+            args,
+        }
+    }
+}
+
+struct Finder<'a> {
+    file: &'a Path,
+    /// Finds a program on `PATH`.
+    path: &'a dyn Fn(&str) -> Option<PathBuf>,
+}
+
+impl Finder<'_> {
+    /// A folder's virtual environment, and where its programs are.
+    fn environment(&self) -> Option<PathBuf> {
+        let mut dirs = self.file.ancestors().skip(1);
+        dirs.find_map(|d| {
+            let mut names = [".venv", "venv"].into_iter().map(|n| d.join(n));
+            names.find(|v| v.join("pyvenv.cfg").is_file())
+        })
+    }
+
+    fn in_environment(&self, program: &str) -> Option<PathBuf> {
+        let env = self.environment()?;
+        let mut dirs = ["bin", "Scripts"].into_iter().map(|d| env.join(d));
+        dirs.find_map(|d| which_in(&d, program))
+    }
+
+    fn local(&self, program: &str) -> Option<PathBuf> {
+        let mut dirs = self.file.ancestors().skip(1);
+        dirs.find_map(|d| which_in(&d.join("node_modules").join(".bin"), program))
+            .or_else(|| self.in_environment(program))
+    }
+
+    fn holds(&self, c: &Condition, program: Option<&Path>) -> bool {
+        let real;
+        let from = match c.near {
+            Near::File => self.file,
+            Near::Program => match program.map(std::fs::canonicalize) {
+                Some(Ok(p)) => {
+                    real = p;
+                    &real
+                }
+                _ => return false,
+            },
+        };
+        let mut found = c.has.iter().filter_map(|name| above(from, name));
+        found.any(|p| c.without.as_ref().is_none_or(|w| !p.join(w).exists()))
+    }
+
+    fn applies(&self, server: &Server) -> bool {
+        server.when.iter().all(|c| self.holds(c, None))
+    }
+
+    /// Whether this is the one to run, found at `program`.
+    fn fits(&self, run: &Run, program: &Path) -> bool {
+        run.when.iter().all(|c| self.holds(c, Some(program)))
+            && !run.unless.iter().any(|c| self.holds(c, Some(program)))
+    }
+
+    /// The first of these the project has, else the first there is.
+    fn first<'r>(&self, runs: &'r [Run]) -> Option<(&'r Run, PathBuf)> {
+        let look = |r: &'r Run, program: Option<PathBuf>| {
+            let program = program.filter(|p| self.fits(r, p))?;
+            Some((r, program))
+        };
+        let own = runs.iter().filter(|r| r.from != Place::Path);
+        let own = own.filter_map(|r| look(r, self.local(&r.command)));
+        let rest = runs.iter().filter(|r| r.from != Place::Project);
+        let rest = rest.filter_map(|r| look(r, (self.path)(&r.command)));
+        own.chain(rest).next()
+    }
+
+    /// The folders that hold these packages, for the file and for the program.
+    fn modules(&self, names: &[String], program: &Path) -> String {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for name in names {
+            let package = above(self.file, &format!("node_modules/{name}"));
+            let mut around = package.iter().flat_map(|p| p.ancestors());
+            dirs.extend(
+                around
+                    .find(|d| d.ends_with("node_modules"))
+                    .map(Path::to_path_buf),
+            );
+        }
+        // A server has to be told where its own parts are, too.
+        let real = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+        for dir in real.ancestors().chain(program.ancestors()).skip(1) {
+            if dir.ends_with("node_modules") {
+                dirs.push(dir.to_path_buf());
+            }
+            let inner = dir.join("node_modules");
+            if names.iter().any(|n| inner.join(n).is_dir()) {
+                dirs.push(inner);
+            }
+        }
+        let mut seen = HashSet::new();
+        dirs.retain(|d| seen.insert(d.clone()));
+        let places: Vec<_> = dirs.iter().map(|d| d.to_string_lossy()).collect();
+        places.join(",")
+    }
+
+    /// Settings with the environment's Python put in; none if they need one and there is none.
+    fn settings(&self, settings: &impl serde::Serialize) -> Value {
+        fn fill(value: &mut Value, python: Option<&str>) -> bool {
+            match value {
+                Value::String(s) if s == "{python}" => match python {
+                    Some(p) => *s = p.to_string(),
+                    None => return false,
+                },
+                Value::Array(all) => return all.iter_mut().all(|v| fill(v, python)),
+                Value::Object(all) => return all.values_mut().all(|v| fill(v, python)),
+                _ => {}
+            }
+            true
+        }
+        let mut out = serde_json::to_value(settings).unwrap_or_default();
+        let python = self.in_environment("python");
+        let python = python.as_ref().map(|p| p.to_string_lossy());
+        if fill(&mut out, python.as_deref()) {
+            out
+        } else {
+            Value::Null
+        }
+    }
+
+    /// The server a plugin describes, or the configured one in its place.
+    fn launch(
+        &self,
+        server: &Server,
+        texts: Option<&BTreeMap<String, String>>,
+        plugin: &str,
+        configured: Option<&Run>,
+    ) -> Option<Launch> {
+        let runs = configured.map_or(&server.run[..], std::slice::from_ref);
+        let (run, program) = self.first(runs)?;
+        let mut places = None;
+        let mut id = vec![program.to_string_lossy().into_owned()];
+        let mut args = Vec::new();
+        for arg in &run.args {
+            let name = arg.strip_prefix("{text:").and_then(|a| a.strip_suffix('}'));
+            if let Some(text) = name.and_then(|n| texts?.get(n)) {
+                // The name says as much as the text.
+                id.push(format!("{plugin}/{arg}"));
+                args.push(text.clone());
+                continue;
+            }
+            let arg = if arg.contains("{modules}") {
+                let places = places.get_or_insert_with(|| self.modules(&server.modules, &program));
+                arg.replace("{modules}", places)
+            } else {
+                arg.clone()
+            };
+            id.push(arg.clone());
+            args.push(arg);
+        }
+        let settings = self.settings(&server.settings);
+        if !settings.is_null() {
+            id.push(settings.to_string());
+        }
+        let name = if server.name.is_empty() || configured.is_some() {
+            &run.command
+        } else {
+            &server.name
+        };
+        Some(Launch {
+            id: id.join(" "),
+            name: name.clone(),
+            program,
+            args,
+            // Also when it is the user who names it.
+            ask: server.run.iter().any(|r| r.ask && r.command == run.command),
+            settings,
+        })
+    }
+}
+
+/// The servers for `file`, in the language `key`. `path` finds a program on `PATH`.
+pub fn plan(
+    config: &LspConfig,
+    plugins: &Plugins,
+    key: &str,
+    file: &Path,
+    path: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Plan {
+    let mut plan = Plan::default();
+    if !config.enabled {
+        return plan;
+    }
+    let find = Finder { file, path };
+    let configured = |name: &str| {
+        let named = config.servers.get(name)?;
+        Some(Run {
+            command: named.command.clone(),
+            args: named.args.clone(),
+            from: Place::Either,
+            ..Run::default()
+        })
+    };
+    let (tools, own): (Vec<_>, Vec<_>) = plugins.servers(key).partition(|(_, s)| s.id.is_some());
+    let tools: Vec<(&Plugin, &Server, &str)> = tools
+        .into_iter()
+        .filter_map(|(p, s)| Some((p, s, s.id.as_deref()?)))
+        .filter(|(_, s, id)| !config.off(id) && find.applies(s))
+        .collect();
+
+    let named = configured(key);
+    let replaced = tools
+        .iter()
+        .any(|(_, s, _)| s.replaces.iter().any(|l| l == key));
+    if let Some(run) = named.filter(|_| !config.off(key)) {
+        // What is known about the language's own server holds for the configured one.
+        let none = Server::default();
+        let known = own.first().map_or(&none, |(_, s)| *s);
+        match find.launch(known, None, "", Some(&run)) {
+            Some(server) => plan.servers.push(server),
+            None => plan.missing.push(unchecked(key, &run)),
+        }
+    } else if !replaced && !config.off(key) {
+        let own: Vec<_> = own.into_iter().filter(|(_, s)| find.applies(s)).collect();
+        let mut found = own
+            .iter()
+            .filter_map(|(p, s)| find.launch(s, Some(&p.texts), &p.name, None));
+        if let Some(server) = found.next() {
+            plan.servers.push(server);
+        } else {
+            let mut runs = own.iter().flat_map(|(_, s)| &s.run);
+            let hint = runs.clone().find(|r| !r.install.is_empty());
+            if let Some(run) = hint.or(runs.next()) {
+                plan.missing.push(unchecked(key, run));
+            }
+        }
+    }
+    for (plugin, server, id) in tools {
+        let run = configured(id);
+        let found = find.launch(server, Some(&plugin.texts), &plugin.name, run.as_ref());
+        match (found, run) {
+            (Some(found), _) => {
+                if server.formats && plan.formatter.is_none() {
+                    plan.formatter = Some(found.id.clone());
+                }
+                if let (Some(how), None) = (&server.fixer, &plan.fixer) {
+                    plan.fixer = Some((found.id.clone(), Fix::from(how.as_str())));
+                }
+                plan.servers.push(found);
+            }
+            (None, Some(run)) => plan.missing.push(Missing {
+                what: id.to_string(),
+                text: format!("{id} is not used: no {}.", run.command),
+            }),
+            (None, None) if !server.missing.is_empty() => plan.missing.push(Missing {
+                what: id.to_string(),
+                text: server.missing.clone(),
+            }),
+            (None, None) => {}
+        }
+    }
+    plan
+}
+
+/// A language without its server.
+fn unchecked(language: &str, run: &Run) -> Missing {
+    let how = if run.install.is_empty() {
+        String::new()
+    } else {
+        format!(" To install it: {}", run.install)
+    };
+    Missing {
+        what: language.to_string(),
+        text: format!("{language} files are not checked: no {}.{how}", run.command),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use hefest_core::config::lsp::ServerConfig;
+    use std::env::consts::EXE_SUFFIX;
+
+    fn touch(root: &Path, files: &[&str]) {
+        for f in files {
+            // Windows knows programs by their ending.
+            let program = f.contains("bin/");
+            let ending = if program { EXE_SUFFIX } else { "" };
+            let p = root.join(format!("{f}{ending}"));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+    }
+
+    /// With the plugins that come with Hefest.
+    fn plan(
+        config: &LspConfig,
+        key: &str,
+        file: &Path,
+        path: &dyn Fn(&str) -> Option<PathBuf>,
+    ) -> Plan {
+        super::plan(config, &Plugins::default(), key, file, path)
+    }
+
+    fn names(plan: &Plan) -> Vec<&str> {
+        plan.servers.iter().map(|s| s.name.as_str()).collect()
+    }
+
+    #[test]
+    fn typescript_has_the_server_its_version_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(
+            root,
+            &[
+                "old/node_modules/typescript/lib/tsserver.js",
+                "new/node_modules/typescript/lib/getExePath.js",
+                "new/node_modules/.bin/tsc",
+            ],
+        );
+        let config = LspConfig::default();
+        let on_path = |p: &str| Some(PathBuf::from("/bin").join(p));
+        let old = plan(&config, "typescript", &root.join("old/src/a.ts"), &on_path);
+        assert_eq!(names(&old), ["typescript-language-server"]);
+        let new = plan(&config, "tsx", &root.join("new/src/deep/a.tsx"), &on_path);
+        assert_eq!(names(&new), ["tsc"]);
+        assert_eq!(new.servers[0].args, ["--lsp", "--stdio"]);
+        assert!(
+            new.servers[0].program.starts_with(root),
+            "the project's own"
+        );
+        // Nothing installed: said, with what to do.
+        let none = plan(&config, "typescript", &root.join("old/src/a.ts"), &|_| None);
+        assert!(none.servers.is_empty());
+        assert!(
+            none.missing[0]
+                .text
+                .contains("npm i -g typescript-language-server")
+        );
+    }
+
+    #[test]
+    fn python_is_checked_in_its_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(
+            root,
+            &[
+                "api/.venv/pyvenv.cfg",
+                "api/.venv/bin/python",
+                "api/.venv/bin/basedpyright-langserver",
+                "api/.venv/bin/ruff",
+            ],
+        );
+        let mut config = LspConfig::default();
+        let on_path = |p: &str| Some(PathBuf::from("/bin").join(p));
+        let api = plan(&config, "python", &root.join("api/src/a.py"), &on_path);
+        // The project's checker, though another is on PATH.
+        assert_eq!(names(&api), ["basedpyright-langserver", "ruff"]);
+        let python = root.join(format!("api/.venv/bin/python{EXE_SUFFIX}"));
+        let known = &api.servers[0].settings["python"]["pythonPath"];
+        assert_eq!(known.as_str().map(Path::new), Some(&*python));
+        assert!(api.servers[1].program.starts_with(root));
+        assert_eq!(api.formatter.as_ref(), Some(&api.servers[1].id));
+        // Elsewhere: what is on PATH, with nothing to say about packages.
+        let other = plan(&config, "python", &root.join("b.py"), &on_path);
+        assert_eq!(names(&other), ["pyright-langserver", "ruff"]);
+        assert!(other.servers[0].settings.is_null());
+        config
+            .servers
+            .insert("ruff".into(), ServerConfig::default());
+        let plain = plan(&config, "python", &root.join("b.py"), &on_path);
+        assert_eq!(
+            (names(&plain), plain.formatter.clone()),
+            (vec!["pyright-langserver"], None)
+        );
+    }
+
+    #[test]
+    fn csharp_prefers_roslyn_and_keeps_it_quiet() {
+        let config = LspConfig::default();
+        let file = Path::new("/w/Api/Program.cs");
+        let both = plan(&config, "c#", file, &|p| {
+            Some(PathBuf::from("/bin").join(p))
+        });
+        assert_eq!(names(&both), ["roslyn-language-server"]);
+        assert!(both.servers[0].ask);
+        assert!(
+            both.servers[0]
+                .args
+                .ends_with(&["--telemetryLevel".into(), "off".into()])
+        );
+        let old = |p: &str| (p == "csharp-ls").then(|| PathBuf::from("/bin/csharp-ls"));
+        let one = plan(&config, "c#", file, &old);
+        assert_eq!(
+            (names(&one), one.servers[0].ask),
+            (vec!["csharp-ls"], false)
+        );
+    }
+
+    #[test]
+    fn a_web_file_has_every_tool_its_project_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(
+            root,
+            &[
+                "node_modules/typescript/lib/tsserver.js",
+                "node_modules/@angular/core/package.json",
+                "node_modules/@angular/language-service/package.json",
+                "node_modules/.bin/ngserver",
+                "node_modules/.bin/typescript-language-server",
+                "node_modules/eslint/package.json",
+                "node_modules/prettier/package.json",
+            ],
+        );
+        let mut config = LspConfig::default();
+        let node = |p: &str| (p == "node").then(|| PathBuf::from("/bin/node"));
+        let see = |config: &LspConfig, key: &str, file: &str| {
+            plan(config, key, &root.join("apps/shop/src").join(file), &node)
+        };
+        let ts = see(&config, "typescript", "a.component.ts");
+        let (lint, style) = ("ESLint", "Prettier");
+        assert_eq!(
+            names(&ts),
+            ["typescript-language-server", "ngserver", lint, style]
+        );
+        assert_eq!(ts.formatter.as_ref(), Some(&ts.servers[3].id));
+        let fix = Fix::Method("hefest/fix".into());
+        assert_eq!(ts.fixer, Some((ts.servers[2].id.clone(), fix)));
+        assert!(ts.servers[2].args[1].contains("publishDiagnostics"));
+        assert!(ts.servers[2].id.len() < 200, "without the text");
+        assert!(ts.missing.is_empty());
+        let modules = root.join("node_modules");
+        assert!(ts.servers[1].args[2].contains(&*modules.to_string_lossy()));
+        let html = see(&config, "html", "a.component.html");
+        assert_eq!(names(&html), ["ngserver", lint, style]);
+        // Other languages have nothing to do with either.
+        let rust = see(&config, "rust", "main.rs");
+        assert!(rust.servers.is_empty() && rust.formatter.is_none());
+
+        // Each can be turned off.
+        for name in ["angular", "eslint"] {
+            config.servers.insert(name.into(), ServerConfig::default());
+        }
+        let ts = see(&config, "typescript", "a.component.ts");
+        assert_eq!(names(&ts), ["typescript-language-server", style]);
+        assert_eq!((ts.fixer.is_none(), ts.formatter.is_some()), (true, true));
+        assert_eq!(ts.servers[1].args[2..], ["no-eslint"]);
+        // Or be another program.
+        let own = ServerConfig {
+            command: "node".into(),
+            args: vec!["lint.js".into()],
+        };
+        config.servers.insert("eslint".into(), own);
+        let ts = see(&config, "typescript", "a.component.ts");
+        assert_eq!(ts.servers[1].args, ["lint.js"]);
+        assert!(ts.fixer.is_some());
+        config.enabled = false;
+        assert_eq!(see(&config, "typescript", "a.ts"), Plan::default());
+    }
+
+    #[test]
+    fn a_configured_server_goes_before_the_built_in_ones() {
+        let mut config = LspConfig::default();
+        let on_path = |p: &str| Some(PathBuf::from("/bin").join(p));
+        let own = |command: &str| ServerConfig {
+            command: command.into(),
+            args: vec!["--mine".into()],
+        };
+        config
+            .servers
+            .insert("c#".into(), own("roslyn-language-server"));
+        let file = Path::new("/w/a.cs");
+        let found = plan(&config, "c#", file, &on_path);
+        assert_eq!(found.servers[0].args, ["--mine"]);
+        assert!(found.servers[0].ask, "still known to need it");
+        let none = plan(&config, "c#", file, &|_| None);
+        assert_eq!(
+            none.missing[0].text,
+            "c# files are not checked: no roslyn-language-server."
+        );
+        config.servers.insert("c#".into(), ServerConfig::default());
+        assert_eq!(plan(&config, "c#", file, &on_path), Plan::default());
+        // A language without a plugin can have one, too.
+        config.servers.insert("sql".into(), own("sqls"));
+        let sql = plan(&config, "sql", Path::new("/w/a.sql"), &on_path);
+        assert_eq!(names(&sql), ["sqls"]);
+    }
+}

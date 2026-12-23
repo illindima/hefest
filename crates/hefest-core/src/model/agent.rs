@@ -93,6 +93,16 @@ impl AgentInfo {
     }
 }
 
+/// Whether this can be the id of a conversation. Ids come from files an agent can write
+/// anything into, and one that starts with a dash would reach the agent's program as an
+/// option, such as one that turns its permission questions off.
+pub fn is_session_id(id: &str) -> bool {
+    id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// What a saved layout keeps of an agent pane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSaved {
@@ -130,6 +140,21 @@ pub fn ago(since: u64, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_id_cannot_be_an_option() {
+        assert!(is_session_id("5f0c1a2e-8f7b-4c55-9a53-0d6c1b7e2f10"));
+        for bad in [
+            "--dangerously-skip-permissions",
+            "-c",
+            "",
+            "a b",
+            "a\n--b",
+            "../x",
+        ] {
+            assert!(!is_session_id(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn summary_counts_and_ago() {

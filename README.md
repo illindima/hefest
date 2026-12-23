@@ -1,20 +1,17 @@
 # Hefest
 
-**A terminal cockpit for coding agents.** Run many Claude Code and Copilot CLI sessions side
-by side, see at a glance which one is working, which is done and which needs you, and review
-what they changed: with an editor, git and shells in the same window. Fast, keyboard-first,
-written in Rust, for Windows, macOS and Linux.
+**A cockpit for coding agents, in your terminal or in its own window.** Run many Claude Code
+and Copilot CLI sessions side by side, see at a glance which one is working, which is done and
+which needs you, and review what they changed: with an editor, git and shells in the same
+window. Fast, keyboard-first, written in Rust, for Windows, macOS and Linux.
 
-```
-╭─ 1 main.rs ─────────┬─ 2 ● claude 1 ──╮
-│ fn main() {         │ Edit db.rs      │
-│     serve(8080);    │ Bash cargo test │
-│ }                   ├─ 3 ⚑ claude 2 ──┤
-├─ 4 zsh ─────────────┤ needs you: Bash │
-│ ❯ cargo run         ├─ 5 ✓ copilot ───┤
-│ listening on :8080  │ done · 2m       │
-╰─────────────────────┴─────────────────╯
-```
+**In your terminal** (`hefest`):
+
+![Hefest in a terminal: files, an editor with changed lines marked, a shell that ran the tests, and two agents, one of them waiting for permission](docs/images/tui.png)
+
+**In its own window** (`hefest ui`, macOS and Windows):
+
+![Hefest in its own window: the list of agents, an editor, an agent at work and a terminal](docs/images/app.png)
 
 *Hefest* (Гефест) is Hephaestus, the Greek god of the forge, as he is spelled in Ukrainian.
 In the *Iliad* he works with golden helpers who think, speak and know their craft, and
@@ -39,6 +36,18 @@ mistake. Hefest is built for that, not for writing code by vibes:
 - **Folders come back.** Tabs, splits, terminals and agents (with their conversations)
   reopen as you left them, or as a folder's `.hefest.yaml` describes.
 - **Light.** One binary, ~0% CPU when idle, a full 200×60 frame drawn in about 0.3 ms.
+
+## A closer look
+
+| | |
+|---|---|
+| ![A diff in the window, with buttons to stage or discard a hunk](docs/images/app-diff.png) | ![The same diff in the terminal, beside the file](docs/images/tui-review.png) |
+| Review what changed, and stage it by hunk or line | The same review in the terminal |
+| ![Suggestions after a dot, with the documentation of the selected one](docs/images/app-suggest.png) | ![Search over every file, with the file around the selected line](docs/images/app-search.png) |
+| Suggestions with their documentation, from the language server | Search in every file as you type |
+
+The project in these pictures is a demo, and its agents are scripted stand-ins: a real Claude Code
+or Copilot CLI shows its own full interface in the same place.
 
 ## Install
 
@@ -81,7 +90,13 @@ welcome screen offers **Update Hefest**, which runs `hefest update` in a termina
 `ui.check_updates: false`. Running the install script again works too. A `cargo install`
 build updates with `cargo install` again.
 
-**Uninstall:** delete the `hefest` binary; settings are in the folders `hefest --print-paths`
+**The app:** on macOS and Windows, `hefest ui ~/code/my-project` opens the folder (or a file) in
+a native window with the same editor, agents, git and brain. The first time it downloads the app
+of the same release: `Hefest.app` to `~/Applications` (one in `/Applications` is used if it is
+there), `Hefest.exe` to `%LOCALAPPDATA%\Programs\hefest\app`. `hefest update` updates both, and so does **Check for Updates…** in the app. Releases
+up to 0.3.0 have no app yet; [build it](app/README.md) instead.
+
+**Uninstall:** delete the `hefest` binary and the app; settings are in the folders `hefest --print-paths`
 lists, and the global brain in `~/.hefest`.
 
 ## Quick start
@@ -141,6 +156,9 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+shift+o` | Open another folder |
 | `ctrl+z` / `ctrl+shift+z` | Undo / redo |
 | `ctrl+d`, `alt+up/down` | Multi-cursor: next match, cursor above/below |
+| `alt+shift+up/down` | Move the line, or the selected lines, up / down |
+| `alt+shift+f` | Format the file |
+| `ctrl+shift+d` / `ctrl+/` | Duplicate / comment the line or selected lines |
 | `ctrl+]` `1`…`9` | Go to pane N (the numbers are in the pane titles) |
 | `ctrl+]` arrow | Move to the pane that way (`h j k l` too) |
 | `ctrl+]` `shift+arrow` | Split the pane towards the arrow (`\|` right, `-` down too) |
@@ -152,6 +170,9 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+]` `n` / `tab` / `shift+tab` | New tab / next / previous tab (`ctrl+pageup/pagedown` too) |
 | `ctrl+]` `<` `>` `+` `_` | Resize: narrower, wider, taller, shorter |
 | `F8` / `shift+F8` | Next / previous error or warning |
+| `ctrl+space` / `alt+/` | Suggest what could be typed here |
+| `shift+F1` | What is this: the type and documentation of the name under the cursor |
+| `F5` / `shift+F5` | Run a project / test it |
 | `F6` / `shift+F6` | Next / previous pane |
 | `F1` | All shortcuts |
 | `ctrl+q` | Quit |
@@ -169,6 +190,10 @@ name), `d` / `delete` delete (asks first, `y` confirms). Paths are relative to t
 missing folders are made, and nothing is overwritten. Editors follow a moved file; files with
 unsaved changes cannot be moved or deleted. The palette has *New file or folder…* too.
 
+**While typing,** brackets and quotes close themselves: typing the closing one steps over it,
+`backspace` removes an empty pair, `enter` inside `{}` opens an indented block, and an opening
+mark typed over a selection wraps it. `editor.auto_close: false` in `config.yaml` turns this off.
+
 Set `keymap.mode: vim` in `config.yaml` for vim keys in the editor. The help pane (`F1`)
 lists every key for the modifier in use.
 
@@ -182,7 +207,7 @@ clicking a line number selects the line. One click opens a search result, or a f
 (iTerm2 3.5+, kitty, Ghostty, WezTerm, Alacritty, foot, recent Konsole answer yes). With it
 every key is reported exactly: `ctrl+shift+b` is not `ctrl+b`, and Option/Alt is a
 modifier. Without it the home page shows a warning: `ctrl+shift+<letter>` then acts as
-`ctrl+<letter>`, so each of those has a leader twin (`ctrl+] T`, `F`, `O`, `G`). The leader
+`ctrl+<letter>`, so each of those has a leader twin (`ctrl+] T`, `F`, `O`, `G`, `D`). The leader
 `ctrl+]` and `F6` work either way. `HEFEST_KITTY_KEYBOARD=1/0`
 skips the question.
 
@@ -225,8 +250,8 @@ switch to it. `ui.tabs: compact` (or a window under 20 rows) gives the one-line 
 - How it works: without a language server, definitions come from tree-sitter. A whole-word
   search finds the files that mention the name, and only those are parsed. It works in
   every language below except JSON, TOML, YAML, Markdown, HTML, CSS, XML, HCL and Vue, and needs
-  no setup. It matches by name, so two unrelated `run` methods both show up; exact,
-  type-aware results will come with language servers (M8).
+  no setup. It matches by name, so two unrelated `run` methods both show up. With a
+  language server (below), the exact definition comes from it instead.
 
 ### Errors and warnings
 
@@ -238,30 +263,91 @@ shows what it reports as you type:
 - the status bar counts the file's errors and warnings;
 - `F8` / `shift+F8` go to the next / previous problem and show its whole message.
 
-| Language | Server (found on `PATH`) |
+| Language | What checks it |
 |---|---|
-| Rust | `rust-analyzer` (`rustup component add rust-analyzer`): `cargo check` runs on save |
-| TypeScript, JavaScript, TSX | `typescript-language-server` (`npm i -g typescript typescript-language-server`) |
-| Python | `pyright-langserver`, `basedpyright-langserver` or `pylsp` |
+| Rust | `rust-analyzer`: `cargo check` runs on save |
+| TypeScript, JavaScript, TSX | TypeScript 7 checks by itself (the project's own `tsc`); up to TypeScript 6, `typescript-language-server` |
+| Angular | besides TypeScript, `ngserver` for templates, in `.html` files and in components |
+| JavaScript, TypeScript, Vue, HTML, CSS, JSON, Markdown, YAML | the project's own ESLint and Prettier, in projects that have them |
+| Python | `pyright`, `basedpyright`, `ty` or `pylsp` for types, and Ruff for style |
+| C# | Microsoft's `roslyn-language-server`, or `csharp-ls` |
 | Go | `gopls` |
 | C, C++ | `clangd` |
-| Others | C#, Ruby, PHP, Lua, Shell, Zig, Dart, Haskell, Swift, Kotlin, Elixir, Nix, HCL, CSS, HTML, JSON, YAML |
+| Others | Ruby, PHP, Lua, Shell, Zig, Dart, Haskell, Swift, Kotlin, Elixir, Nix, HCL, CSS, HTML, JSON, YAML |
+
+A file can have several at once: a component of an Angular project is checked by TypeScript,
+Angular and ESLint. What a project brings itself comes first, from `node_modules/.bin` or its
+virtual environment (`.venv` or `venv`, whose Python and packages are then the ones the checks
+know), then what is on `PATH`.
+
+A server also answers **go to definition**, from a template to its component too. Without one, or
+when it does not know, Hefest searches as before.
+
+**Suggestions** come while you type a name or after a `.`, with the documentation of the
+selected one beside the list. `enter` or `tab` takes it, and the import it needs is added; `esc`
+puts the list away. `ctrl+space` asks for it anywhere (`alt+/` where the system keeps
+`ctrl+space`). `editor.suggest: false` leaves only the asking.
+
+**What is this:** rest the pointer on a name, or press `shift+F1` (`K` in vim mode), to see its
+type and documentation.
+
+**Formatting:** `alt+shift+f` formats the file with Prettier or Ruff, else with the language
+server, if it can (Rust, Go, C#, C++ and more). The palette's **Editor: fix what the linter can**
+applies the fixes ESLint or Ruff are sure of. To format at every save:
+
+```yaml
+editor:
+  format_on_save: true
+```
 
 The first file of a language without its server says how to install it, once. A server
 starts with the first file it checks and runs in the folder you opened.
 
-#### Adding a language server
+> **Opening a file runs the project's code.** ESLint and Prettier load the project's settings
+> and plugins, and language servers may run its build scripts. That is how every editor
+> does it, but for a project you do not trust, set `lsp.enabled: false` first.
+
+### Running and testing
+
+In a folder with .NET projects, `F5` runs one and `shift+F5` tests one; *Project: build* is in the
+palette. With more than one to choose from, a list asks; with the cursor in a test, that test and
+its class come first. Your edits are saved, then `dotnet` runs in a terminal below the code. The
+next run goes to the same terminal, and stops what still runs there. `F5` works from that
+terminal too. Other kinds of projects need a plugin (below).
+
+### Plugins
+
+Everything Hefest knows about a language is a plugin: a folder with a `plugin.yaml` that names the
+language servers, formatters and linters, how to run and test a project, agents, or commands for
+the palette. TypeScript, Angular, Python, .NET and [the others](plugins) come with Hefest. More
+can be added, for the terminal version and the app at once:
+
+```sh
+hefest plugin                        # what there is
+hefest plugin add owner/repository   # from GitHub; a folder works too
+hefest plugin update
+hefest plugin remove NAME
+```
+
+Before it installs one, Hefest shows every program the plugin may run and asks. A plugin is a
+settings file: none of its code runs inside Hefest. [docs/PLUGINS.md](docs/PLUGINS.md) says how to
+write one.
+
+### Adding a language server
 
 1. **Install the server** so that its program is on your `PATH`:
 
    | Language | Install | Program |
    |---|---|---|
    | Rust | `rustup component add rust-analyzer` | `rust-analyzer` |
-   | TypeScript, JavaScript | `npm i -g typescript typescript-language-server` | `typescript-language-server` |
-   | Python | `npm i -g pyright` (or `pip install basedpyright`, or `pip install python-lsp-server`) | `pyright-langserver` |
+   | TypeScript, JavaScript | with TypeScript 7 in the project, nothing; else `npm i -g typescript-language-server` | `typescript-language-server` |
+   | Angular | `npm i -D @angular/language-server` in the project, in the version of its Angular | `ngserver` |
+   | ESLint, Prettier | nothing besides Node: the project's own are used | |
+   | Python | `npm i -g pyright` (or `pip install basedpyright`, `ty` or `python-lsp-server`) | `pyright-langserver` |
+   | Python style | `pip install ruff` | `ruff` |
    | Go | `go install golang.org/x/tools/gopls@latest` | `gopls` |
    | C, C++ | Xcode command line tools on macOS, `apt install clangd`, or LLVM | `clangd` |
-   | C# | `dotnet tool install -g csharp-ls` | `csharp-ls` |
+   | C# | `dotnet tool install -g roslyn-language-server --prerelease` (or `csharp-ls`) | `roslyn-language-server` |
    | Ruby | `gem install ruby-lsp` | `ruby-lsp` |
    | PHP | `npm i -g intelephense` | `intelephense` |
    | Shell | `npm i -g bash-language-server` | `bash-language-server` |
@@ -270,9 +356,8 @@ starts with the first file it checks and runs in the folder you opened.
    | Lua, Zig, Dart, Haskell, Swift, Kotlin, Elixir, Nix, HCL | the language's usual server: `lua-language-server`, `zls`, `dart language-server`, `haskell-language-server-wrapper`, `sourcekit-lsp`, `kotlin-language-server`, `elixir-ls`, `nil`, `terraform-ls` | |
 
    Check it: `which rust-analyzer` (or `where` on Windows) prints a path.
-2. **Reopen the folder in Hefest** (`ctrl+shift+o`, or restart it). Servers already
-   looked up are not looked up again in a running window.
-3. **Open a file** of that language. The status bar counts its errors and warnings once
+2. **Open a file** of that language: each newly opened file looks again for what was
+   missing. If you changed `PATH` itself, restart Hefest. The status bar counts its errors and warnings once
    the server has checked it (rust-analyzer needs a save, and a little while to index the
    project the first time).
 
@@ -292,7 +377,11 @@ lsp:
       args: ["server"]
     rust:
       command: ""               # empty: no checking for this language
+    prettier:
+      command: ""               # also for the tools: angular, eslint, prettier, ruff
 ```
+
+To share a server, or to say when it is used, write a [plugin](docs/PLUGINS.md) instead.
 
 The server must speak the Language Server Protocol over stdin/stdout (most do, some
 need an argument such as `--stdio`). `lsp.enabled: false` turns all checking off and
@@ -439,8 +528,8 @@ git on `PATH`; your credential helper and SSH agent work as usual.
 ## Configuration and setup
 
 Everything is in `config.yaml` (`hefest --print-paths` shows where; `%APPDATA%\hefest` on
-Windows, `~/.config/hefest` elsewhere): `ui`, `keymap`, `terminal`, `agents`, `brain`,
-`lsp` and `setup`. Every key is optional; unknown keys are reported in the status bar, not fatal.
+Windows, `~/.config/hefest` elsewhere): `ui`, `keymap`, `editor`, `terminal`, `agents`, `brain`,
+`lsp`, `setup` and `app` (sizes, zoom and theme of the app with its own window; `mac`, its first name, works too). Every key is optional; unknown keys are reported in the status bar, not fatal.
 
 ```sh
 hefest --print-default-config > ~/.config/hefest/config.yaml   # the commented defaults, then edit
@@ -486,6 +575,7 @@ macOS and Linux. Platform details and known gaps: [docs/PLATFORM_NOTES.md](docs/
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the layers, every crate and module, how
   data flows, the threading model, the config and setup.
+- [docs/PLUGINS.md](docs/PLUGINS.md): using plugins, and writing one.
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is done, and what is next.
 - [docs/PLATFORM_NOTES.md](docs/PLATFORM_NOTES.md): Windows, macOS and Linux specifics.
 - [docs/RELEASING.md](docs/RELEASING.md): how a release is built and published.

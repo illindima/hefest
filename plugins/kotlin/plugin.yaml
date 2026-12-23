@@ -1,0 +1,8 @@
+name: kotlin
+description: Kotlin, checked by its language server
+
+servers:
+  - languages: [kotlin]
+    run:
+      - command: kotlin-language-server
+        install: install kotlin-language-server

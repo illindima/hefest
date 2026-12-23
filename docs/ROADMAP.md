@@ -318,8 +318,19 @@ is delete-word in shells and Claude Code). One leader replaces them.
   setup. "Setup: write a .hefest.yaml" writes a starter file and opens it.
 - README rewritten for newcomers: why, install, quick start, then the guide.
 
+## 0.4.0: the app, languages and plugins (2026-12-23) ✅
+
+- `app/`: Hefest in a window of its own for macOS and Windows, with everything the terminal
+  version does. `hefest ui` installs and opens it, `hefest update` updates both.
+- Language servers: several for one file (TypeScript with Angular, ESLint and Prettier; Python
+  types with Ruff; C# with Roslyn), go to definition, suggestions with their imports, hover,
+  formatting and the linter's fixes.
+- Running, testing and building .NET projects, with the test at the cursor first.
+- Editing: moving, copying and joining lines, comments, closing brackets.
+- Plugins (`docs/PLUGINS.md`): every language is one, and `hefest plugin add` installs others.
+
 ## M8: Polish
-- LSP client (feature-flagged): diagnostics, go-to-definition, hover
+- [x] LSP client: diagnostics, go-to-definition, hover
 - Themes, full keymap customization UI
 - [x] Releases from a tag (`.github/workflows/release.yml`): static Linux (x86_64, arm64),
   macOS (arm64, x86_64), Windows x64 archives with checksums; `install.sh` / `install.ps1`

@@ -1,0 +1,9 @@
+name: haskell
+description: Haskell, checked by its language server
+
+servers:
+  - languages: [haskell]
+    run:
+      - command: haskell-language-server-wrapper
+        args: [--lsp]
+        install: ghcup install hls

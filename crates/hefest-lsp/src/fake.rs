@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Value, json};
 
 use crate::client::{Client, OnEvent};
+use crate::servers::Launch;
 use crate::transport::{read_message, write_message};
 
 /// One end of an in-memory byte pipe.
@@ -67,11 +68,14 @@ impl Read for PipeReader {
 }
 
 type Diagnose = dyn Fn(&str, &str) -> Vec<Value> + Send + Sync;
+type Reply = dyn Fn(&str, &Value) -> Option<Value> + Send + Sync;
 
 /// A fake server: every connection gets its own thread.
 #[derive(Clone)]
 pub struct Server {
     diagnose: Arc<Diagnose>,
+    can: Value,
+    reply: Arc<Reply>,
     methods: Arc<Mutex<Vec<String>>>,
 }
 
@@ -86,8 +90,22 @@ impl Server {
     pub fn start(diagnose: impl Fn(&str, &str) -> Vec<Value> + Send + Sync + 'static) -> Self {
         Server {
             diagnose: Arc::new(diagnose),
+            can: json!({}),
+            reply: Arc::new(|_, _| None),
             methods: Arc::default(),
         }
+    }
+
+    /// Says it `can` do more (capabilities), and answers those requests with what `reply`
+    /// returns for their method and parameters; `None` is an error.
+    pub fn answering(
+        mut self,
+        can: Value,
+        reply: impl Fn(&str, &Value) -> Option<Value> + Send + Sync + 'static,
+    ) -> Self {
+        self.can = can;
+        self.reply = Arc::new(reply);
+        self
     }
 
     /// The methods received so far, in order (`workspace/configuration:answered` when the
@@ -104,7 +122,8 @@ impl Server {
         let (server_reads, client_writes) = pipe();
         let me = self.clone();
         std::thread::spawn(move || me.serve(server_reads, server_writes));
-        Client::connect(client_reads, client_writes, root, on_event)
+        let me = Launch::new("fake", "fake".into(), Vec::new());
+        Client::connect(client_reads, client_writes, &me, root, on_event)
     }
 
     fn log(&self, what: &str) {
@@ -129,16 +148,22 @@ impl Server {
                 "initialize" => {
                     let ask = json!({"jsonrpc": "2.0", "id": "cfg", "method": "workspace/configuration",
                                      "params": {"items": [{"section": "fake"}]}});
-                    let reply = json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
-                        "capabilities": {"positionEncoding": "utf-8", "textDocumentSync": 1}
-                    }});
+                    let mut can = json!({"positionEncoding": "utf-8", "textDocumentSync": 1});
+                    if let (Some(all), Some(more)) = (can.as_object_mut(), self.can.as_object()) {
+                        all.extend(more.clone());
+                    }
+                    let reply = json!({"jsonrpc": "2.0", "id": msg["id"],
+                                       "result": {"capabilities": can}});
                     if write_message(&mut out, &ask).is_err()
                         || write_message(&mut out, &reply).is_err()
                     {
                         return;
                     }
                 }
-                "textDocument/didOpen" | "textDocument/didChange" => {
+                // A server that is asked for problems does not publish them.
+                "textDocument/didOpen" | "textDocument/didChange"
+                    if self.can.get("diagnosticProvider").is_none() =>
+                {
                     let doc = &msg["params"]["textDocument"];
                     let uri = doc["uri"].as_str().unwrap_or_default();
                     let text = if method == "textDocument/didOpen" {
@@ -155,6 +180,16 @@ impl Server {
                     }
                 }
                 "exit" => return,
+                _ if msg.get("id").is_some() => {
+                    let mut answer = json!({"jsonrpc": "2.0", "id": msg["id"]});
+                    match (self.reply)(method, &msg["params"]) {
+                        Some(result) => answer["result"] = result,
+                        None => answer["error"] = json!({"code": -32803, "message": "cannot"}),
+                    }
+                    if write_message(&mut out, &answer).is_err() {
+                        return;
+                    }
+                }
                 _ => {}
             }
         }

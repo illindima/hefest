@@ -75,7 +75,15 @@ impl App {
                 if let Some(run) = self.state.terminal_runs.get(&id) {
                     t.write(format!("{run}\r").as_bytes());
                 }
+                let task = self.state.terminal_tasks.get(&id).cloned();
+                if let Some(task) = &task {
+                    t.write(format!("{}\r", task.command).as_bytes());
+                }
                 self.send_to(id, PaneMsg::Terminal(Box::new(t)));
+                self.terminals_since.insert(id, std::time::Instant::now());
+                if let Some(task) = task {
+                    self.send_to(id, PaneMsg::Task(task.title));
+                }
             }
             Err(e) => {
                 self.set_status(e.clone(), StatusLevel::Error);

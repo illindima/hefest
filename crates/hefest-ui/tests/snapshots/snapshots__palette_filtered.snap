@@ -1,6 +1,5 @@
 ---
 source: crates/hefest-ui/tests/snapshots.rs
-assertion_line: 196
 expression: "h.draw(80, 24)"
 ---
 " ╭────────────╮                                                                 "
@@ -15,7 +14,7 @@ expression: "h.draw(80, 24)"
 "┃  ▸┃   Pane: split down                                 ctrl+] shift+down ┃   ┃"
 "┃   ┃   Pane: split left                                 ctrl+] shift+left ┃   ┃"
 "┃   ┃   Pane: split up                                     ctrl+] shift+up ┃   ┃"
-"┃   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 4/100 ┛   ┃"
+"┃   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 4/111 ┛   ┃"
 "┃    File explorer          ctrl+] e  browse the folder                        ┃"
 "┃    Terminal               ctrl+] t  your default shell                       ┃"
 "┃    Source control         ctrl+] g  not a git repository                     ┃"

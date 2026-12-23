@@ -137,6 +137,8 @@ def encode(key: dict, kitty: bool):
         if "shift" in m and ch.isalpha():
             return None  # the same bytes as ctrl+<letter>
         c = ch.upper()
+        if ch == "/":
+            return b"\x1f"
         if "@" <= c <= "_":
             out = chr(ord(c) & 0x1F)
         else:

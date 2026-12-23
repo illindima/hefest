@@ -46,7 +46,7 @@ impl App {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_store_in_memory(&mut self) {
         self.sessions.store = Store::open_in_memory().ok().map(Arc::new);
     }

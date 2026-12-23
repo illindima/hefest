@@ -1,0 +1,273 @@
+//! The command palette, and what shortcuts look like.
+
+use gpui::{Action, AppContext, Context, Window};
+
+use crate::actions::*;
+use crate::picker::{Choice, Picker, Source, Tab};
+use crate::platform::write_key;
+use crate::workspace::Workspace;
+
+/// The shortcut for an action where the focus is now, as this system writes it.
+pub fn keys_of(action: &dyn Action, window: &Window) -> String {
+    let Some(binding) = window.highest_precedence_binding_for_action(action) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for k in binding.keystrokes() {
+        out.push_str(&write_key(*k.modifiers(), k.key()));
+    }
+    out
+}
+
+/// Icon, name, action, and what it does.
+type Command = (&'static str, &'static str, Box<dyn Action>, &'static str);
+
+/// Everything that can be done, in the order of an empty search.
+fn all() -> Vec<Command> {
+    macro_rules! list {
+        ($($icon:literal $title:literal $action:ident $help:literal;)*) => {
+            vec![$(($icon, $title, Box::new($action) as Box<dyn Action>, $help)),*]
+        };
+    }
+    list! {
+        "agent" "Agents: Start Claude" NewClaude
+            "Claude Code in a pane beside your code, with its live status on its tab.";
+        "copilot" "Agents: Start Copilot" NewCopilot
+            "GitHub Copilot in a pane beside your code.";
+        "agent" "Agents: Start another…" ChooseAgent
+            "Any agent program from config.yaml.";
+        "agent" "Agents: Send selection to an agent" SendToAgent
+            "Puts a reference to the selected lines into the agent's prompt.";
+        "comment" "Agents: Comment on these lines…" CommentForAgent
+            "Write what should change about these lines; it waits in the agent's prompt.";
+        "agent" "Agents: Show" ShowAgents
+            "Every agent, what it is doing, and which one waits for you.";
+        "file" "File: Open by name…" QuickOpen
+            "Type part of a file's name. name:20 goes to line 20.";
+        "plus" "File: New…" NewFile
+            "Creates a file, or a folder if the name ends with /.";
+        "check" "File: Save" Save
+            "Writes the file in front to disk.";
+        "folder" "File: Open folder…" OpenFolder
+            "Opens another folder. This one's layout is kept.";
+        "folder" "File: Open recent…" OpenRecent
+            "A folder you had open before, as you left it.";
+        "copy" "File: New window" NewWindow
+            "An empty window for another project.";
+        "files" "File: Show files" ShowFiles
+            "The folder's files in the side panel.";
+        "search" "Search: Everywhere…" SearchEverywhere
+            "Files, commands and text in one field. Pressing shift twice does the same.";
+        "search" "Search: Find in files…" FindInFiles
+            "Searches the text of every file and previews what it finds.";
+        "pin" "Search: Show the last results" ShowSearch
+            "The last results in the side panel, to work through them.";
+        "search" "Search: In this file" Find
+            "Finds text in the file in front.";
+        "edit" "Search: Replace in this file" Replace
+            "Finds and replaces in the file in front.";
+        "right" "Go: To definition" GoToDefinition
+            "Goes to where the name at the cursor is defined.";
+        "search" "Go: Find uses" FindUsages
+            "Every place that uses the name at the cursor.";
+        "note" "Go: What is this" ShowInfo
+            "The type and documentation of the name at the cursor.";
+        "command" "Go: To line…" GoToLine
+            "Goes to a line by its number.";
+        "undo" "Go: Back" GoBack
+            "Back to where you jumped from.";
+        "right" "Go: Forward" GoForward
+            "Forward again, after going back.";
+        "error" "Problems: Show all" ShowProblems
+            "Errors and warnings from the language servers.";
+        "down" "Problems: Next in this file" NextProblem
+            "The next error or warning in this file.";
+        "up" "Problems: Previous in this file" PreviousProblem
+            "The error or warning before the cursor.";
+        "branch" "Git: Show changes" ShowGit
+            "Changed files: read, stage and commit them.";
+        "check" "Git: Commit" Commit
+            "Commits what is staged, or everything if nothing is.";
+        "edit" "Git: Change the last commit" Amend
+            "Adds the changes to the last commit, or rewrites its message.";
+        "plus" "Git: Stage all" StageAll
+            "Marks every change for the next commit.";
+        "minus" "Git: Unstage all" UnstageAll
+            "Takes every change out of the next commit. The files stay as they are.";
+        "refresh" "Git: Fetch" Fetch
+            "Reads what is new on the server. Your files stay as they are.";
+        "pull" "Git: Pull" Pull
+            "Brings the server's new commits into this branch.";
+        "up" "Git: Push" Push
+            "Sends your commits to the server.";
+        "branch" "Git: Switch branch…" Branches
+            "Switches to another branch.";
+        "plus" "Git: New branch…" NewBranch
+            "A new branch from where you are.";
+        "trash" "Git: Delete a branch…" DeleteBranch
+            "Deletes a branch you no longer need.";
+        "down" "Git: Stash all changes…" Stash
+            "Puts all changes aside, to take back later.";
+        "up" "Git: Stashes…" Stashes
+            "Changes you put aside: take them back, or drop them.";
+        "folder" "Git: Worktrees…" Worktrees
+            "The same repository on another branch, in its own folder.";
+        "history" "Git: History" History
+            "Commits and how branches joined. Open one to see its changes.";
+        "note" "Git: Who wrote this line" Blame
+            "Who last changed each line, when and why.";
+        "pull" "Git: Clone a repository…" CloneRepo
+            "Copies a repository from its address into a folder you choose.";
+        "refresh" "Git: Refresh" RefreshGit
+            "Reads the repository again.";
+        "brain" "Brain: Show notes" ShowBrain
+            "Notes that agents read before they work and add to as they learn.";
+        "plus" "Brain: New note…" NewNote
+            "Write down a decision, a trap, or how something is done.";
+        "note" "Brain: Note from selection" NoteFromSelection
+            "A new note about the selected lines.";
+        "copy" "Brain: Copy the notes that matter here" CopyBrainContext
+            "Copies the notes about the open file, ready to paste.";
+        "brain" "Brain: Create one for this folder" CreateBrain
+            "Makes .hefest/brain in this folder and tells Claude Code about it.";
+        "terminal" "Terminal: New" NewTerminal
+            "A shell in this folder, below your code.";
+        "terminal" "Terminal: New with shell…" ChooseShell
+            "A terminal with another shell.";
+        "terminal" "Terminal: Show or hide" ToggleTerminal
+            "The terminals below your code.";
+        "play" "Project: Run…" RunProject
+            "Runs a project in a terminal. Saves your files first.";
+        "check" "Project: Test…" TestProject
+            "The test at the cursor, its class, a project, or everything.";
+        "command" "Project: Build" BuildProject
+            "Builds the solution, or a project if there is none.";
+        "split" "Pane: Split right" SplitRight
+            "The same file again on the right. Dragging a tab to an edge moves it there.";
+        "split" "Pane: Split down" SplitDown
+            "The same file again below.";
+        "zoom" "Pane: Zoom" ZoomPane
+            "This pane fills the window; again brings the others back.";
+        "close" "Pane: Close" ClosePane
+            "Closes the pane and its tabs. Asks about unsaved files.";
+        "right" "Pane: Move right" MoveRight
+            "Swaps the pane with its neighbor, or takes that edge.";
+        "undo" "Pane: Move left" MoveLeft
+            "Swaps the pane with its neighbor, or takes that edge.";
+        "up" "Pane: Move up" MoveUp
+            "Swaps the pane with its neighbor, or takes that edge.";
+        "down" "Pane: Move down" MoveDown
+            "Swaps the pane with its neighbor, or takes that edge.";
+        "sidebar" "View: Show or hide the sidebar" ToggleSidebar
+            "More room for your code.";
+        "plus" "View: Zoom in" ZoomIn
+            "Larger text and rows. Kept in config.yaml.";
+        "minus" "View: Zoom out" ZoomOut
+            "Smaller text and rows. Kept in config.yaml.";
+        "undo" "View: Actual size" ZoomReset
+            "Back to 100 %.";
+        "zoom" "View: Full screen" ToggleFullScreen
+            "The window fills the screen.";
+        "up" "Edit: Move lines up" MoveLinesUp
+            "The selected lines trade places with the one above.";
+        "down" "Edit: Move lines down" MoveLinesDown
+            "The selected lines trade places with the one below.";
+        "copy" "Edit: Duplicate lines" DuplicateLines
+            "A copy of the selected lines below them.";
+        "edit" "Edit: Comment lines" ToggleComment
+            "Turns the selected lines into comments, or back.";
+        "edit" "Edit: Suggest what to type" Suggest
+            "What could stand here, from the language server.";
+        "edit" "Edit: Format the file" FormatFile
+            "With the project's Prettier or Ruff, else the language server.";
+        "check" "Edit: Fix linter problems" FixFile
+            "Makes the changes ESLint or Ruff can make by themselves.";
+        "folder" "Setup: Open this folder's" OpenSetup
+            "Opens the panes and agents that .hefest.yaml describes.";
+        "edit" "Setup: Create for this folder" CreateSetup
+            "Writes a .hefest.yaml: what this folder opens with.";
+        "sliders" "Settings: Open config.yaml" Settings
+            "Text sizes, zoom, colors, agents and more. A saved change shows at once.";
+        "pull" "Help: Check for updates" CheckForUpdates
+            "Looks for a new version of Hefest and installs it if you want.";
+        "keyboard" "Help: Welcome and shortcuts" ShowHelp
+            "How to start, and the shortcuts worth knowing.";
+    }
+}
+
+impl Workspace {
+    fn commands(&self, window: &Window) -> Vec<Choice> {
+        let each = all().into_iter().map(|(icon, title, action, help)| {
+            let keys = keys_of(action.as_ref(), window);
+            Choice::new(icon, title, move |_, window, cx| {
+                window.dispatch_action(action.boxed_clone(), cx);
+            })
+            .hint(keys)
+            .help(help)
+        });
+        let more = self.plugins.commands().map(|c| {
+            let task = c.task();
+            Choice::new("terminal", c.title.clone(), move |w, window, cx| {
+                w.run_task(task.clone(), window, cx);
+            })
+            .help(c.description.clone())
+        });
+        each.chain(more).collect()
+    }
+
+    /// Files, commands and text in one popup, opened at one of them with `text` typed.
+    pub fn search_everywhere(
+        &mut self,
+        tab: Tab,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Open files first: with nothing typed, they are the likely ones.
+        let mut files: Vec<String> = Vec::new();
+        let open = self.editors().filter_map(|e| e.read(cx).path().cloned());
+        files.extend(open.filter_map(|p| self.index.rel(&p)));
+        let opened = files.len();
+        let rest = self.index.files().iter();
+        let rest: Vec<String> = rest.filter(|f| !files.contains(f)).cloned().collect();
+        files.extend(rest);
+        let source = Source::Everywhere {
+            files,
+            opened,
+            commands: self.commands(window),
+            tab,
+        };
+        let theme = self.theme;
+        let picker = cx.new(|cx| {
+            Picker::new("", source, theme, cx).with_text(text, text.len()..text.len(), cx)
+        });
+        self.show_picker(picker, window, cx);
+    }
+
+    pub fn open_palette(
+        &mut self,
+        _: &CommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_everywhere(Tab::Commands, "", window, cx);
+    }
+
+    /// What the plus of a pane offers.
+    pub fn new_menu(&self, _: &Context<Self>) -> Vec<Choice> {
+        let mut menu = vec![
+            Choice::new("file", "Open a file…", |w, window, cx| {
+                w.quick_open(&QuickOpen, window, cx);
+            })
+            .hint("⌘P"),
+            Choice::new("terminal", "Terminal", |w, window, cx| {
+                w.terminal_here(window, cx);
+            }),
+        ];
+        menu.extend(self.agent_choices());
+        menu.push(Choice::new("history", "Git history", |w, window, cx| {
+            w.open_history(window, cx);
+        }));
+        menu
+    }
+}

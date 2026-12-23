@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use hefest_core::{Action, PaneId, PaneKind, StatusLevel};
 use hefest_editor::DiskChange;
 use hefest_fs::{FsBatch, FsChange};
+use hefest_sys::files::TMP_SUFFIX;
 use hefest_ui::{PaneMsg, PaneOutcome, Request};
 
-use crate::services::{AppMsg, TMP_SUFFIX};
+use crate::services::AppMsg;
 
 use super::{App, RECENT_MAX};
 
@@ -23,13 +24,8 @@ impl App {
         match outcome {
             PaneOutcome::Consumed | PaneOutcome::Ignored => {}
             PaneOutcome::Action(action) => self.dispatch(action),
-            PaneOutcome::Request(Request::Save(doc)) => self.save(doc),
-            PaneOutcome::Request(Request::SaveAndClose(doc)) => {
-                self.save(doc);
-                if self.state.focused() == pane {
-                    self.dispatch(Action::ClosePane);
-                }
-            }
+            PaneOutcome::Request(Request::Save(doc)) => self.save(doc, None),
+            PaneOutcome::Request(Request::SaveAndClose(doc)) => self.save(doc, Some(pane)),
             PaneOutcome::Request(Request::Search(query)) => self.start_search(pane, query),
             PaneOutcome::Request(Request::CancelSearch) => {
                 if let Some((_, cancel)) = self.searches.get(&pane) {
@@ -112,6 +108,11 @@ impl App {
             AppMsg::Fs(batch) => self.on_fs(batch),
             AppMsg::FileOp(result) => self.file_op_done(result),
             AppMsg::Lsp { server, event } => self.on_lsp(server, event),
+            AppMsg::LspLate(token) => self.lsp_late(token),
+            AppMsg::Tasks(what, tasks) => self.on_tasks(what, tasks),
+            AppMsg::TypeInto(pane, keys) => {
+                self.type_into(pane, keys.as_bytes());
+            }
             AppMsg::DirScanned { rel, files } => {
                 Arc::make_mut(&mut self.index).replace_dir(&rel, files);
                 self.broadcast_index();
@@ -179,6 +180,7 @@ impl App {
                         self.set_status(format!("Could not save {name}: {e}"), StatusLevel::Error)
                     }
                 }
+                self.run_saved();
             }
             AppMsg::DiskRead { path, bytes } => {
                 if let Some(doc) = self.docs.get(&path) {

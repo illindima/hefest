@@ -229,7 +229,14 @@ fn stage_unstage_and_discard_single_lines() {
     r.unstage_lines("f.txt", &picked(&view, |_| true)).unwrap();
     assert_eq!(t.git(&["diff", "--cached"]), "");
 
-    // Discard only the "TWO" change in the work tree; "inserted" stays.
+    // Discard only the "TWO" change in the work tree; "inserted" stays. A link planted in the
+    // repository by the temporary file's old name leads nowhere.
+    #[cfg(unix)]
+    {
+        t.write(".git/victim", "precious");
+        let planted = t.root.join(".f.txt.hefest-tmp");
+        std::os::unix::fs::symlink(".git/victim", planted).unwrap();
+    }
     let view = r.diff_file("f.txt", Side::Unstaged, 3).unwrap();
     r.discard_lines(
         "f.txt",
@@ -240,6 +247,8 @@ fn stage_unstage_and_discard_single_lines() {
         t.read("f.txt"),
         base.replace("line 11\n", "line 11\ninserted\n")
     );
+    #[cfg(unix)]
+    assert_eq!(t.read(".git/victim"), "precious");
 
     // A stale pick (text no longer matches) changes nothing.
     let stale = vec![PickedLine {

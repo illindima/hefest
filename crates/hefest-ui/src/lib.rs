@@ -12,7 +12,7 @@ pub use find::{FindOutcome, FindPopup, FindSearch};
 pub use finder::{Finder, FinderOutcome};
 pub use pane::{
     Attachment, DiffContent, GitInfo, GitRequest, LineMarks, Pane, PaneMsg, PaneOutcome,
-    PaneStatus, Panes, RenderCtx, Request, SharedClipboard,
+    PaneStatus, Panes, RenderCtx, Request, SharedClipboard, Wish,
 };
 pub use panes::BrainRequest;
 pub use theme::{Glyphs, Theme};

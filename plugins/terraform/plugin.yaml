@@ -1,0 +1,9 @@
+name: terraform
+description: Terraform (HCL), checked by its language server
+
+servers:
+  - languages: [hcl]
+    run:
+      - command: terraform-ls
+        args: [serve]
+        install: install terraform-ls

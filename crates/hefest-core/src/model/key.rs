@@ -89,6 +89,9 @@ impl Key {
                     // ctrl+] is byte 0x1d, which terminals without the kitty protocol
                     // deliver as ctrl+5: the same key (the leader).
                     ']'
+                } else if mods.ctrl && !mods.alt && !mods.cmd && c == '7' {
+                    // Likewise ctrl+/ is byte 0x1f, delivered as ctrl+7.
+                    '/'
                 } else if mods.alt && !mods.ctrl && !mods.cmd {
                     // `shift+alt+1` arrives as `alt+!` from terminals that send alt as an
                     // escape prefix: the digit keys are bound, so read it as the digit.

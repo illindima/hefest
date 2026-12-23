@@ -2,7 +2,7 @@
 //! operators (`d` `c` `y` `>` `<`) with motions, text editing commands, `/` search and
 //! `:` commands. Window commands (`ctrl+w …`) are handled globally by Hefest's keymap.
 
-use hefest_core::{Action, Key, KeyCode};
+use hefest_core::{Action, Key, KeyCode, PaneCommand};
 use ropey::Rope;
 
 use crate::change::ChangeSet;
@@ -716,6 +716,10 @@ fn normal_key(
             } else {
                 Outcome::Action(status("Already at oldest change".into()))
             };
+        }
+        KeyCode::Char('K') => {
+            ed.vim = Some(st_out);
+            return Outcome::Action(Action::PaneCommand(PaneCommand::Info));
         }
         KeyCode::Char('J') => {
             ed.vim = Some(st_out.clone());

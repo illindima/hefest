@@ -50,6 +50,18 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     // Problems: F8 as in VS Code.
     ("f8", "editor.next_problem"),
     ("shift+f8", "editor.prev_problem"),
+    // Lines in the editor (terminals and agents keep these keys, except ctrl+shift+d).
+    ("alt+shift+up", "editor.move_line_up"),
+    ("alt+shift+down", "editor.move_line_down"),
+    ("ctrl+shift+d", "editor.duplicate_line"),
+    ("ctrl+/", "editor.toggle_comment"),
+    ("alt+shift+f", "editor.format"),
+    // Suggestions come while typing; by hand with these (macOS may keep ctrl+space).
+    ("ctrl+space", "editor.suggest"),
+    ("alt+/", "editor.suggest"),
+    ("shift+f1", "editor.info"),
+    ("f5", "project.run"),
+    ("shift+f5", "project.test"),
     ("ctrl+q", "app.quit"),
     // The leader. Panes: a number goes there, arrows move, shift+arrows split.
     ("ctrl+] 1", "pane.focus_1"),
@@ -105,6 +117,7 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("ctrl+] F", "search.project"),
     ("ctrl+] O", "workspace.open"),
     ("ctrl+] G", "git.log"),
+    ("ctrl+] D", "editor.duplicate_line"),
     // Aliases for vim hands: h j k l move, | and - split.
     ("ctrl+] h", "pane.focus_left"),
     ("ctrl+] j", "pane.focus_down"),
@@ -121,8 +134,8 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
 /// `cmd+<key>` combinations macOS terminals keep for themselves (quit, close, new tab,
 /// new window, copy, paste, hide, minimize). No default `cmd` twin is made for these, so
 /// hints never suggest a key that would act on the terminal instead of Hefest.
-/// (`cmd+[` / `cmd+]` move between iTerm2's own split panes.)
-pub const TERMINAL_RESERVED_CMD: &[char] = &['q', 'w', 't', 'n', 'c', 'v', 'h', 'm', '[', ']'];
+/// (`cmd+[` / `cmd+]` move between iTerm2's own split panes, `cmd+shift+d` makes one.)
+pub const TERMINAL_RESERVED_CMD: &[char] = &['q', 'w', 't', 'n', 'c', 'v', 'h', 'm', 'd', '[', ']'];
 
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {

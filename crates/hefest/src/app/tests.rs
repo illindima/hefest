@@ -5,9 +5,10 @@ use std::io;
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+#[cfg(unix)]
+use hefest_core::AgentStatus;
 use hefest_core::{
-    AgentStatus, Config, InputEvent, Keymap, Mode, Mouse, MouseButton, MouseKind, PaneId, PaneKind,
-    PromptKind,
+    Config, InputEvent, Keymap, Mode, Mouse, MouseButton, MouseKind, PaneId, PaneKind, PromptKind,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -143,6 +144,7 @@ async fn pump_for(app: &mut App, what: &str, limit: Duration, done: impl Fn(&App
 }
 
 /// Processes background work for `time`, whatever happens.
+#[cfg(unix)]
 async fn settle(app: &mut App, time: Duration) {
     let deadline = Instant::now() + time;
     while Instant::now() < deadline {
@@ -1119,11 +1121,8 @@ async fn language_server_problems_reach_the_editor() {
             .unwrap_or_default()
     });
     let fake = server.clone();
-    a.lsp = lsp::Lsp::with_connect(Box::new(move |spec, root, on_event| {
-        assert_eq!(
-            spec.command, "rust-analyzer",
-            "the built-in server for Rust"
-        );
+    a.lsp = lsp::Lsp::with_connect(Box::new(move |server, root, on_event| {
+        assert_eq!(server.name, "rust-analyzer", "the built-in server for Rust");
         Ok(fake.connect(root, on_event))
     }));
     a.open_workspace(root.clone());
@@ -1169,4 +1168,274 @@ async fn language_server_problems_reach_the_editor() {
     type_keys(&mut a, "ctrl+z");
     pump(&mut a, "fixed", |a| !info(a).contains("error")).await;
     assert!(!screen(&mut a).contains("cannot find value"));
+}
+
+#[tokio::test]
+async fn a_web_file_is_checked_by_several_servers_formatted_and_followed() {
+    use serde_json::json;
+    let (_dir, root) = workspace();
+    for tool in ["eslint", "prettier"] {
+        let dir = root.join("node_modules").join(tool);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), "{}").unwrap();
+    }
+    let (file, lib) = (root.join("a.ts"), root.join("lib.ts"));
+    std::fs::write(&file, "let a = 'x'\nuse(a)\n").unwrap();
+    std::fs::write(&lib, "// first\nexport function use() {}\n").unwrap();
+    let mut a = app(&root);
+    a.state.config.editor.format_on_save = true;
+    let problem = |text: &str| {
+        let at = json!({"line": 0, "character": 0});
+        vec![json!({"range": {"start": at, "end": at}, "severity": 2, "message": text})]
+    };
+    let whole = json!({"start": {"line": 0, "character": 0}, "end": {"line": 9, "character": 0}});
+    let place = json!({"start": {"line": 1, "character": 16}, "end": {"line": 1, "character": 19}});
+    let lib_uri = hefest_lsp::uri::from_path(&lib);
+    a.lsp = lsp::Lsp::with_connect(Box::new(move |server, root, on_event| {
+        let name = server.name.clone();
+        let (whole, place, lib) = (whole.clone(), place.clone(), lib_uri.clone());
+        let can = json!({"documentFormattingProvider": true, "definitionProvider": name.starts_with("typescript")});
+        let said = problem(&name);
+        let fake = hefest_lsp::fake::Server::start(move |_, _| said.clone());
+        let fake = fake.answering(can, move |method, _| match method {
+            "textDocument/definition" => Some(json!({"uri": lib, "range": place})),
+            // Prettier's, not the TypeScript server's.
+            "textDocument/formatting" if name == "Prettier" => {
+                Some(json!([{"range": whole, "newText": "let a = \"x\";\nuse(a)\n"}]))
+            }
+            _ => None,
+        });
+        Ok(fake.connect(root, on_event))
+    }));
+    a.open_workspace(root.clone());
+    pump(&mut a, "index", |a| a.indexed).await;
+    a.dispatch(Action::OpenFile {
+        path: file.clone(),
+        line: Some(1),
+    });
+    pump(&mut a, "load", |a| editor_text(a).is_some()).await;
+    let info = |a: &App| {
+        let status = a.panes.get(a.state.focused()).and_then(|p| p.status());
+        status.map(|s| s.info).unwrap_or_default()
+    };
+    pump(&mut a, "each", |a| info(a).contains("3 warnings")).await;
+
+    // Saving formats first, as one step to undo, and leaves the cursor on its line.
+    type_keys(&mut a, "ctrl+s");
+    pump(&mut a, "saved", |_| {
+        std::fs::read_to_string(&file).unwrap() == "let a = \"x\";\nuse(a)\n"
+    })
+    .await;
+    screen(&mut a);
+    assert_eq!(
+        a.panes
+            .get(a.state.focused())
+            .unwrap()
+            .location()
+            .unwrap()
+            .1,
+        1
+    );
+    // Where the server says, not a search for the word.
+    type_keys(&mut a, "f12");
+    pump(&mut a, "definition", |a| {
+        let here = a.panes.get(a.state.focused()).and_then(|p| p.location());
+        here == Some((lib.clone(), 1, 16))
+    })
+    .await;
+    // Nothing comes back for the fix: said, and the file stays as it was.
+    a.dispatch(Action::RewriteFile { fix: true });
+    pump(&mut a, "refused", |a| {
+        let s = a.state.status.as_ref();
+        s.is_some_and(|s| s.text.starts_with("Could not fix lib.ts"))
+    })
+    .await;
+}
+
+/// A TypeScript file open in the editor, and a fake server with suggestions and answers.
+async fn with_suggestions(root: &std::path::Path) -> App {
+    use serde_json::json;
+    std::fs::write(root.join("a.ts"), "let anvil = 1\n").unwrap();
+    let mut a = app(root);
+    a.lsp = lsp::Lsp::with_connect(Box::new(|_, root, on_event| {
+        let can = json!({
+            "hoverProvider": true,
+            "completionProvider": {"triggerCharacters": ["."], "resolveProvider": true},
+        });
+        let start = json!({"line": 0, "character": 0});
+        let import = json!({"range": {"start": start, "end": start}, "newText": "import forge\n"});
+        let fake = hefest_lsp::fake::Server::start(|_, _| Vec::new());
+        let fake = fake.answering(can, move |method, params| match method {
+            "textDocument/completion" => Some(json!([
+                {"label": "forge", "kind": 3}, {"label": "forget", "kind": 6},
+                {"label": "anvil", "kind": 6},
+            ])),
+            "completionItem/resolve" => {
+                let mut item = params.clone();
+                item["documentation"] = json!(format!("About {}.", params["label"].as_str()?));
+                if params["label"] == "forge" {
+                    item["additionalTextEdits"] = json!([import]);
+                }
+                Some(item)
+            }
+            "textDocument/hover" => Some(json!({"contents": "What an anvil is"})),
+            _ => None,
+        });
+        Ok(fake.connect(root, on_event))
+    }));
+    a.open_workspace(root.to_path_buf());
+    pump(&mut a, "index", |a| a.indexed).await;
+    a.dispatch(Action::OpenFile {
+        path: root.join("a.ts"),
+        line: Some(1),
+    });
+    pump(&mut a, "load", |a| editor_text(a).is_some()).await;
+    a
+}
+
+/// Handles messages until the screen has `text`.
+async fn until_shown(a: &mut App, text: &str) {
+    for _ in 0..500 {
+        if screen(a).contains(text) {
+            return;
+        }
+        let next = tokio::time::timeout(Duration::from_millis(20), a.msg_rx.recv());
+        if let Ok(Some(msg)) = next.await {
+            a.on_msg(msg);
+        }
+    }
+    panic!("never shown: {text}\n{}", screen(a));
+}
+
+#[tokio::test]
+async fn suggestions_come_while_typing_and_bring_their_imports() {
+    let (_dir, root) = workspace();
+    let mut a = with_suggestions(&root).await;
+    screen(&mut a);
+    type_keys(&mut a, "f o");
+    // The list, and what is said about the selected one.
+    until_shown(&mut a, "About forge.").await;
+    let shown = screen(&mut a);
+    assert!(shown.contains("f forge"), "{shown}");
+    assert!(shown.contains("v forget"), "{shown}");
+    assert!(!shown.contains("v anvil"), "{shown}");
+    type_keys(&mut a, "down");
+    until_shown(&mut a, "About forget.").await;
+    type_keys(&mut a, "up enter");
+    pump(&mut a, "the import", |a| {
+        editor_text(a).as_deref() == Some("import forge\nlet anvil = 1\nforge")
+    })
+    .await;
+    assert!(!screen(&mut a).contains("v forget"));
+    // Esc puts the list away for this word; by hand it comes back.
+    type_keys(&mut a, "space f");
+    until_shown(&mut a, "v forget").await;
+    type_keys(&mut a, "esc o");
+    assert!(!screen(&mut a).contains("v forget"));
+    type_keys(&mut a, "ctrl+space");
+    until_shown(&mut a, "v forget").await;
+}
+
+#[tokio::test]
+async fn a_name_is_explained_by_key_and_by_pointer() {
+    let (_dir, root) = workspace();
+    let mut a = with_suggestions(&root).await;
+    screen(&mut a);
+    type_keys(&mut a, "up right right right right right shift+f1");
+    until_shown(&mut a, "What an anvil is").await;
+    type_keys(&mut a, "esc");
+    let shown = screen(&mut a);
+    assert!(!shown.contains("What an anvil is"));
+    // The pointer has to stay a while.
+    let row = shown.lines().position(|l| l.contains("let anvil")).unwrap();
+    let line = shown.lines().nth(row).unwrap();
+    let col = line[..line.find("anvil").unwrap()].chars().count();
+    let moved = |x: usize| {
+        InputEvent::Mouse(hefest_core::Mouse {
+            kind: hefest_core::MouseKind::Moved,
+            x: x as u16,
+            y: row as u16,
+            mods: hefest_core::Mods::NONE,
+        })
+    };
+    a.on_input(moved(col + 1));
+    assert!(a.rest.is_some());
+    a.pointer_rests();
+    until_shown(&mut a, "What an anvil is").await;
+    // Elsewhere on the name it stays; off the name it goes.
+    assert!(!a.on_input(moved(col + 2)));
+    assert!(a.on_input(moved(col + 30)));
+    assert!(!screen(&mut a).contains("What an anvil is"));
+}
+
+#[tokio::test]
+async fn projects_run_in_one_terminal_each() {
+    let (_dir, root) = workspace();
+    let mut a = app(&root);
+    let exe = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>";
+    for name in ["A", "B"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(format!("{name}/{name}.csproj")), exe).unwrap();
+    }
+    a.open_workspace(root.clone());
+    pump(&mut a, "index", |a| a.indexed).await;
+    // Nothing is really run: there is no shell to type it into.
+    a.state.config.terminal.shell = "no such shell".into();
+    type_keys(&mut a, "shift+f5");
+    pump(&mut a, "no tests", |a| {
+        let s = a.state.status.as_ref();
+        s.is_some_and(|s| s.text == "No project here has tests")
+    })
+    .await;
+    type_keys(&mut a, "f5");
+    until_shown(&mut a, "Run which project?").await;
+    type_keys(&mut a, "2");
+    let ran = |a: &App| -> Vec<_> {
+        let all = a.state.terminal_tasks.iter();
+        all.map(|(id, t)| (*id, t.title.clone())).collect()
+    };
+    pump(&mut a, "started", |a| ran(a).len() == 1).await;
+    let first = ran(&a);
+    assert_eq!(first[0].1, "Run B");
+    assert_eq!(a.state.focused(), first[0].0);
+    // From its own terminal too, and the last one comes first; it keeps its terminal.
+    type_keys(&mut a, "f5");
+    until_shown(&mut a, "1 Run B").await;
+    type_keys(&mut a, "enter");
+    pump(&mut a, "again", |a| a.state.mode == Mode::Normal).await;
+    assert_eq!(ran(&a), first);
+    // It is not part of what is saved.
+    let saved = a.state.snapshot();
+    assert!(saved.tabs.iter().all(|t| t.runs.is_empty()));
+}
+
+/// Started twice at once: ctrl+c would end a shell that is still starting, so the terminal
+/// starts over instead.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_task_started_twice_at_once_still_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root) = workspace();
+    let mut a = app(&root);
+    a.open_workspace(root.clone());
+    pump(&mut a, "index", |a| a.indexed).await;
+    let shell = root.join("slow-shell");
+    let script = "#!/bin/sh\nsleep 0.5\nread -r line\necho \"ran [$line]\"\nsleep 60\n";
+    std::fs::write(&shell, script).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    a.state.config.terminal.shell = shell.display().to_string();
+    let task = hefest_core::model::task::Task {
+        what: Some(hefest_core::model::task::What::Run),
+        slot: "run".into(),
+        title: "Run it".into(),
+        detail: String::new(),
+        command: "go".into(),
+    };
+    a.start_task(task.clone());
+    let first = a.state.focused();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    a.start_task(task);
+    until_shown(&mut a, "ran [go]").await;
+    assert_eq!(a.state.focused(), first);
+    assert!(!a.panes.get(first).unwrap().exited());
 }

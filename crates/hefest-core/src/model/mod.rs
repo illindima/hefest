@@ -2,6 +2,7 @@
 //! threads; everything else in Hefest is built on these types.
 
 pub mod agent;
+pub mod assist;
 pub mod diagnostic;
 pub mod files;
 pub mod find;
@@ -11,3 +12,4 @@ pub mod input;
 pub mod key;
 pub mod layout;
 pub mod note;
+pub mod task;

@@ -5,7 +5,8 @@
 #   Actions → Release → Run workflow            → builds only (a dry run, no release)
 #
 # Archives are named hefest-<target>.tar.gz (.zip on Windows) with hefest-<target>.<ext>.sha256
-# beside them; install.sh and install.ps1 download them from releases/latest. The same
+# beside them, and the app with its own window as hefest-app-<target>.<ext> (macOS and Windows);
+# install.sh and install.ps1 download them from releases/latest. The same
 # program is also packed as jinn-<target> (binary `jinn`), for `jinn update` from 0.1.x.
 name: Release
 
@@ -105,9 +106,99 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  app:
+    name: Hefest.app ${{ matrix.target }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        working-directory: app
+        run: rustup show active-toolchain && rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          key: app-${{ matrix.target }}
+
+      - name: Build
+        run: app/bundle.sh --target ${{ matrix.target }}
+
+      # `hefest update`, `hefest ui` and the app itself install this one.
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          archive=hefest-app-${{ matrix.target }}.tar.gz
+          # Without the Mac's own extra files, which would break the signature.
+          COPYFILE_DISABLE=1 tar -czf "dist/$archive" -C app/target Hefest.app
+          (cd dist && shasum -a 256 "$archive" > "$archive.sha256" && cat "$archive.sha256")
+
+      - name: Smoke test
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          mkdir unpacked && tar -xzf dist/*.tar.gz -C unpacked
+          codesign --verify --deep --strict unpacked/Hefest.app
+          unpacked/Hefest.app/Contents/MacOS/Hefest --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hefest-app-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  app-windows:
+    name: Hefest.exe x86_64-pc-windows-msvc
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        shell: bash
+        working-directory: app
+        run: rustup show active-toolchain && rustup target add x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          key: app-x86_64-pc-windows-msvc
+
+      - name: Build
+        shell: pwsh
+        run: app/bundle.ps1
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          archive=hefest-app-x86_64-pc-windows-msvc.zip
+          (cd app/target && 7z a "$GITHUB_WORKSPACE/dist/$archive" Hefest.exe > /dev/null)
+          (cd dist && sha256sum "$archive" > "$archive.sha256" && cat "$archive.sha256")
+
+      # As the updater does it: unpacked with Windows' own tar, then asked for its version.
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory unpacked | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf dist/hefest-app-x86_64-pc-windows-msvc.zip -C unpacked
+          $said = & unpacked/Hefest.exe --version | Out-String
+          if ($said -notmatch '^hefest-app \d') { throw "it said: $said" }
+          Write-Host $said
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hefest-app-x86_64-pc-windows-msvc
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: publish the release
-    needs: build
+    needs: [build, app, app-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -118,13 +209,15 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Check the tag matches the version
+      - name: Check the tag matches the versions
         run: |
-          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match version $version in Cargo.toml" >&2
-            exit 1
-          fi
+          for manifest in Cargo.toml app/Cargo.toml; do
+            version=$(grep -m1 '^version = ' "$manifest" | cut -d'"' -f2)
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "tag $GITHUB_REF_NAME does not match version $version in $manifest" >&2
+              exit 1
+            fi
+          done
 
       - name: Publish
         env:

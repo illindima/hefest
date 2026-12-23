@@ -144,6 +144,17 @@ macOS intentionally uses the XDG layout (the convention for terminal tools) rath
 - **Open:** the `fastembed` feature uses ONNX Runtime, downloaded at build time for the
   target; it is compile-checked on macOS only. The model is downloaded on first use.
 
+## The app with its own window
+- **Handled:** on Windows, shortcuts are on `ctrl` where macOS has `cmd`, and the ones with
+  `cmd+alt` and a letter are on `alt+shift`: `ctrl+alt` is what AltGr sends, which types letters
+  on many layouts. Inside a terminal the shell keeps its `ctrl` keys; copy, paste and close are on
+  `ctrl+shift` there. `app/src/platform.rs` holds the differences.
+- **Handled:** the window draws its own title bar buttons on Windows, and Windows does what they
+  say, snapping included.
+- **Open:** on Windows each `hefest ui` starts another copy of the app, while macOS hands the
+  folder to the one that runs. There is no Start menu entry; pin the running app instead.
+- **Open:** Windows' SmartScreen may ask before the first start, as the app is not signed.
+
 ## Testing
 - **Open:** the end-to-end PTY smoke test (`scripts/pty_smoke.py`, which also drives a
   terminal pane) and the `hefest-term` process tests run on macOS and Linux only; Windows

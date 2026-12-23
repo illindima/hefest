@@ -1,0 +1,8 @@
+name: go
+description: Go, checked by gopls
+
+servers:
+  - languages: [go]
+    run:
+      - command: gopls
+        install: go install golang.org/x/tools/gopls@latest

@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use hefest_core::model::find::SearchQuery;
-use hefest_core::{Effect, PaneId, PaneKind, StatusLevel};
+use hefest_core::{Action, Effect, PaneId, PaneKind, StatusLevel};
 use hefest_editor::DocId;
 use hefest_ui::{Finder, PaneMsg, PaneOutcome};
 
 use crate::services::{self, AppMsg};
 
+use super::lsp::Then;
 use super::{App, MAX_SEARCH_HITS, load_layout, save_layout, status};
 
 /// A second quit within this window discards unsaved changes.
@@ -42,6 +43,8 @@ impl App {
                 Effect::DropPane(id) => {
                     self.panes.drop_pane(id);
                     self.forget_pane(id);
+                    self.lsp.forget_pane(id);
+                    self.terminals_since.remove(&id);
                     if let Some((_, cancel)) = self.searches.remove(&id) {
                         cancel.store(true, Ordering::Relaxed);
                     }
@@ -50,6 +53,10 @@ impl App {
                 Effect::OpenFindInFiles(req) => self.open_find(req),
                 Effect::FindUsages => self.find_usages(),
                 Effect::GotoDefinition => self.goto_definition(),
+                Effect::RewriteFile { fix } => self.rewrite_file(fix),
+                Effect::Task(what) => self.find_tasks(what),
+                Effect::StartTask(task) => self.start_task(task),
+                Effect::RunAgain(pane) => self.run_again(pane),
                 Effect::AttachToAgent => self.attach_to_agent(),
                 Effect::CreateBrain => self.create_brain(),
                 Effect::Notify { title, body } => self.notify(&title, &body),
@@ -189,7 +196,22 @@ impl App {
         });
     }
 
-    pub(super) fn save(&mut self, id: DocId) {
+    /// Saves a document, formatted if the settings say so, then closes `pane` if one is given.
+    pub(super) fn save(&mut self, id: DocId, close: Option<PaneId>) {
+        let format = self.state.config.editor.format_on_save;
+        if !(format && self.ask_rewrite(id, false, Then::Save { close })) {
+            self.save_now(id, close);
+        }
+    }
+
+    pub(super) fn save_now(&mut self, id: DocId, close: Option<PaneId>) {
+        self.write(id);
+        if close == Some(self.state.focused()) {
+            self.dispatch(Action::ClosePane);
+        }
+    }
+
+    fn write(&mut self, id: DocId) {
         let Some(doc) = self.docs.by_id(id) else {
             return;
         };

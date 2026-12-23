@@ -29,6 +29,10 @@ pub enum Mode {
     Keys,
     /// Install the newest release over this program (`hefest update`).
     Update,
+    /// List, add, update or remove plugins: the words after `hefest plugin`.
+    Plugin(Vec<String>),
+    /// Open the folder in the app with its own window (`hefest ui`).
+    Ui,
 }
 
 pub const USAGE: &str = "\
@@ -41,7 +45,11 @@ USAGE:
     hefest hook                       Used by Claude Code hooks to report agent status
     hefest keys                       Show each key as Hefest receives it (esc twice quits):
                                      to check what your terminal sends
-    hefest update                     Install the newest release in place of this hefest
+    hefest ui [FOLDER OR FILE]        Open it in the app for macOS and Windows, installed the first time
+    hefest plugin [add ADDRESS]       List the plugins, or install one after showing what it
+                                     runs (`hefest plugin help` for the rest)
+    hefest update                     Install the newest release in place of this hefest, and
+                                     the app of the same release
 
 ARGS:
     [FOLDER]                   Workspace folder to open (default: current directory)
@@ -58,6 +66,7 @@ ENVIRONMENT:
     HEFEST_LOG                  Log filter, e.g. `debug` or `hefest=trace` (default: info)
     HEFEST_CONFIG_DIR, HEFEST_DATA_DIR, HEFEST_STATE_DIR
                                Override the default locations
+    HEFEST_APP                  The app to open and update, when it is not in its usual place
     HEFEST_ASCII=1              Use ASCII-only glyphs
     HEFEST_CLIPBOARD=memory     Do not use the system clipboard
 ";
@@ -92,6 +101,13 @@ impl Args {
                 }
                 "update" if out.workspace.is_none() && out.mode == Mode::Run => {
                     set_mode(&mut out, Mode::Update)?;
+                }
+                "plugin" if out.workspace.is_none() && out.mode == Mode::Run => {
+                    let words = it.by_ref().map(|a| a.to_string_lossy().into_owned());
+                    out.mode = Mode::Plugin(words.collect());
+                }
+                "ui" if out.workspace.is_none() && out.mode == Mode::Run => {
+                    set_mode(&mut out, Mode::Ui)?;
                 }
                 "-w" | "--workspace" => {
                     let path = it.next().ok_or("--workspace needs a folder")?;
@@ -135,6 +151,16 @@ mod tests {
         assert_eq!(parse(&["-V"]).unwrap().mode, Mode::Version);
         assert_eq!(parse(&["keys"]).unwrap().mode, Mode::Keys);
         assert_eq!(parse(&["update"]).unwrap().mode, Mode::Update);
+        assert_eq!(parse(&["ui"]).unwrap().mode, Mode::Ui);
+        assert_eq!(
+            parse(&["plugin", "add", "a/b", "-y"]).unwrap().mode,
+            Mode::Plugin(vec!["add".into(), "a/b".into(), "-y".into()])
+        );
+        let a = parse(&["ui", "src"]).unwrap();
+        assert_eq!(
+            (a.mode, a.workspace),
+            (Mode::Ui, Some(PathBuf::from("src")))
+        );
         let a = parse(&["--config", "x.yaml", "--startup-probe"]).unwrap();
         assert_eq!(a.config, Some(PathBuf::from("x.yaml")));
         assert_eq!(a.mode, Mode::StartupProbe);

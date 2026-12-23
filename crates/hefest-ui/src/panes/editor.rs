@@ -24,6 +24,8 @@ use crate::pane::{
 };
 use crate::theme::Theme;
 
+mod assist;
+
 /// The color of a problem's severity.
 fn severity_color(t: &Theme, s: Severity) -> Color {
     match s {
@@ -87,6 +89,7 @@ pub struct EditorPane {
     doc: Option<Rc<RefCell<Document>>>,
     ed: Editor,
     vim: bool,
+    auto_close: bool,
     clipboard: SharedClipboard,
     error: Option<String>,
     /// Scroll so the cursor is visible at the next render (after input or a jump).
@@ -106,6 +109,8 @@ pub struct EditorPane {
     blame_on: bool,
     /// Problems from the language server, sorted by position.
     diags: Arc<Vec<Diagnostic>>,
+    /// What language servers offer and say.
+    assist: assist::Assist,
 }
 
 /// Width of the blame column, including a space.
@@ -120,12 +125,19 @@ impl std::fmt::Debug for EditorPane {
     }
 }
 
+fn new_view(vim: bool, auto_close: bool) -> Editor {
+    let mut ed = Editor::new(vim);
+    ed.auto_close = auto_close;
+    ed
+}
+
 impl EditorPane {
-    pub fn new(vim: bool, clipboard: SharedClipboard) -> Self {
+    pub fn new(vim: bool, auto_close: bool, clipboard: SharedClipboard) -> Self {
         Self {
             doc: None,
-            ed: Editor::new(vim),
+            ed: new_view(vim, auto_close),
             vim,
+            auto_close,
             clipboard,
             error: None,
             reveal: true,
@@ -138,6 +150,7 @@ impl EditorPane {
             blame: None,
             blame_on: false,
             diags: Arc::default(),
+            assist: assist::Assist::default(),
         }
     }
 
@@ -910,6 +923,7 @@ impl Pane for EditorPane {
             area
         };
         self.render_doc(text_area, buf, ctx, &doc);
+        self.draw_assist(text_area, buf, ctx, &doc);
         if prompt {
             let prompt_area = Rect::new(area.x, area.bottom() - 1, area.width, 1);
             self.render_prompt(prompt_area, buf, ctx, &doc);
@@ -926,15 +940,26 @@ impl Pane for EditorPane {
             return PaneOutcome::Ignored;
         };
         let mut doc = doc.borrow_mut();
+        self.ed.sync(&doc);
+        if self.assist_key(key, &mut doc) {
+            return PaneOutcome::Consumed;
+        }
+        let (types, was) = (self.assist_types(), doc.version());
         let out = {
             let mut cb = self.clipboard.0.borrow_mut();
             self.ed.handle_key(&mut doc, key, &mut **cb)
         };
         self.reveal = true;
+        self.assist_after(key, types, was, &doc);
         Self::map_outcome(out, &doc)
     }
 
     fn handle_mouse(&mut self, mouse: Mouse, clicks: u8) -> PaneOutcome {
+        if let Some(doc) = self.doc.clone()
+            && let Some(done) = self.assist_mouse(mouse, &mut doc.borrow_mut())
+        {
+            return done;
+        }
         self.mouse_doc(mouse, clicks)
     }
 
@@ -971,6 +996,7 @@ impl Pane for EditorPane {
         let Some(doc) = self.doc.clone() else {
             return PaneOutcome::Ignored;
         };
+        self.assist.close();
         self.ed.handle_paste(&mut doc.borrow_mut(), text);
         self.reveal = true;
         PaneOutcome::Consumed
@@ -982,12 +1008,13 @@ impl Pane for EditorPane {
                 let same = self.doc.as_ref().is_some_and(|d| Rc::ptr_eq(d, &doc));
                 if !same {
                     // A new document gets a fresh view (cursor, scroll, prompt).
-                    self.ed = Editor::new(self.vim);
+                    self.ed = new_view(self.vim, self.auto_close);
                     self.ed.sync(&doc.borrow());
                     self.doc = Some(doc.clone());
                     self.error = None;
                     self.count_cache = None;
                     self.diags = Arc::default();
+                    self.assist.close();
                 }
                 if let Some(line) = line {
                     self.ed.goto_line(&doc.borrow(), line, col);
@@ -997,6 +1024,41 @@ impl Pane for EditorPane {
             }
             PaneMsg::Diagnostics(diags) => {
                 self.diags = diags;
+                self.assist.problems_changed();
+                PaneOutcome::Consumed
+            }
+            PaneMsg::Typing { auto, signs } => {
+                self.assist.typing.auto = auto;
+                self.assist.typing.signs = signs;
+                PaneOutcome::Consumed
+            }
+            PaneMsg::Suggestions {
+                number,
+                items,
+                incomplete,
+            } => {
+                if let Some(doc) = self.doc.clone() {
+                    self.offered(number, items, incomplete, &doc.borrow());
+                }
+                PaneOutcome::Consumed
+            }
+            PaneMsg::More(more) => {
+                match more {
+                    Some((id, more)) => self.learned(id, more),
+                    None => self.look(),
+                }
+                PaneOutcome::Consumed
+            }
+            PaneMsg::Finish(done, more) => {
+                if let Some(doc) = self.doc.clone() {
+                    self.finished(&done, &more, &mut doc.borrow_mut());
+                }
+                PaneOutcome::Consumed
+            }
+            PaneMsg::Info { at, by_key, said } => {
+                if let Some(doc) = self.doc.clone() {
+                    self.told(at, by_key, said, &doc.borrow());
+                }
                 PaneOutcome::Consumed
             }
             PaneMsg::Marks { marks, .. } => {
@@ -1038,9 +1100,24 @@ impl Pane for EditorPane {
                 self.ed.redo(&mut doc);
             }
             PaneCommand::SelectAll => self.ed.select_all(&doc),
+            PaneCommand::MoveLinesUp | PaneCommand::MoveLinesDown => {
+                self.ed
+                    .move_lines(&mut doc, cmd == PaneCommand::MoveLinesUp);
+            }
+            PaneCommand::DuplicateLines => self.ed.duplicate_lines(&mut doc),
+            PaneCommand::ToggleComment => {
+                if !self.ed.toggle_comment(&mut doc) {
+                    return PaneOutcome::Action(Action::SetStatus {
+                        text: "No comment marks known for this kind of file".into(),
+                        level: hefest_core::StatusLevel::Info,
+                    });
+                }
+            }
             PaneCommand::NextProblem | PaneCommand::PrevProblem => {
                 return self.goto_problem(&doc, cmd == PaneCommand::NextProblem);
             }
+            PaneCommand::Suggest => self.suggest(&doc),
+            PaneCommand::Info => return self.ask_info(&doc),
             PaneCommand::CopyMode
             | PaneCommand::SendPrefix
             | PaneCommand::Clear
@@ -1068,6 +1145,23 @@ impl Pane for EditorPane {
 
     fn cursor(&self) -> Option<Position> {
         self.cursor
+    }
+
+    fn take_wishes(&mut self) -> Vec<crate::pane::Wish> {
+        std::mem::take(&mut self.assist.wishes)
+    }
+
+    fn waits_for(&self, number: u64) -> bool {
+        self.assist.typing.waits_for(number)
+    }
+
+    fn shows_info(&self) -> bool {
+        self.has_info()
+    }
+
+    fn pointed(&mut self, x: u16, y: u16, rests: bool) -> bool {
+        let doc = self.doc.clone();
+        doc.is_some_and(|d| self.point(x, y, rests, &d.borrow()))
     }
 
     fn status(&self) -> Option<PaneStatus> {
@@ -1125,7 +1219,7 @@ mod tests {
     use hefest_editor::DocId;
 
     fn pane(text: &str, name: &str) -> EditorPane {
-        let mut p = EditorPane::new(false, SharedClipboard::default());
+        let mut p = EditorPane::new(false, true, SharedClipboard::default());
         let doc = Document::from_bytes(DocId(1), Some(name.into()), text.as_bytes()).unwrap();
         p.on_message(PaneMsg::Doc {
             doc: Rc::new(RefCell::new(doc)),
@@ -1133,6 +1227,28 @@ mod tests {
             col: 0,
         });
         p
+    }
+
+    #[test]
+    fn line_commands_edit_the_document_or_say_why_not() {
+        let mut p = pane("a\nb\n", "x.rs");
+        for cmd in [
+            PaneCommand::MoveLinesDown,
+            PaneCommand::DuplicateLines,
+            PaneCommand::ToggleComment,
+            PaneCommand::MoveLinesUp,
+        ] {
+            assert!(matches!(p.command(cmd), PaneOutcome::Consumed), "{cmd:?}");
+        }
+        let text = |p: &EditorPane| p.doc.as_ref().unwrap().borrow().text().to_string();
+        assert_eq!(text(&p), "b\n// a\na\n");
+
+        let mut p = pane("a\n", "x.txt");
+        assert!(matches!(
+            p.command(PaneCommand::ToggleComment),
+            PaneOutcome::Action(Action::SetStatus { .. })
+        ));
+        assert_eq!(text(&p), "a\n");
     }
 
     fn draw(p: &mut EditorPane, w: u16, h: u16) -> Buffer {

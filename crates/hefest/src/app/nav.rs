@@ -1,6 +1,7 @@
 //! Go to definition and back / forward navigation.
 //!
-//! Without a language server, definitions come from tree-sitter: a whole-word text search
+//! A running language server is asked first (`lsp.rs`). Without one, or when it has no
+//! answer, definitions come from tree-sitter: a whole-word text search
 //! finds the files that mention the name, then each one (in a language that has a
 //! definitions query) is parsed and its definitions read. On a definition already, the
 //! command shows the usages instead, as JetBrains IDEs do.
@@ -116,11 +117,28 @@ impl App {
             );
             return;
         };
+        self.stop_lookup();
+        if !here.as_ref().is_some_and(|h| self.ask_definition(&word, h)) {
+            self.search_definition(word, here);
+        }
+    }
+
+    /// Whatever is being looked up is not wanted any more. The number of the next lookup.
+    pub(super) fn stop_lookup(&mut self) -> u64 {
         if let Some(c) = self.nav.cancel.take() {
             c.store(true, Ordering::Relaxed);
         }
         self.nav.generation += 1;
-        let generation = self.nav.generation;
+        self.nav.generation
+    }
+
+    pub(super) fn current_lookup(&self) -> u64 {
+        self.nav.generation
+    }
+
+    /// Looks for a definition in the text of the files, without a language server.
+    pub(super) fn search_definition(&mut self, word: String, here: Option<Location>) {
+        let generation = self.stop_lookup();
         let cancel = Arc::new(AtomicBool::new(false));
         self.nav.cancel = Some(cancel.clone());
 

@@ -1,0 +1,151 @@
+name: dotnet
+description: C# checked by Roslyn, and running, testing and building .NET projects
+
+servers:
+  - languages: ["c#"]
+    run:
+      # Microsoft's own, the one behind C# in VS Code. It reports usage by default.
+      - command: roslyn-language-server
+        args: [--stdio, --autoLoadProjects, --telemetryLevel, "off"]
+        install: dotnet tool install -g roslyn-language-server --prerelease
+        ask: true
+      - command: csharp-ls
+        install: dotnet tool install -g csharp-ls
+
+projects:
+  - files: ["*.csproj", "*.fsproj", "*.vbproj"]
+    around: Directory.Build.props
+    comments: ["<!--", "-->"]
+
+    flags:
+      tests:
+        - {own: '<IsTestProject>\s*false', is: false}
+        - {own: '<IsTestProject>\s*true'}
+        - {around: '<IsTestProject>\s*false', is: false}
+        - {own: 'Microsoft\.NET\.Test\.Sdk|MSTest\.Sdk|"xunit\.v3|"TUnit'}
+        # What all projects share says little about one, unless its name does.
+        - {name: test, around: 'Microsoft\.NET\.Test\.Sdk|MSTest\.Sdk|"xunit\.v3|"TUnit'}
+      runs:
+        - {own: '<OutputType>\s*(Exe|WinExe)\s*<'}
+        - {own: '<OutputType>', is: false}
+        - {around: '<OutputType>\s*(Exe|WinExe)\s*<'}
+        - {around: '<OutputType>', is: false}
+        - {own: 'Sdk\.Web"|Sdk\.Worker|BlazorWebAssembly|Aspire\.AppHost'}
+      xunit3:
+        - {own: '"xunit\.v3'}
+      # Tests run on Microsoft.Testing.Platform, which takes other arguments.
+      platform:
+        - {file: global.json, has: 'Microsoft\.Testing\.Platform'}
+
+    tests:
+      language: "c#"
+      between: "."
+      nested: "+"
+      query: |
+        ((method_declaration
+           (attribute_list (attribute name: (_) @_attribute))
+           name: (_) @test.name) @test
+         (#match? @_attribute "(^|[.])(Fact|Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod)(Attribute)?$"))
+        (class_declaration name: (_) @class.name) @class
+        (record_declaration name: (_) @class.name) @class
+        (struct_declaration name: (_) @class.name) @class
+        (namespace_declaration name: (_) @space.name) @space
+        (file_scoped_namespace_declaration name: (_) @file.name)
+
+    tasks:
+      - do: run
+        for: file
+        files: ["*.cs"]
+        title: Run {path}
+        detail: a file without a project
+        command: dotnet run {path}
+      - do: run
+        when: [runs]
+        unless: [tests]
+        title: Run {name}
+        detail: "{path}"
+        command: dotnet run --project {path}
+
+      - do: test
+        for: test
+        when: [tests]
+        unless: [platform]
+        title: Test {test}
+        detail: "{short}"
+        command: dotnet test {path} --filter "FullyQualifiedName~{class}.{test}"
+      - do: test
+        for: test
+        when: [tests, platform]
+        unless: [xunit3]
+        title: Test {test}
+        detail: "{short}"
+        command: dotnet test --project {path} --filter "FullyQualifiedName~{class}.{test}"
+      - do: test
+        for: test
+        when: [tests, platform, xunit3]
+        title: Test {test}
+        detail: "{short}"
+        command: dotnet test --project {path} --filter-method "{class}.{test}"
+
+      # The dot: not also the classes whose names go on.
+      - do: test
+        for: class
+        when: [tests]
+        unless: [platform]
+        title: Test {short}
+        detail: every test in this class
+        command: dotnet test {path} --filter "FullyQualifiedName~{class}."
+      - do: test
+        for: class
+        when: [tests, platform]
+        unless: [xunit3]
+        title: Test {short}
+        detail: every test in this class
+        command: dotnet test --project {path} --filter "FullyQualifiedName~{class}."
+      - do: test
+        for: class
+        when: [tests, platform, xunit3]
+        title: Test {short}
+        detail: every test in this class
+        command: dotnet test --project {path} --filter-class "{class}"
+
+      - do: test
+        when: [tests]
+        unless: [platform]
+        title: Test {name}
+        detail: "{path}"
+        command: dotnet test {path}
+      - do: test
+        when: [tests, platform]
+        title: Test {name}
+        detail: "{path}"
+        command: dotnet test --project {path}
+      - do: test
+        for: workspace
+        files: ["*.sln", "*.slnx"]
+        when: [tests]
+        unless: [platform]
+        several: true
+        title: Test everything
+        detail: "{path}"
+        command: dotnet test {path}
+      - do: test
+        for: workspace
+        files: ["*.sln", "*.slnx"]
+        when: [tests, platform]
+        several: true
+        title: Test everything
+        detail: "{path}"
+        command: dotnet test --solution {path}
+
+      - do: build
+        for: workspace
+        files: ["*.sln", "*.slnx"]
+        enough: true
+        title: Build {name}
+        detail: "{path}"
+        command: dotnet build {path}
+      - do: build
+        title: Build {name}
+        detail: "{path}"
+        command: dotnet build {path}

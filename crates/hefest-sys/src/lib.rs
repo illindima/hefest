@@ -3,6 +3,7 @@
 //! functions.
 
 pub mod caps;
+pub mod files;
 pub mod input;
 pub mod paths;
 pub mod process;

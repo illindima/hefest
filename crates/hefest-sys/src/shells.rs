@@ -29,27 +29,35 @@ pub fn which(program: &str) -> Option<PathBuf> {
     if direct.components().count() > 1 || direct.is_absolute() {
         return direct.is_file().then(|| direct.to_path_buf());
     }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| which_in(&dir, program))
+}
+
+/// The program of that name in `dir`, with the endings Windows knows programs by.
+pub fn which_in(dir: &Path, program: &str) -> Option<PathBuf> {
     let exts: Vec<String> = if cfg!(windows) {
         let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-        std::iter::once(String::new())
-            .chain(
-                pathext
-                    .split(';')
-                    .filter(|e| !e.is_empty())
-                    .map(|e| e.to_ascii_lowercase()),
-            )
-            .collect()
+        endings(program, &pathext)
     } else {
         vec![String::new()]
     };
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|dir| {
-        exts.iter().find_map(|ext| {
-            let candidate = dir.join(format!("{program}{ext}"));
-            (candidate.is_file() && (cfg!(windows) || crate::process::is_executable(&candidate)))
-                .then_some(candidate)
-        })
+    exts.iter().find_map(|ext| {
+        let candidate = dir.join(format!("{program}{ext}"));
+        (candidate.is_file() && (cfg!(windows) || crate::process::is_executable(&candidate)))
+            .then_some(candidate)
     })
+}
+
+/// The endings to try on Windows. npm puts a script for Unix shells, without an ending, beside
+/// each `.cmd`: a bare name must never find that one.
+fn endings(program: &str, pathext: &str) -> Vec<String> {
+    let known = pathext.split(';').filter(|e| !e.is_empty());
+    let known: Vec<String> = known.map(str::to_ascii_lowercase).collect();
+    let name = program.to_ascii_lowercase();
+    if known.iter().any(|e| name.ends_with(e)) {
+        return vec![String::new()];
+    }
+    known
 }
 
 /// Shells found on this machine, the preferred one first: `$SHELL` on Unix; on Windows
@@ -177,6 +185,15 @@ fn wsl_distros(wsl: &Path) -> Vec<String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn windows_programs_are_known_by_their_ending() {
+        let all = ".COM;.EXE;;.CMD";
+        assert_eq!(endings("tsc", all), [".com", ".exe", ".cmd"]);
+        assert_eq!(endings("Node.EXE", all), [""]);
+        // A dot in the name is not an ending.
+        assert_eq!(endings("python3.12", all).len(), 3);
+    }
 
     #[test]
     fn finds_a_shell_and_programs_on_path() {

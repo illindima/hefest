@@ -1,0 +1,8 @@
+name: zig
+description: Zig, checked by ZLS
+
+servers:
+  - languages: [zig]
+    run:
+      - command: zls
+        install: install zls

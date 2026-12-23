@@ -3,9 +3,11 @@
 //! instead of startup failures. [`setup`] describes the tabs and panes a folder opens with.
 
 pub mod lsp;
+pub mod mac;
 pub mod setup;
 
 pub use lsp::LspConfig;
+pub use mac::MacConfig;
 pub use setup::Setup;
 
 use std::collections::BTreeMap;
@@ -16,12 +18,18 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Config {
     pub ui: UiConfig,
+    /// How the app with its own window looks. It began on macOS, as `mac`.
+    #[serde(rename = "app", alias = "mac")]
+    pub mac: MacConfig,
     pub keymap: KeymapConfig,
+    pub editor: EditorConfig,
     pub terminal: TerminalConfig,
     pub agents: AgentsConfig,
     pub brain: BrainConfig,
     /// Language servers: errors and warnings in the editor.
     pub lsp: LspConfig,
+    /// Plugins that are not used.
+    pub plugins: crate::plugin::PluginsConfig,
     /// The tabs a folder opens with when it has no saved layout (and no `.hefest.yaml`).
     pub setup: Setup,
 }
@@ -63,7 +71,7 @@ setup:
 }
 
 /// Parses YAML into `T`, with a warning for every unknown key.
-fn parse<T: serde::de::DeserializeOwned + Default>(
+pub(crate) fn parse<T: serde::de::DeserializeOwned + Default>(
     s: &str,
     file: &str,
 ) -> Result<(T, Vec<String>), ConfigError> {
@@ -137,6 +145,27 @@ impl Default for AgentsConfig {
 pub struct CustomAgent {
     pub command: String,
     pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorConfig {
+    /// Typing an opening bracket or quote adds the closing one.
+    pub auto_close: bool,
+    /// Saving a file formats it first, with Prettier, Ruff or the language server.
+    pub format_on_save: bool,
+    /// Suggestions from the language server while typing; `ctrl+space` asks for them anyway.
+    pub suggest: bool,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self {
+            auto_close: true,
+            format_on_save: false,
+            suggest: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -254,6 +283,12 @@ pub enum KeymapMode {
 #[error("invalid config: {0}")]
 pub struct ConfigError(String);
 
+impl ConfigError {
+    pub(crate) fn new(text: String) -> Self {
+        Self(text)
+    }
+}
+
 impl Config {
     /// Parses `config.yaml`, returning the config and warnings for ignored (unknown) keys.
     pub fn from_yaml(s: &str) -> Result<(Config, Vec<String>), ConfigError> {
@@ -279,6 +314,15 @@ ui:
   max_fps: 60
   check_updates: true  # look for a new release once a day; `hefest update` installs it
 
+app:                   # the app with its own window; a saved change shows at once
+  theme: auto          # auto (follows the system) | dark | light
+  zoom: 100            # percent, 70 to 200: all text and rows; cmd or ctrl with plus, minus, 0
+  text_size: 12        # menus, tabs, panels
+  explorer_size: 15    # the file explorer
+  editor_size: 12      # code and diffs
+  terminal_size: 11    # shells and agents
+  code_font: Menlo     # any installed monospaced font (Menlo is Consolas on Windows)
+
 keymap:
   mode: default        # default | vim (vim keys in the editor)
   # auto: cmd on macOS if the terminal reports it (kitty, Ghostty, WezTerm, iTerm2 CSI u),
@@ -289,6 +333,11 @@ keymap:
   #   "ctrl+k": palette.open        # key sequence: command id
   #   "ctrl+] v": pane.split_right
   #   "ctrl+p": ""                  # an empty id unbinds
+
+editor:
+  auto_close: true     # typing ( [ { or a quote adds the closing one
+  format_on_save: false  # with the project's Prettier or Ruff, else the language server
+  suggest: true          # what could be typed, from the language server; ctrl+space asks
 
 terminal:
   shell: ""            # empty: $SHELL on Unix, pwsh/powershell on Windows; or zsh, cmd, "Git Bash", "WSL: Ubuntu", a path
@@ -311,8 +360,8 @@ brain:
   mcp: true            # give Claude Code agents the brain's tools (`hefest mcp`)
 
 # Language servers check open files: errors and warnings are underlined, F8 goes to the
-# next one. Built in (used when found on PATH): rust-analyzer, typescript-language-server,
-# pyright, gopls, clangd, and more for other languages.
+# next one. Built in (used when found in the project or on PATH): TypeScript, Angular,
+# ESLint, Prettier, pyright, Ruff, Roslyn, rust-analyzer, gopls, clangd, and more.
 lsp:
   enabled: true
   inline_messages: true  # each problem's message at the end of its line
@@ -323,6 +372,13 @@ lsp:
   #     args: []
   #   rust:
   #     command: ""      # empty: no checking for this language
+  #   eslint:            # the same for angular, eslint, prettier and ruff
+  #     command: ""
+
+# What Hefest knows about languages and tools comes from plugins, built in or installed:
+# `hefest plugin` lists them, `hefest plugin add owner/repository` installs one.
+plugins:
+  off: []                # names of plugins to leave out
 
 # The tabs a folder opens with the first time (later its saved layout is used). A
 # folder's own .hefest.yaml with a `setup:` wins over this one.

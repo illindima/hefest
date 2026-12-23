@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use crate::services::{AppMsg, DocStore, SystemClipboard};
 
 pub(crate) mod agent;
+mod assist;
 pub(crate) mod brain;
 mod effects;
 mod events;
@@ -28,6 +29,7 @@ pub(crate) mod lsp;
 pub(crate) mod nav;
 mod run;
 pub(crate) mod session;
+mod tasks;
 mod term;
 #[cfg(test)]
 mod tests;
@@ -100,6 +102,14 @@ pub struct App {
     shells: Option<Vec<hefest_sys::shells::ShellProfile>>,
     /// Language servers for the open files.
     lsp: lsp::Lsp,
+    /// The pointer lies still on an editor: when that counts as resting there, and where.
+    rest: Option<(Instant, PaneId, u16, u16)>,
+    /// The program run last (the first choice next time), and a task that waits for files
+    /// to be saved.
+    last_run: Option<String>,
+    /// When the terminals started.
+    terminals_since: std::collections::HashMap<PaneId, Instant>,
+    waiting_task: Option<hefest_core::model::task::Task>,
 }
 
 impl App {
@@ -149,6 +159,10 @@ impl App {
             recent_file: None,
             shells: None,
             lsp: lsp::Lsp::default(),
+            rest: None,
+            last_run: None,
+            terminals_since: Default::default(),
+            waiting_task: None,
             sessions: session::Sessions::default(),
             agents: agent::Agents::default(),
             brain: brain::BrainState::default(),
@@ -203,7 +217,7 @@ impl App {
         if let Some(file) = check {
             let tx = self.msg_tx.clone();
             tokio::task::spawn_blocking(move || {
-                if let Some(version) = crate::update::newer_release(&file) {
+                if let Some(version) = hefest_update::newer_release(&file, crate::update::CURRENT) {
                     let _ = tx.send(AppMsg::NewRelease(version));
                 }
             });
@@ -273,6 +287,8 @@ impl App {
         self._watcher = None;
         self.finder = None;
         self.lsp.reset();
+        self.last_run = None;
+        self.waiting_task = None;
         self.dispatch(Action::WorkspaceOpened);
         self.open_workspace(path);
     }
@@ -296,6 +312,7 @@ impl App {
         self.track_open_files();
         self.update_marks();
         self.sync_lsp();
+        self.grant_wishes(self.state.focused());
         self.track_status();
     }
 

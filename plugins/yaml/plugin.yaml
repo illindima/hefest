@@ -1,0 +1,10 @@
+name: yaml
+description: YAML, checked by Red Hat's language server
+
+servers:
+  - languages: [yaml]
+    run:
+      - command: yaml-language-server
+        args: [--stdio]
+        from: either
+        install: npm i -g yaml-language-server

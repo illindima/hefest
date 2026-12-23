@@ -163,10 +163,10 @@ impl Lang {
             "lua" | "luau" | "rockspec" => Lang::Lua,
             "sh" | "bash" | "zsh" | "ksh" | "bats" | "command" => Lang::Bash,
             "ps1" | "psm1" | "psd1" => Lang::PowerShell,
-            "html" | "htm" | "xhtml" => Lang::Html,
+            "html" | "htm" | "xhtml" | "cshtml" | "razor" => Lang::Html,
             "css" | "pcss" | "postcss" => Lang::Css,
             "xml" | "svg" | "xsd" | "xsl" | "xslt" | "plist" | "csproj" | "fsproj" | "vbproj"
-            | "props" | "targets" | "resx" | "xaml" | "pom" => Lang::Xml,
+            | "slnx" | "props" | "targets" | "resx" | "xaml" | "pom" => Lang::Xml,
             "sql" | "psql" | "pgsql" | "mysql" => Lang::Sql,
             "ex" | "exs" => Lang::Elixir,
             "erl" | "hrl" | "escript" => Lang::Erlang,
@@ -450,6 +450,12 @@ pub struct LangConfig {
     kinds: Vec<Option<Hl>>,
     /// Finds embedded code (`<script>` in Vue).
     injections: Option<Query>,
+}
+
+impl LangConfig {
+    pub(crate) fn language(&self) -> &Language {
+        &self.language
+    }
 }
 
 impl LangConfig {
@@ -909,6 +915,25 @@ pub fn parse_now(lang: Lang, rope: &Rope) -> Option<(Arc<LangConfig>, Tree)> {
     parser.set_language(&config.language).ok()?;
     let tree = parse(&mut parser, rope, None)?;
     Some((config, tree))
+}
+
+/// The spans of a piece of code in a language named the way Markdown does, else in that of
+/// the file at `path`.
+pub fn highlight_code(lang: &str, path: &std::path::Path, text: &str) -> Vec<Span> {
+    let named = |l: &&Lang| l.name().eq_ignore_ascii_case(lang);
+    let lang = match lang {
+        "csharp" => Some(Lang::CSharp),
+        "" => None,
+        _ => Lang::from_name(lang)
+            .or_else(|| Lang::ALL.iter().find(named).copied())
+            .or_else(|| Lang::detect(std::path::Path::new(&format!("a.{lang}")))),
+    };
+    let lang = lang.or_else(|| Lang::detect(path));
+    let rope = Rope::from_str(text);
+    let Some((config, tree)) = lang.and_then(|l| parse_now(l, &rope)) else {
+        return Vec::new();
+    };
+    highlight(&rope, &tree, &config, 0..rope.len_bytes())
 }
 
 #[cfg(test)]

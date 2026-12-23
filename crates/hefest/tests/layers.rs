@@ -3,7 +3,8 @@
 //! ```text
 //! domain    hefest-diff ← hefest-core ← hefest-editor          no I/O
 //! adapters  hefest-sys, hefest-fs, hefest-git, hefest-term,       the outside world, behind
-//!           hefest-store, hefest-brain, hefest-lsp             domain types
+//!           hefest-store, hefest-brain, hefest-lsp,            domain types
+//!           hefest-update
 //! ui        hefest-ui                                        domain (+ hefest-term's live grid)
 //! root      hefest                                           wires everything
 //! ```
@@ -24,6 +25,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("hefest-store", &[]),
     ("hefest-brain", &["hefest-core", "hefest-sys"]),
     ("hefest-lsp", &["hefest-core", "hefest-sys"]),
+    ("hefest-plugins", &["hefest-core", "hefest-sys"]),
+    ("hefest-update", &["hefest-sys"]),
     // The terminal pane draws the emulator's grid directly: copying it into a domain type
     // every frame would cost more than the rule is worth.
     (
@@ -43,6 +46,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "hefest-store",
             "hefest-brain",
             "hefest-lsp",
+            "hefest-plugins",
+            "hefest-update",
             "hefest-ui",
         ],
     ),

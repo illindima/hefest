@@ -4,14 +4,17 @@
 //! - [`model`]: domain types (layout, keys, agents, git summaries, ...).
 //! - [`app`]: [`AppState`], [`Action`] in, [`update`], [`Effect`] out.
 //! - [`config`]: settings and the declarative setup, parsed from YAML.
+//! - [`plugin`]: what is known about languages and tools, parsed from YAML too.
 //!
 //! No terminal, UI or OS dependencies: everything here is deterministic and unit-tested.
 
 pub mod app;
 pub mod config;
 pub mod model;
+pub mod plugin;
 
 pub use app::action::{Action, Effect, GitCommand, PaneCommand};
+pub use app::choose::{Choice, Choose};
 pub use app::command::{COMMANDS, Command};
 pub use app::keymap::Keymap;
 pub use app::prompt::{Prompt, PromptKind, PromptOutcome};

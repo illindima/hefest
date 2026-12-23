@@ -4,18 +4,21 @@
 //! Notifications about documents wait until the server has answered `initialize`
 //! (then `initialized` goes first), so callers can open files right away.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use hefest_core::model::assist::Part;
 use hefest_core::model::diagnostic::Severity;
 use hefest_sys::process::ProcessTree;
 use serde_json::{Value, json};
 
 use crate::position::{Encoding, Pos};
+use crate::servers::{Fix, Launch};
+use crate::suggest::{self, RawSuggestion};
 use crate::transport::{read_message, write_message};
 use crate::uri;
 
@@ -30,9 +33,34 @@ pub struct RawDiagnostic {
     pub code: Option<String>,
 }
 
+/// A replacement in a file, positions in the server's encoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawEdit {
+    pub start: Pos,
+    pub end: Pos,
+    pub text: String,
+}
+
+/// What a server says to a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Edits(Encoding, Vec<RawEdit>),
+    Places(Encoding, Vec<(PathBuf, Pos)>),
+    /// What could be typed, and whether typing on needs a new list.
+    Suggestions(Encoding, bool, Vec<RawSuggestion>),
+    /// A suggestion again, with all there is to say about it (`suggest::more_of`).
+    More(Encoding, Value),
+    /// What the thing at a place is.
+    Hover(Vec<Part>),
+    /// It could not, or stopped: why.
+    Failed(String),
+}
+
 /// What a server reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    /// The answer to the request made with this token.
+    Answered { token: u64, answer: Answer },
     /// The problems in one file (all of them: an empty list clears it).
     Diagnostics {
         path: PathBuf,
@@ -47,8 +75,55 @@ pub enum Event {
 /// Called on the reader thread for every event.
 pub type OnEvent = Box<dyn Fn(Event) + Send>;
 
+/// A request the server has not answered yet.
+#[derive(Debug)]
+enum Asked {
+    Edits(u64),
+    Places(u64),
+    Suggestions(u64),
+    More(u64),
+    Hover(u64),
+    /// The problems of the document with this URI.
+    Problems(String),
+}
+
+impl Asked {
+    /// Who waits for the answer.
+    fn token(&self) -> Option<u64> {
+        match self {
+            Asked::Edits(t)
+            | Asked::Places(t)
+            | Asked::Suggestions(t)
+            | Asked::More(t)
+            | Asked::Hover(t) => Some(*t),
+            Asked::Problems(_) => None,
+        }
+    }
+}
+
+/// What the server said it can do.
+#[derive(Debug, Default, Clone)]
+struct Can {
+    format: bool,
+    define: bool,
+    hover: bool,
+    complete: bool,
+    /// Signs after which it has something to suggest.
+    triggers: String,
+    /// It says more about a suggestion when asked.
+    tells: bool,
+    /// Problems have to be asked for.
+    pull: bool,
+}
+
 #[derive(Debug, Default)]
 struct Shared {
+    can: Can,
+    asked: HashMap<i64, Asked>,
+    last_id: i64,
+    /// Open documents, by URI. When problems are asked for: whether that is under way, and
+    /// whether the texts changed since.
+    docs: BTreeMap<String, (bool, bool)>,
     ready: bool,
     /// Document notifications sent before `initialize` was answered.
     queue: Vec<Value>,
@@ -74,16 +149,55 @@ pub struct Client {
 
 const INITIALIZE_ID: i64 = 1;
 
+impl Shared {
+    /// Sends now, or after initialization.
+    fn send(&mut self, tx: &Sender<Value>, msg: Value) {
+        if self.ready {
+            let _ = tx.send(msg);
+        } else {
+            self.queue.push(msg);
+        }
+    }
+
+    fn ask(&mut self, tx: &Sender<Value>, method: &str, params: Value, asked: Asked) {
+        self.last_id = self.last_id.max(INITIALIZE_ID) + 1;
+        let id = self.last_id;
+        self.asked.insert(id, asked);
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        self.send(tx, msg);
+    }
+
+    /// Asks for the problems of every open document: a change in one shows in others. One
+    /// question per document at a time.
+    fn pull(&mut self, tx: &Sender<Value>) {
+        if !self.ready || !self.can.pull {
+            return;
+        }
+        let mut now = Vec::new();
+        for (uri, (busy, again)) in &mut self.docs {
+            if *busy {
+                *again = true;
+            } else {
+                *busy = true;
+                now.push(uri.clone());
+            }
+        }
+        for uri in now {
+            self.pull_one(tx, uri);
+        }
+    }
+
+    fn pull_one(&mut self, tx: &Sender<Value>, uri: String) {
+        let params = json!({"textDocument": {"uri": uri}});
+        self.ask(tx, "textDocument/diagnostic", params, Asked::Problems(uri));
+    }
+}
+
 impl Client {
-    /// Starts `program` with `args` in `root` and initializes it for that workspace.
-    pub fn spawn(
-        program: &Path,
-        args: &[String],
-        root: &Path,
-        on_event: OnEvent,
-    ) -> io::Result<Client> {
-        let mut cmd = hefest_sys::process::background_command(program);
-        cmd.args(args)
+    /// Starts a server in `root` and initializes it for that workspace.
+    pub fn spawn(server: &Launch, root: &Path, on_event: OnEvent) -> io::Result<Client> {
+        let mut cmd = hefest_sys::process::background_command(&server.program);
+        cmd.args(&server.args)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -94,7 +208,7 @@ impl Client {
         else {
             return Err(io::Error::other("no pipes to the server"));
         };
-        let mut client = Client::connect(stdout, stdin, root, on_event);
+        let mut client = Client::connect(stdout, stdin, server, root, on_event);
         client.process = Some((child, tree));
         // Servers log to stderr: it is drained (a full pipe would stall the server) and
         // its last line kept, to say why a server stopped.
@@ -120,6 +234,7 @@ impl Client {
     pub fn connect(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
+        server: &Launch,
         root: &Path,
         on_event: OnEvent,
     ) -> Client {
@@ -130,7 +245,7 @@ impl Client {
             || "workspace".to_string(),
             |n| n.to_string_lossy().to_string(),
         );
-        let _ = tx.send(json!({
+        let mut start = json!({
             "jsonrpc": "2.0",
             "id": INITIALIZE_ID,
             "method": "initialize",
@@ -144,13 +259,40 @@ impl Client {
                     "general": {"positionEncodings": ["utf-8", "utf-16"]},
                     "textDocument": {
                         "synchronization": {"didSave": true, "dynamicRegistration": false},
+                        "definition": {"linkSupport": true},
+                        "hover": {"contentFormat": ["markdown", "plaintext"]},
+                        "completion": {
+                            "contextSupport": true,
+                            "completionItem": {
+                                "snippetSupport": false,
+                                "documentationFormat": ["markdown", "plaintext"],
+                                "deprecatedSupport": true,
+                                "preselectSupport": true,
+                                "labelDetailsSupport": true,
+                                "tagSupport": {"valueSet": [1]},
+                                "resolveSupport": {"properties": [
+                                    "documentation", "detail", "additionalTextEdits"
+                                ]}
+                            }
+                        },
+                        "formatting": {"dynamicRegistration": false},
+                        "codeAction": {"codeActionLiteralSupport": {
+                            "codeActionKind": {"valueSet": ["source.fixAll"]}
+                        }},
                         "publishDiagnostics": {"relatedInformation": false, "versionSupport": true}
                     },
-                    "workspace": {"configuration": true, "workspaceFolders": true},
+                    "workspace": {
+                        "configuration": true, "workspaceFolders": true,
+                        "diagnostics": {"refreshSupport": true}
+                    },
                     "window": {"workDoneProgress": false}
                 }
             }
-        }));
+        });
+        if server.ask {
+            start["params"]["capabilities"]["textDocument"]["diagnostic"] = json!({});
+        }
+        let _ = tx.send(start);
 
         std::thread::Builder::new()
             .name("lsp-writer".into())
@@ -167,7 +309,10 @@ impl Client {
 
         let reader_tx = tx.clone();
         let reader_shared = shared.clone();
-        let folders = json!([{"uri": root_uri, "name": name}]);
+        let about = About {
+            folders: json!([{"uri": root_uri, "name": name}]),
+            settings: server.settings.clone(),
+        };
         std::thread::Builder::new()
             .name("lsp-reader".into())
             .spawn(move || {
@@ -176,7 +321,7 @@ impl Client {
                     match read_message(&mut reader) {
                         Ok(Some(msg)) => {
                             if let Some(why) =
-                                handle(&msg, &reader_tx, &reader_shared, &folders, &on_event)
+                                handle(&msg, &reader_tx, &reader_shared, &about, &on_event)
                             {
                                 break why;
                             }
@@ -185,6 +330,13 @@ impl Client {
                         Err(e) => break stopped(&reader_shared, Some(e.to_string())),
                     }
                 };
+                let asked = std::mem::take(&mut lock(&reader_shared).asked);
+                for a in asked.into_values() {
+                    if let Some(token) = a.token() {
+                        let answer = Answer::Failed(why.clone());
+                        on_event(Event::Answered { token, answer });
+                    }
+                }
                 on_event(Event::Exited(why));
             })
             .map_err(|e| tracing::warn!("lsp reader thread: {e}"))
@@ -205,12 +357,105 @@ impl Client {
     /// Sends now, or after initialization.
     fn notify(&self, method: &str, params: Value) {
         let msg = json!({"jsonrpc": "2.0", "method": method, "params": params});
-        let mut s = lock(&self.shared);
-        if s.ready {
-            let _ = self.tx.send(msg);
-        } else {
-            s.queue.push(msg);
-        }
+        lock(&self.shared).send(&self.tx, msg);
+    }
+
+    fn ask(&self, method: &str, params: Value, asked: Asked) {
+        lock(&self.shared).ask(&self.tx, method, params, asked);
+    }
+
+    /// Whether the server formats files. `false` until it has started.
+    pub fn can_format(&self) -> bool {
+        lock(&self.shared).can.format
+    }
+
+    /// Whether the server finds definitions. `false` until it has started.
+    pub fn can_define(&self) -> bool {
+        lock(&self.shared).can.define
+    }
+
+    /// Whether the server says what a name is. `false` until it has started.
+    pub fn can_hover(&self) -> bool {
+        lock(&self.shared).can.hover
+    }
+
+    /// Whether the server suggests what to type. `false` until it has started.
+    pub fn can_complete(&self) -> bool {
+        lock(&self.shared).can.complete
+    }
+
+    /// The signs after which it has something to suggest.
+    pub fn triggers(&self) -> String {
+        lock(&self.shared).can.triggers.clone()
+    }
+
+    /// Whether it says more about a suggestion when asked (`tell`).
+    pub fn can_tell(&self) -> bool {
+        lock(&self.shared).can.tells
+    }
+
+    /// Asks for the edits that format an open file. The answer comes with `token`.
+    pub fn format(&self, token: u64, path: &Path, tab_size: usize, spaces: bool) {
+        let params = json!({
+            "textDocument": {"uri": uri::from_path(path)},
+            "options": {"tabSize": tab_size, "insertSpaces": spaces}
+        });
+        self.ask("textDocument/formatting", params, Asked::Edits(token));
+    }
+
+    /// Asks for a linter's fixes in an open file of so many lines.
+    pub fn fix(&self, token: u64, path: &Path, how: &Fix, lines: usize) {
+        let mut params = json!({"textDocument": {"uri": uri::from_path(path)}});
+        let method = match how {
+            Fix::Method(name) => name,
+            Fix::Action(kind) => {
+                params["range"] = json!({
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": lines, "character": 0}
+                });
+                params["context"] = json!({"diagnostics": [], "only": [kind]});
+                "textDocument/codeAction"
+            }
+        };
+        self.ask(method, params, Asked::Edits(token));
+    }
+
+    /// Asks where the name at a place in an open file is defined.
+    pub fn define(&self, token: u64, path: &Path, at: Pos) {
+        let params = json!({
+            "textDocument": {"uri": uri::from_path(path)},
+            "position": {"line": at.line, "character": at.character}
+        });
+        self.ask("textDocument/definition", params, Asked::Places(token));
+    }
+
+    /// Asks what could be typed at a place in an open file, `after` one of the server's signs
+    /// or in the middle of a word.
+    pub fn complete(&self, token: u64, path: &Path, at: Pos, after: Option<char>) {
+        let context = match after {
+            Some(sign) => json!({"triggerKind": 2, "triggerCharacter": sign.to_string()}),
+            None => json!({"triggerKind": 1}),
+        };
+        let params = json!({
+            "textDocument": {"uri": uri::from_path(path)},
+            "position": {"line": at.line, "character": at.character},
+            "context": context
+        });
+        self.ask("textDocument/completion", params, Asked::Suggestions(token));
+    }
+
+    /// Asks for all there is to say about a suggestion.
+    pub fn tell(&self, token: u64, item: &Value) {
+        self.ask("completionItem/resolve", item.clone(), Asked::More(token));
+    }
+
+    /// Asks what the name at a place in an open file is.
+    pub fn hover(&self, token: u64, path: &Path, at: Pos) {
+        let params = json!({
+            "textDocument": {"uri": uri::from_path(path)},
+            "position": {"line": at.line, "character": at.character}
+        });
+        self.ask("textDocument/hover", params, Asked::Hover(token));
     }
 
     fn uri(&self, path: &Path) -> String {
@@ -229,6 +474,9 @@ impl Client {
                 "uri": uri, "languageId": language_id, "version": version, "text": text
             }}),
         );
+        let mut s = lock(&self.shared);
+        s.docs.insert(uri, (false, false));
+        s.pull(&self.tx);
     }
 
     /// The document's whole new text (servers accept a full replacement whatever sync
@@ -241,6 +489,7 @@ impl Client {
                 "contentChanges": [{"text": text}]
             }),
         );
+        lock(&self.shared).pull(&self.tx);
     }
 
     pub fn save(&self, path: &Path) {
@@ -248,10 +497,12 @@ impl Client {
             "textDocument/didSave",
             json!({"textDocument": {"uri": uri::from_path(path)}}),
         );
+        lock(&self.shared).pull(&self.tx);
     }
 
     pub fn close(&self, path: &Path) {
         let uri = uri::from_path(path);
+        lock(&self.shared).docs.remove(&uri);
         self.notify(
             "textDocument/didClose",
             json!({"textDocument": {"uri": uri}}),
@@ -269,12 +520,18 @@ impl Drop for Client {
     }
 }
 
+/// What a server may ask about.
+struct About {
+    folders: Value,
+    settings: Value,
+}
+
 /// Handles one message from the server; `Some(why)` ends the connection.
 fn handle(
     msg: &Value,
     tx: &Sender<Value>,
     shared: &Mutex<Shared>,
-    folders: &Value,
+    about: &About,
     on_event: &OnEvent,
 ) -> Option<String> {
     let method = msg.get("method").and_then(Value::as_str);
@@ -284,10 +541,18 @@ fn handle(
         (Some(method), Some(id)) => {
             let result = match method {
                 "workspace/configuration" => {
-                    let n = msg["params"]["items"].as_array().map_or(0, Vec::len);
-                    Ok(Value::Array(vec![Value::Null; n]))
+                    let items = msg["params"]["items"].as_array().into_iter().flatten();
+                    let setting = |i: &Value| {
+                        let section = i["section"].as_str().unwrap_or_default();
+                        about.settings[section].clone()
+                    };
+                    Ok(Value::Array(items.map(setting).collect()))
                 }
-                "workspace/workspaceFolders" => Ok(folders.clone()),
+                "workspace/workspaceFolders" => Ok(about.folders.clone()),
+                "workspace/diagnostic/refresh" => {
+                    lock(shared).pull(tx);
+                    Ok(Value::Null)
+                }
                 "client/registerCapability"
                 | "client/unregisterCapability"
                 | "window/workDoneProgress/create"
@@ -312,16 +577,18 @@ fn handle(
                 )
             };
             let path = path?;
-            let items = params["diagnostics"]
-                .as_array()
-                .map(|list| list.iter().filter_map(parse_diagnostic).collect())
-                .unwrap_or_default();
+            let items = parse_diagnostics(&params["diagnostics"]);
             on_event(Event::Diagnostics {
                 path,
                 version: params["version"].as_i64(),
                 encoding,
                 items,
             });
+            None
+        }
+        // Roslyn knows the projects now; what it said before was a guess.
+        (Some("workspace/projectInitializationComplete"), None) => {
+            lock(shared).pull(tx);
             None
         }
         (Some(_), None) => None,
@@ -339,9 +606,96 @@ fn handle(
                 let _ = tx.send(queued);
             }
             s.ready = true;
+            let has = |name: &str| !matches!(caps[name], Value::Null | Value::Bool(false));
+            s.can = Can {
+                format: has("documentFormattingProvider"),
+                define: has("definitionProvider"),
+                hover: has("hoverProvider"),
+                complete: has("completionProvider"),
+                triggers: caps["completionProvider"]["triggerCharacters"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect(),
+                tells: caps["completionProvider"]["resolveProvider"] == true,
+                // Hefest does not say it asks; the ones that still offer it only answer.
+                pull: has("diagnosticProvider"),
+            };
+            s.pull(tx);
+            None
+        }
+        (None, Some(id)) => {
+            let event = answered(id.as_i64()?, msg, tx, &mut lock(shared));
+            // Outside the lock: whoever is told may ask the client something.
+            if let Some(event) = event {
+                on_event(event);
+            }
             None
         }
         _ => None,
+    }
+}
+
+/// The answer to one of this client's requests.
+fn answered(id: i64, msg: &Value, tx: &Sender<Value>, s: &mut Shared) -> Option<Event> {
+    let asked = s.asked.remove(&id)?;
+    let result = &msg["result"];
+    let failed = msg.get("error").map(|e| {
+        let why = e["message"].as_str().unwrap_or("the server could not");
+        Answer::Failed(why.to_string())
+    });
+    let encoding = s.encoding;
+    match asked {
+        Asked::Edits(token) => {
+            let answer = failed.unwrap_or_else(|| match parse_edits(result) {
+                Some(edits) => Answer::Edits(encoding, edits),
+                None => Answer::Failed("the server's answer makes no sense".into()),
+            });
+            Some(Event::Answered { token, answer })
+        }
+        Asked::Places(token) => {
+            let answer = failed.unwrap_or_else(|| {
+                let one = result.is_object().then_some(result);
+                let all = one
+                    .into_iter()
+                    .chain(result.as_array().into_iter().flatten());
+                Answer::Places(encoding, all.filter_map(|p| parse_place(p, s)).collect())
+            });
+            Some(Event::Answered { token, answer })
+        }
+        Asked::Suggestions(token) => {
+            let answer = failed.unwrap_or_else(|| {
+                let (incomplete, items) = suggest::parse_list(result);
+                Answer::Suggestions(encoding, incomplete, items)
+            });
+            Some(Event::Answered { token, answer })
+        }
+        Asked::More(token) => {
+            let answer = failed.unwrap_or_else(|| Answer::More(encoding, result.clone()));
+            Some(Event::Answered { token, answer })
+        }
+        Asked::Hover(token) => {
+            let answer =
+                failed.unwrap_or_else(|| Answer::Hover(suggest::parts(&result["contents"])));
+            Some(Event::Answered { token, answer })
+        }
+        Asked::Problems(uri) => {
+            let (busy, again) = s.docs.get_mut(&uri)?;
+            *busy = *again;
+            if std::mem::take(again) {
+                s.pull_one(tx, uri.clone());
+            }
+            if failed.is_some() || !result["items"].is_array() {
+                return None;
+            }
+            Some(Event::Diagnostics {
+                path: s.paths.get(&uri).cloned()?,
+                version: None,
+                encoding,
+                items: parse_diagnostics(&result["items"]),
+            })
+        }
     }
 }
 
@@ -365,6 +719,49 @@ fn pos(v: &Value) -> Option<Pos> {
         line: u32::try_from(v["line"].as_u64()?).ok()?,
         character: u32::try_from(v["character"].as_u64()?).ok()?,
     })
+}
+
+pub(crate) fn parse_edit(e: &Value) -> Option<RawEdit> {
+    Some(RawEdit {
+        start: pos(&e["range"]["start"])?,
+        end: pos(&e["range"]["end"])?,
+        text: e["newText"].as_str()?.to_string(),
+    })
+}
+
+/// The edits in an answer: a list of them, or of code actions that hold some. Actions for
+/// the whole file concern only that file.
+fn parse_edits(result: &Value) -> Option<Vec<RawEdit>> {
+    let list = result.as_array().map_or(&[][..], Vec::as_slice);
+    let is_action = |v: &Value| v.get("range").is_none();
+    if !list.first().is_some_and(is_action) {
+        return list.iter().map(parse_edit).collect();
+    }
+    let edit = &list[0]["edit"];
+    let by_file = edit["changes"]
+        .as_object()
+        .into_iter()
+        .flat_map(|c| c.values());
+    let documents = edit["documentChanges"].as_array().into_iter().flatten();
+    let edits = by_file.chain(documents.map(|d| &d["edits"]));
+    edits
+        .filter_map(Value::as_array)
+        .flatten()
+        .map(parse_edit)
+        .collect()
+}
+
+/// A `Location` or a `LocationLink`.
+fn parse_place(p: &Value, s: &Shared) -> Option<(PathBuf, Pos)> {
+    let uri = p["uri"].as_str().or_else(|| p["targetUri"].as_str())?;
+    let range = p.get("range").unwrap_or(&p["targetSelectionRange"]);
+    let path = s.paths.get(uri).cloned().or_else(|| uri::to_path(uri))?;
+    Some((path, pos(&range["start"])?))
+}
+
+fn parse_diagnostics(list: &Value) -> Vec<RawDiagnostic> {
+    let list = list.as_array().into_iter().flatten();
+    list.filter_map(parse_diagnostic).collect()
 }
 
 fn parse_diagnostic(d: &Value) -> Option<RawDiagnostic> {
@@ -467,17 +864,150 @@ mod tests {
     }
 
     #[test]
+    fn asks_a_server_that_only_answers() {
+        let (events_tx, events) = mpsc::channel();
+        let place = |line| json!({"start": {"line": line, "character": 0}, "end": {"line": line, "character": 3}});
+        let can = json!({
+            "diagnosticProvider": {"interFileDependencies": true},
+            "documentFormattingProvider": true, "definitionProvider": {}
+        });
+        let server = fake::Server::start(|_, _| Vec::new()).answering(can, move |method, params| {
+            let uri = &params["textDocument"]["uri"];
+            Some(match method {
+                "textDocument/diagnostic" => json!({"kind": "full", "items": [
+                    {"range": place(1), "severity": 2, "message": uri}
+                ]}),
+                "textDocument/formatting" => json!([{"range": place(0), "newText": "new"}]),
+                "textDocument/codeAction" => json!([{"title": "Fix all", "edit": {
+                    "documentChanges": [{"edits": [{"range": place(0), "newText": "fixed"}]}]
+                }}]),
+                "textDocument/definition" => json!([
+                    {"targetUri": "file:///w/lib.ts", "targetRange": place(1), "targetSelectionRange": place(4)},
+                    {"uri": uri, "range": place(2)}
+                ]),
+                _ => return None,
+            })
+        });
+        let client = server.connect(
+            Path::new("/w"),
+            Box::new(move |e| {
+                let _ = events_tx.send(e);
+            }),
+        );
+        let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+        let problems_of = |e: Event| match e {
+            Event::Diagnostics { path, items, .. } => (path, items.len()),
+            other => panic!("{other:?}"),
+        };
+        let (a, b) = (Path::new("/w/a.ts"), Path::new("/w/b.ts"));
+        client.open(a, "typescript", 1, "one");
+        assert_eq!(problems_of(next()), (a.to_path_buf(), 1));
+        assert!(client.can_format() && client.can_define());
+        client.open(b, "typescript", 1, "two");
+        // The other file may have changed meaning, so both are asked about.
+        let mut both = [problems_of(next()).0, problems_of(next()).0];
+        both.sort();
+        assert_eq!(both, [a, b]);
+
+        client.format(7, a, 2, true);
+        let edit = RawEdit {
+            start: Pos {
+                line: 0,
+                character: 0,
+            },
+            end: Pos {
+                line: 0,
+                character: 3,
+            },
+            text: "new".into(),
+        };
+        let answer = Answer::Edits(Encoding::Utf8, vec![edit]);
+        assert_eq!(next(), Event::Answered { token: 7, answer });
+        let at = |line| Pos { line, character: 0 };
+        client.define(8, a, at(0));
+        let places = vec![("/w/lib.ts".into(), at(4)), (a.to_path_buf(), at(2))];
+        let answer = Answer::Places(Encoding::Utf8, places);
+        assert_eq!(next(), Event::Answered { token: 8, answer });
+        client.fix(9, a, &Fix::Method("hefest/fix".into()), 1);
+        let answer = Answer::Failed("cannot".into());
+        assert_eq!(next(), Event::Answered { token: 9, answer });
+        // A linter's fixes come inside an action.
+        client.fix(10, a, &Fix::Action("source.fixAll.ruff".into()), 1);
+        match next() {
+            Event::Answered {
+                token: 10,
+                answer: Answer::Edits(_, edits),
+            } => assert_eq!(edits[0].text, "fixed"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn asks_what_could_be_typed_and_what_a_name_is() {
+        let (events_tx, events) = mpsc::channel();
+        let can = json!({
+            "completionProvider": {"triggerCharacters": [".", ":"], "resolveProvider": true},
+            "hoverProvider": true
+        });
+        let server = fake::Server::start(|_, _| Vec::new()).answering(can, |method, params| {
+            Some(match method {
+                "textDocument/completion" => {
+                    json!([{"label": params["context"]["triggerCharacter"]}])
+                }
+                "completionItem/resolve" => json!({"label": params["label"], "detail": "more"}),
+                "textDocument/hover" => json!({"contents": "a `name`"}),
+                _ => return None,
+            })
+        });
+        let client = server.connect(
+            Path::new("/w"),
+            Box::new(move |e| {
+                let _ = events_tx.send(e);
+            }),
+        );
+        let a = Path::new("/w/a.rs");
+        client.open(a, "rust", 1, "x.");
+        let next = || loop {
+            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Answered { token, answer } => return (token, answer),
+                Event::Diagnostics { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        };
+        let at = Pos {
+            line: 0,
+            character: 2,
+        };
+        client.complete(1, a, at, Some('.'));
+        let (token, Answer::Suggestions(_, false, items)) = next() else {
+            panic!("no suggestions");
+        };
+        assert_eq!((token, items[0].item["label"].as_str()), (1, Some(".")));
+        assert!(client.can_complete() && client.can_hover() && client.can_tell());
+        assert_eq!(client.triggers(), ".:");
+        client.tell(2, &items[0].item);
+        let more = json!({"label": ".", "detail": "more"});
+        assert_eq!(next(), (2, Answer::More(Encoding::Utf8, more)));
+        client.hover(3, a, at);
+        let said = vec![Part::Text("a name".into())];
+        assert_eq!(next(), (3, Answer::Hover(said)));
+    }
+
+    #[test]
     fn a_server_that_exits_says_why() {
         if std::env::consts::OS == "windows" {
             return;
         }
         let (tx, events) = mpsc::channel();
         let _client = Client::spawn(
-            Path::new("sh"),
-            &[
-                "-c".into(),
-                "echo 'warming up' >&2; echo 'error: component not installed' >&2".into(),
-            ],
+            &Launch::new(
+                "sh",
+                "sh".into(),
+                vec![
+                    "-c".into(),
+                    "echo 'warming up' >&2; echo 'error: component not installed' >&2".into(),
+                ],
+            ),
             &std::env::temp_dir(),
             Box::new(move |e| {
                 let _ = tx.send(e);
@@ -501,8 +1031,7 @@ mod tests {
         std::fs::write(&file, text).unwrap();
         let (tx, events) = mpsc::channel();
         let client = Client::spawn(
-            &clangd,
-            &[],
+            &Launch::new("clangd", clangd, Vec::new()),
             dir.path(),
             Box::new(move |e| {
                 let _ = tx.send(e);
@@ -527,8 +1056,7 @@ mod tests {
     #[test]
     fn a_missing_program_is_an_error() {
         let err = Client::spawn(
-            Path::new("/no/such/language-server"),
-            &[],
+            &Launch::new("no", "/no/such/language-server".into(), Vec::new()),
             Path::new("/"),
             Box::new(|_| {}),
         );

@@ -34,6 +34,14 @@ impl Range {
         self.anchor == self.head
     }
 
+    /// The same range `by` chars further on.
+    pub(crate) fn shifted(self, by: isize) -> Self {
+        Self {
+            anchor: self.anchor.saturating_add_signed(by),
+            head: self.head.saturating_add_signed(by),
+        }
+    }
+
     /// Moves the head; keeps the anchor if `extend`, otherwise collapses to the head.
     pub fn put(self, head: usize, extend: bool) -> Self {
         if extend {

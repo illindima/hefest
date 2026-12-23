@@ -128,6 +128,36 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ],
     ),
     (
+        "Lines in the editor",
+        &[
+            (
+                &["editor.move_line_up", "editor.move_line_down"],
+                "Move the line or selected lines",
+            ),
+            (&["editor.duplicate_line"], "Duplicate them"),
+            (&["editor.toggle_comment"], "Comment or uncomment them"),
+            (&["editor.format"], "Format the file"),
+        ],
+    ),
+    (
+        "Code",
+        &[
+            (
+                &["editor.suggest"],
+                "Suggest what could be typed here (enter or tab takes it)",
+            ),
+            (
+                &["editor.info"],
+                "What is this: its type and documentation (or rest the pointer on it)",
+            ),
+            (&["project.run"], "Run a project"),
+            (
+                &["project.test"],
+                "Test: the test or class at the cursor, or a project",
+            ),
+        ],
+    ),
+    (
         "More keys",
         &[
             (

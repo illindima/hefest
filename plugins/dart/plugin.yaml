@@ -1,0 +1,9 @@
+name: dart
+description: Dart, checked by the Dart SDK
+
+servers:
+  - languages: [dart]
+    run:
+      - command: dart
+        args: [language-server]
+        install: install the Dart SDK

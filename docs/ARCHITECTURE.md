@@ -17,7 +17,7 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
  │ ┌───────────────────────────────────────────────────────────────────────┐ │
  │ │ ui        hefest-ui        draws state, turns keys into Actions          │ │
  │ │ adapters  hefest-sys  hefest-fs  hefest-git  hefest-term  hefest-store           │ │
- │ │           hefest-brain hefest-lsp  the outside world, behind domain types│ │
+ │ │           hefest-brain hefest-lsp hefest-update  the outside world      │ │
  │ │ ┌───────────────────────────────────────────────────────────────────┐ │ │
  │ │ │ domain  hefest-core  hefest-editor  hefest-diff                         │ │ │
  │ │ │         plain data and pure functions; no I/O, no threads         │ │ │
@@ -29,15 +29,17 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
 | Crate | Ring | Depends on (Hefest crates) | What it is |
 |---|---|---|---|
 | `hefest-diff` | domain | — | line and word diffs, side-by-side rows, partial apply, conflict markers |
-| `hefest-core` | domain | diff | the model, the app state and its reducer, commands, keymap, config schema |
-| `hefest-editor` | domain | core | documents, selections, undo tree, search, vim, syntax highlighting |
+| `hefest-core` | domain | diff | the model, the app state and its reducer, commands, keymap, config schema, and what plugins say |
+| `hefest-editor` | domain | core | documents, selections, undo tree, search, vim, line moves and comments (`lines.rs`), closing brackets (`pairs.rs`), syntax highlighting, the test at the cursor (`test_at.rs`) |
 | `hefest-sys` | adapter | core | OS paths, terminal setup, capabilities, shells, process trees; the only crate with `cfg(windows)` |
 | `hefest-fs` | adapter | core | file index scan, watcher, project search |
 | `hefest-git` | adapter | core, diff, sys | a repository: status, diffs, staging, commits, branches, log, remotes |
 | `hefest-term` | adapter | core, sys | PTYs (ConPTY on Windows), VT emulation, input encoding |
 | `hefest-store` | adapter | — | SQLite: each folder's last layout |
 | `hefest-brain` | adapter | core, sys | Markdown notes, retrieval, context packs, the MCP server |
-| `hefest-lsp` | adapter | core, sys | language server client: starts a server, syncs documents, reports problems |
+| `hefest-lsp` | adapter | core, sys | language server client: chooses the servers for a file, syncs documents, reports problems, formats, finds definitions, suggests and explains |
+| `hefest-plugins` | adapter | core, sys | installed plugins: fetching with git, keeping and reading them |
+| `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them |
 | `hefest-ui` | ui | core, editor, diff, term | ratatui rendering, the `Pane` trait and every pane, theme |
 | `hefest` | root | all | CLI, event loop, effect executor, background services |
 
@@ -79,19 +81,24 @@ app/              the application: state and the only code that changes it
 config/           the YAML schema
   mod.rs          Config, ProjectConfig, parsing with warnings, the commented template
   setup.rs        Setup → LayoutSnapshot
+plugin/           what is known about languages and tools: `plugin.yaml` (docs/PLUGINS.md)
+  mod.rs          Plugin, Plugins (those in use), the built-in ones from `plugins/`
+  projects.rs     finding projects, and the commands that run, test and build them
 ```
 
 ### Adapters
 
 | Crate | Modules |
 |---|---|
-| `hefest-sys` | `paths` (config/data/state dirs, overrides), `terminal` (raw mode, restore, panic hook, notifications), `caps` (what the terminal supports), `input` (crossterm → `Key`), `shells` (installed shells), `process` (process trees) |
+| `hefest-sys` | `paths` (config/data/state dirs, overrides), `terminal` (raw mode, restore, panic hook, notifications), `caps` (what the terminal supports), `input` (crossterm → `Key`), `shells` (installed shells), `process` (process trees), `files` (temporary files for safe saving) |
 | `hefest-fs` | `index` (`scan`, `scan_dir`, ignore rules), `watcher` (debounced, filtered batches), `search` (ripgrep's searcher, streaming hits), `ops` (create, delete, move, copy inside the workspace; returns the index changes) |
 | `hefest-git` | `status`, `log`, `refs` (parsers of git's porcelain output), `ops` (`Repo`: reads through gix, writes through the git CLI), `cli` (running git non-interactively) |
 | `hefest-term` | `terminal` (`Terminal::spawn`, the reader and waiter threads, the grid), `input` (keys, paste and mouse to bytes) |
 | `hefest-store` | `Store`: `latest_for(folder)`, `save_state`, `load_state` |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
-| `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `fake` (an in-process server for tests) |
+| `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `fake` (an in-process server for tests) |
+| `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
+| `hefest-update` | `lib` (the newest release, asked once a day and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening) |
 
 ### hefest-ui
 
@@ -109,12 +116,12 @@ theme.rs         colours and glyph sets
 ### hefest (the binary)
 
 ```
-main.rs          CLI modes (run, hook, mcp, keys, update, probes), config, terminal guard, runtime
+main.rs          CLI modes (run, hook, mcp, keys, plugin, ui, update, probes), config, terminal guard, runtime
 args.rs          argument parsing
 logging.rs       tracing to <state>/logs
 keys.rs          `hefest keys`: prints each input event as Hefest reads it
-update.rs        new releases: the daily check (<state>/update.json) and `hefest update`
-                 (curl + tar, SHA-256 checked, hefest_sys::process::replace_exe)
+update.rs        `hefest update` and `hefest ui`, on top of hefest-update
+plugins.rs       `hefest plugin`, on top of hefest-plugins
 services.rs      AppMsg (results of background work), DocStore, file load/save, clipboard
 app/
   mod.rs         App: state + panes + services; dispatch()
@@ -125,6 +132,8 @@ app/
   session.rs     the folder's saved layout, and its setup
   agent.rs term.rs git.rs brain.rs find.rs nav.rs   one service each
   lsp.rs files.rs                                  language servers; file operations
+  assist.rs        suggestions while typing, what a name is (key or resting pointer)
+  tasks.rs         running, testing and building projects in a terminal
 ```
 
 ## 3. Data flow
@@ -370,7 +379,8 @@ every location (used by tests and portable installs). Known gaps are tracked in
 template). Every key has a default, so a missing or empty file is valid; unknown keys
 become a warning in the status bar, and a broken file falls back to the defaults with a
 warning. The schema is `hefest_core::config::Config`: `ui`, `keymap`, `terminal`, `agents`,
-`brain` and `setup`.
+`brain`, `lsp`, `setup` and `app`. `app` is only for the app with its own window, which reads the file again when it
+changes; `config::mac::with_zoom` changes its one line there and keeps the comments.
 
 ### Setup
 

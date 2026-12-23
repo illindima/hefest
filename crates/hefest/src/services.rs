@@ -16,11 +16,10 @@ use hefest_editor::syntax::Parsed;
 use hefest_editor::text::DecodeError;
 use hefest_editor::{Clipboard, DocId, Document, SyntaxWorker, Yank};
 use hefest_fs::{FsBatch, Watcher};
+use hefest_sys::files::temp_beside;
 
 /// Files larger than this are refused: the editor keeps the whole file in memory.
 pub const MAX_OPEN_BYTES: u64 = 512 * 1024 * 1024;
-/// Our temporary files during save; the watcher ignores them.
-pub const TMP_SUFFIX: &str = ".hefest-tmp";
 
 /// Results of background work, delivered to the UI thread.
 #[derive(Debug)]
@@ -37,6 +36,15 @@ pub enum AppMsg {
         server: String,
         event: hefest_lsp::Event,
     },
+    /// The request with this token has had its time.
+    LspLate(u64),
+    /// What of the folder's projects can be run, tested or built.
+    Tasks(
+        hefest_core::model::task::What,
+        Vec<hefest_core::model::task::Task>,
+    ),
+    /// Keys for the program of a terminal pane.
+    TypeInto(PaneId, String),
     /// A file operation (create, delete, move, copy) finished.
     FileOp(Result<hefest_fs::ops::Done, String>),
     Loaded {
@@ -193,15 +201,7 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if is_link {
         return std::fs::write(path, bytes);
     }
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}{TMP_SUFFIX}"));
-    std::fs::write(&tmp, bytes)?;
-    if let Ok(meta) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
-    }
+    let tmp = temp_beside(path, bytes)?;
     match std::fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -330,6 +330,20 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(std::fs::read(&p).unwrap(), b"via link");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_planted_for_the_temporary_file_is_not_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, victim) = (dir.path().join("a.txt"), dir.path().join("victim"));
+        std::fs::write(&p, "old").unwrap();
+        std::fs::write(&victim, "precious").unwrap();
+        // The name used up to 0.3.0.
+        std::os::unix::fs::symlink(&victim, dir.path().join(".a.txt.hefest-tmp")).unwrap();
+        write_file(&p, b"new").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
     }
 
     #[test]

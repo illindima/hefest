@@ -1,0 +1,26 @@
+name: typescript
+description: TypeScript and JavaScript, checked by the project's own version of TypeScript
+
+servers:
+  - languages: [typescript, tsx, javascript]
+    run:
+      # TypeScript 7 is a server itself. It has no tsserver.js.
+      - command: tsc
+        args: [--lsp, --stdio]
+        from: project
+        when:
+          - {has: node_modules/typescript/lib, without: tsserver.js}
+      # The ones before it need this one, which cannot use TypeScript 7.
+      - command: typescript-language-server
+        args: [--stdio]
+        from: either
+        unless:
+          - {has: node_modules/typescript/lib, without: tsserver.js}
+        install: npm i -g typescript-language-server
+      # Without TypeScript in the project: the one on PATH, if it is 7.
+      - command: tsc
+        args: [--lsp, --stdio]
+        when:
+          - {near: program, has: lib, without: tsserver.js}
+        unless:
+          - {has: node_modules/typescript/lib}

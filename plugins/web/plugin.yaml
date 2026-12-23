@@ -1,0 +1,22 @@
+name: web
+description: CSS, HTML and JSON, checked by the servers of VS Code
+
+servers:
+  - languages: [css]
+    run:
+      - command: vscode-css-language-server
+        args: [--stdio]
+        from: either
+        install: npm i -g vscode-langservers-extracted
+  - languages: [html]
+    run:
+      - command: vscode-html-language-server
+        args: [--stdio]
+        from: either
+        install: npm i -g vscode-langservers-extracted
+  - languages: [json]
+    run:
+      - command: vscode-json-language-server
+        args: [--stdio]
+        from: either
+        install: npm i -g vscode-langservers-extracted

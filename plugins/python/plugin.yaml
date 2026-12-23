@@ -1,0 +1,35 @@
+name: python
+description: Python types by pyright, basedpyright, ty or pylsp, and style by Ruff
+
+servers:
+  - languages: [python]
+    run:
+      - command: pyright-langserver
+        args: [--stdio]
+        from: either
+        install: npm i -g pyright
+      - command: basedpyright-langserver
+        args: [--stdio]
+        from: either
+        install: pip install basedpyright
+      - command: ty
+        args: [server]
+        from: either
+        install: pip install ty
+      - command: pylsp
+        from: either
+        install: pip install python-lsp-server
+    # The virtual environment's, or it finds none of the packages.
+    settings:
+      python: {pythonPath: "{python}"}
+
+  - id: ruff
+    name: ruff
+    languages: [python]
+    run:
+      - command: ruff
+        args: [server]
+        from: either
+        install: pip install ruff
+    formats: true
+    fixer: source.fixAll.ruff

@@ -1,0 +1,10 @@
+name: php
+description: PHP, checked by Intelephense
+
+servers:
+  - languages: [php]
+    run:
+      - command: intelephense
+        args: [--stdio]
+        from: either
+        install: npm i -g intelephense

@@ -11,9 +11,11 @@ mod tabs;
 mod tests;
 
 use crate::app::action::{Action, Effect, PaneCommand};
+use crate::app::choose::Chosen;
 use crate::app::palette::PaletteState;
 use crate::app::state::{AppState, Mode, StatusLevel, Tab};
 use crate::model::layout::{self, Axis, Node, PaneKind, VIRTUAL_AREA};
+use crate::model::task::Task;
 use crate::{GitCommand, Prompt, PromptKind, PromptOutcome};
 
 use agents::{agent_status, new_agent};
@@ -36,15 +38,19 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             fx.push(Effect::Quit);
         }
 
-        Action::OpenPalette => state.mode = Mode::Palette(PaletteState::new()),
+        Action::OpenPalette => {
+            state.mode = Mode::Palette(PaletteState::with(
+                state.plugins.commands().cloned().collect(),
+            ))
+        }
         Action::ClosePalette => state.mode = Mode::Normal,
         Action::PaletteKey(key) => return palette_key(state, key),
         Action::PaletteRun(i) => {
             if let Mode::Palette(p) = &mut state.mode {
-                let cmd = p.items.get(i).map(|item| item.command);
+                let cmd = p.items.get(i).map(|item| item.action.clone());
                 state.mode = Mode::Normal;
                 if let Some(cmd) = cmd {
-                    return update(state, cmd.action.clone());
+                    return update(state, cmd);
                 }
             }
         }
@@ -211,6 +217,7 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::FindUsages => fx.push(Effect::FindUsages),
         Action::GotoDefinition => fx.push(Effect::GotoDefinition),
+        Action::RewriteFile { fix } => fx.push(Effect::RewriteFile { fix }),
         Action::NewTerminal { shell } => {
             new_terminal(state, shell, &mut fx);
         }
@@ -338,6 +345,33 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
                 state.mode = Mode::Normal;
             }
         }
+        Action::Choose(choose) => state.mode = Mode::Choose(choose),
+        Action::ChooseKey(key) => {
+            if let Mode::Choose(c) = &mut state.mode {
+                match c.key(key) {
+                    Chosen::Not => {}
+                    Chosen::Cancel => state.mode = Mode::Normal,
+                    Chosen::Run(i) => return update(state, Action::ChooseRun(i)),
+                }
+            }
+        }
+        Action::ChooseRun(i) => {
+            if let Mode::Choose(c) = &mut state.mode {
+                let action = c.items.get(i).map(|item| item.action.clone());
+                state.mode = Mode::Normal;
+                if let Some(action) = action {
+                    return update(state, action);
+                }
+            }
+        }
+        Action::CloseChoose => {
+            if matches!(state.mode, Mode::Choose(_)) {
+                state.mode = Mode::Normal;
+            }
+        }
+        Action::Task(what) => fx.push(Effect::Task(what)),
+        Action::StartTask(task) => fx.push(Effect::StartTask(task)),
+        Action::RunTask(task) => run_task(state, task, &mut fx),
         Action::OpenWorkspace(path) => fx.push(Effect::OpenWorkspace(path)),
         Action::FilesMoved { from, to } => {
             for (pane, path) in &mut state.paths {
@@ -414,6 +448,26 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
     }
     fx
+}
+
+/// Runs a task in the terminal it ran in before, in whichever tab that is, or in a new one.
+fn run_task(state: &mut AppState, task: Task, fx: &mut Vec<Effect>) {
+    let panes = &state.panes;
+    state.terminal_tasks.retain(|id, _| panes.contains_key(id));
+    let mut before = state.terminal_tasks.iter();
+    let before = before.find(|(_, t)| t.slot == task.slot).map(|(id, _)| *id);
+    let place = before.and_then(|id| {
+        let tab = state.tabs.iter().position(|t| t.root.contains(id))?;
+        Some((id, tab))
+    });
+    if let Some((id, tab)) = place {
+        state.active = tab;
+        focus(state, id);
+        state.terminal_tasks.insert(id, task);
+        fx.push(Effect::RunAgain(id));
+    } else if let Some(id) = new_terminal(state, None, fx) {
+        state.terminal_tasks.insert(id, task);
+    }
 }
 
 /// Opens a terminal below the main pane (in the lower third); its id.

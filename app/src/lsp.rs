@@ -1,0 +1,703 @@
+//! Language servers for the open files: one per program, started when the first file it
+//! checks opens; a file may have several (`hefest_lsp::servers`). Editors get the problems
+//! they report, formatting, fixes and definitions.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::channel::oneshot;
+use gpui::{Context, Entity, Task, Window};
+use hefest_core::config::lsp::{language_id, language_key};
+use hefest_core::model::diagnostic::{Diagnostic, Severity, counts};
+use hefest_core::model::find::Hit;
+use hefest_editor::complete::{Accepted, Ask};
+use hefest_editor::document::Indent;
+use hefest_lsp::client::OnEvent;
+use hefest_lsp::position::{char_col, unit_col};
+use hefest_lsp::servers::{self, Fix, Launch};
+use hefest_lsp::{Answer, Client, Encoding, Event, Pos, RawDiagnostic};
+
+use crate::actions::ShowProblems;
+use crate::editor_view::EditorView;
+use crate::nav::Place;
+use crate::picker::{Choice, Source};
+use crate::workspace::{Msg, Workspace};
+
+/// Larger files are not checked.
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// How long a server has to say where a name is defined before the files are searched.
+const DEFINITION_TIME: Duration = Duration::from_secs(2);
+/// How long formatting may hold up a save, and how long it may take when asked for.
+const SAVE_TIME: Duration = Duration::from_secs(3);
+const REWRITE_TIME: Duration = Duration::from_secs(20);
+
+/// An open file.
+struct Open {
+    /// The servers it went to, and the version they have.
+    servers: Vec<String>,
+    version: u64,
+    formatter: Option<String>,
+    fixer: Option<(String, Fix)>,
+    /// By the server that found them.
+    problems: BTreeMap<String, Vec<Diagnostic>>,
+}
+
+/// A request a server has not answered yet.
+pub enum Asked {
+    Definition {
+        word: String,
+        here: Place,
+        lookup: u64,
+        /// How many servers are still thinking about it.
+        left: Rc<Cell<usize>>,
+    },
+    Rewrite {
+        editor: Entity<EditorView>,
+        version: u64,
+        fix: bool,
+        /// A save that waits for it.
+        then: Option<oneshot::Sender<()>>,
+    },
+    Suggestions {
+        editor: Entity<EditorView>,
+        server: String,
+        ask: Ask,
+        /// The line it was asked in, as it was.
+        line: String,
+    },
+    /// About a suggestion of a list (`Lsp::offered`), which may be in the text already.
+    More {
+        editor: Entity<EditorView>,
+        of: Of,
+        id: usize,
+        done: Option<Accepted>,
+    },
+    Info {
+        editor: Entity<EditorView>,
+        at: usize,
+        by_key: bool,
+        left: Rc<Cell<usize>>,
+    },
+}
+
+/// The list a suggestion is on: the editor and the question it answers.
+pub type Of = (gpui::EntityId, u64);
+
+/// What the servers suggested last.
+#[derive(Default)]
+pub struct Offered {
+    pub of: Option<Of>,
+    /// The suggestions by their number: which server knows them, and as what.
+    pub items: Vec<(String, serde_json::Value)>,
+    /// One of them is being asked about.
+    pub telling: bool,
+}
+
+#[derive(Default)]
+pub struct Lsp {
+    /// By program and arguments: the program's name and its client.
+    pub servers: HashMap<String, (String, Client)>,
+    /// What has no server, and servers that failed: told once.
+    skipped: HashSet<String>,
+    open: HashMap<PathBuf, Open>,
+    problems: HashMap<PathBuf, Arc<Vec<Diagnostic>>>,
+    asked: HashMap<u64, Asked>,
+    token: u64,
+    pub offered: Offered,
+    /// Tests start servers with this instead.
+    #[cfg(test)]
+    pub fake: Option<hefest_lsp::fake::Server>,
+    /// What they said: a test's window cannot be woken from another thread.
+    #[cfg(test)]
+    pub heard: Arc<std::sync::Mutex<Vec<(String, Event)>>>,
+}
+
+impl Lsp {
+    /// The running servers of an open file.
+    pub fn of(&self, path: &Path) -> impl Iterator<Item = (&String, &Client)> {
+        let ids = self.open.get(path).into_iter().flat_map(|o| &o.servers);
+        ids.filter_map(|id| Some((id, &self.servers.get(id)?.1)))
+    }
+
+    /// Starts it, unless it runs or has failed. Whether it runs.
+    fn start(&self, server: &Launch, root: &Path, on_event: OnEvent) -> std::io::Result<Client> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            let (heard, id) = (self.heard.clone(), server.id.clone());
+            let hear = move |event| heard.lock().unwrap().push((id.clone(), event));
+            return Ok(fake.connect(root, Box::new(hear)));
+        }
+        Client::spawn(server, root, on_event)
+    }
+
+    fn which(&self, program: &str) -> Option<PathBuf> {
+        #[cfg(test)]
+        return self.fake.is_some().then(|| PathBuf::from(program));
+        #[cfg(not(test))]
+        hefest_sys::shells::which(program)
+    }
+}
+
+fn convert(text: &ropey::Rope, enc: Encoding, raw: &[RawDiagnostic]) -> Vec<Diagnostic> {
+    let last = text.len_lines().saturating_sub(1);
+    let at = |line: u32, character: u32| {
+        let line = (line as usize).min(last);
+        (line, char_col(&text.line(line).to_string(), character, enc))
+    };
+    let mut out: Vec<Diagnostic> = raw
+        .iter()
+        .map(|r| {
+            let start = at(r.start.line, r.start.character);
+            Diagnostic {
+                start,
+                end: at(r.end.line, r.end.character).max(start),
+                severity: r.severity,
+                message: r.message.clone(),
+                source: r.source.clone(),
+                code: r.code.clone(),
+            }
+        })
+        .collect();
+    out.sort_by_key(|d| (d.start, d.severity));
+    out
+}
+
+impl Workspace {
+    /// Keeps servers in step with the open files. Runs after every edit.
+    pub fn sync_lsp(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone().filter(|_| self.config.lsp.enabled) else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        let editors: Vec<_> = self.editors().cloned().collect();
+        for e in editors {
+            let (path, lang, version, text) = {
+                let doc = e.read(cx).doc();
+                (
+                    doc.path.clone(),
+                    doc.lang,
+                    doc.version(),
+                    doc.text().clone(),
+                )
+            };
+            let (Some(path), Some(lang)) = (path, lang) else {
+                continue;
+            };
+            if !path.starts_with(&root) || text.len_bytes() > MAX_BYTES {
+                continue;
+            }
+            seen.insert(path.clone());
+            let sent = i64::try_from(version).unwrap_or(i64::MAX);
+            if let Some(open) = self.lsp.open.get_mut(&path) {
+                if open.version != version {
+                    open.version = version;
+                    let text = text.to_string();
+                    for (_, client) in self.lsp.of(&path) {
+                        client.change(&path, sent, &text);
+                    }
+                }
+                continue;
+            }
+            let key = language_key(lang.name());
+            let which = |program: &str| self.lsp.which(program);
+            let plan = servers::plan(&self.config.lsp, &self.plugins, &key, &path, &which);
+            for m in plan.missing {
+                if self.lsp.skipped.insert(m.what) {
+                    self.say(m.text, cx);
+                }
+            }
+            let text = text.to_string();
+            let mut ids = Vec::new();
+            for server in plan.servers {
+                if self.start_server(&server, &root, cx)
+                    && let Some((_, client)) = self.lsp.servers.get(&server.id)
+                {
+                    client.open(&path, language_id(&key), sent, &text);
+                    ids.push(server.id);
+                }
+            }
+            let open = Open {
+                servers: ids,
+                version,
+                formatter: plan.formatter,
+                fixer: plan.fixer,
+                problems: BTreeMap::new(),
+            };
+            self.lsp.open.insert(path, open);
+        }
+        let gone = self.lsp.open.keys().filter(|p| !seen.contains(*p));
+        for path in gone.cloned().collect::<Vec<_>>() {
+            for (_, client) in self.lsp.of(&path) {
+                client.close(&path);
+            }
+            self.lsp.open.remove(&path);
+            self.lsp.problems.remove(&path);
+        }
+    }
+
+    /// Whether the server runs, now if not before.
+    fn start_server(&mut self, server: &Launch, root: &Path, cx: &mut Context<Self>) -> bool {
+        if self.lsp.servers.contains_key(&server.id) {
+            return true;
+        }
+        if self.lsp.skipped.contains(&server.id) {
+            return false;
+        }
+        let (send, id) = (self.send.clone(), server.id.clone());
+        let on_event: OnEvent = Box::new(move |event| {
+            let _ = send.unbounded_send(Msg::Lsp(id.clone(), event));
+        });
+        match self.lsp.start(server, root, on_event) {
+            Ok(client) => {
+                let known = (server.name.clone(), client);
+                self.lsp.servers.insert(server.id.clone(), known);
+                true
+            }
+            Err(e) => {
+                self.lsp.skipped.insert(server.id.clone());
+                self.warn(format!("Could not start {}: {e}", server.name), cx);
+                false
+            }
+        }
+    }
+
+    pub fn lsp_saved(&self, path: &Path) {
+        for (_, client) in self.lsp.of(path) {
+            client.save(path);
+        }
+    }
+
+    pub fn on_lsp(&mut self, server: String, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Answered { token, answer } => {
+                self.on_answer(token, answer, cx);
+                return;
+            }
+            Event::Diagnostics {
+                path,
+                encoding,
+                items,
+                ..
+            } => {
+                let mut all = self.editors();
+                let Some(first) = all.find(|e| e.read(cx).path() == Some(&path)) else {
+                    return;
+                };
+                let found = convert(first.read(cx).doc().text(), encoding, &items);
+                drop(all);
+                if let Some(open) = self.lsp.open.get_mut(&path) {
+                    open.problems.insert(server, found);
+                    self.show_problems(&path, cx);
+                }
+            }
+            Event::Exited(why) => {
+                let Some((name, _)) = self.lsp.servers.remove(&server) else {
+                    return;
+                };
+                self.warn(format!("{name} stopped: {why}"), cx);
+                let mut files = Vec::new();
+                for (path, open) in &mut self.lsp.open {
+                    if open.problems.remove(&server).is_some() {
+                        files.push(path.clone());
+                    }
+                }
+                self.lsp.skipped.insert(server);
+                for path in files {
+                    self.show_problems(&path, cx);
+                }
+            }
+        }
+        // It may have just started: what it can do is known now.
+        let editors: Vec<_> = self.editors().cloned().collect();
+        for e in &editors {
+            self.tune_typing(e, cx);
+        }
+        cx.notify();
+    }
+
+    /// Gives a file's editors what all its servers found.
+    fn show_problems(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+        let Some(open) = self.lsp.open.get(path) else {
+            return;
+        };
+        let mut all: Vec<Diagnostic> = open.problems.values().flatten().cloned().collect();
+        all.sort_by_key(|d| (d.start, d.severity));
+        let all = Arc::new(all);
+        self.lsp.problems.insert(path.clone(), all.clone());
+        let editors: Vec<_> = self.editors().cloned().collect();
+        for e in editors {
+            e.update(cx, |e, cx| {
+                if e.path() == Some(path) {
+                    e.problems = all.clone();
+                    e.assist.problems_changed();
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    // ---- requests ----------------------------------------------------------------------
+
+    /// Remembers a request; it counts as failed after `time`.
+    pub fn asking(&mut self, asked: Asked, time: Duration, cx: &mut Context<Self>) -> u64 {
+        self.lsp.token += 1;
+        let token = self.lsp.token;
+        self.lsp.asked.insert(token, asked);
+        let timer = cx.background_executor().timer(time);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let late = Answer::Failed("it takes too long".into());
+            let _ = this.update(cx, |this, cx| this.on_answer(token, late, cx));
+        })
+        .detach();
+        token
+    }
+
+    /// Asks a server where `word` at `here` is defined. `false` when none can tell.
+    pub fn ask_definition(&mut self, word: &str, here: &Place, cx: &mut Context<Self>) -> bool {
+        self.sync_lsp(cx);
+        let (path, line, col) = here;
+        let text = self.editor().map(|e| e.read(cx).doc().text().clone());
+        let Some(text) = text.filter(|t| *line < t.len_lines()) else {
+            return false;
+        };
+        let text = text.line(*line).to_string();
+        let able = self.lsp.of(path).filter(|(_, c)| c.can_define());
+        let ids: Vec<String> = able.map(|(id, _)| id.clone()).collect();
+        // The first place anyone names is taken; the search is for when nobody does.
+        let left = Rc::new(Cell::new(ids.len()));
+        for id in &ids {
+            let asked = Asked::Definition {
+                word: word.to_string(),
+                here: here.clone(),
+                lookup: self.lookup(),
+                left: left.clone(),
+            };
+            let token = self.asking(asked, DEFINITION_TIME, cx);
+            if let Some((_, client)) = self.lsp.servers.get(id) {
+                let at = Pos {
+                    line: u32::try_from(*line).unwrap_or(u32::MAX),
+                    character: unit_col(&text, *col, client.encoding()),
+                };
+                client.define(token, path, at);
+            }
+        }
+        !ids.is_empty()
+    }
+
+    /// The commands: format the file in front, or fix it.
+    pub fn rewrite_file(&mut self, fix: bool, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor().cloned() else {
+            self.say("Open a file first".into(), cx);
+            return;
+        };
+        if !self.ask_rewrite(&editor, fix, None, cx) {
+            let text = if fix {
+                "No linter here fixes this file. ESLint and Ruff do, where a project has them."
+            } else {
+                "Nothing here formats this file: the project has no Prettier or Ruff, and no \
+                 language server that does is running."
+            };
+            self.say(text.into(), cx);
+        }
+    }
+
+    /// Saves a file, formatted first if the settings say so.
+    pub fn save(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) -> Task<bool> {
+        if self.config.editor.format_on_save {
+            let (done, wait) = oneshot::channel();
+            if self.ask_rewrite(editor, false, Some(done), cx) {
+                let editor = editor.clone();
+                return cx.spawn(async move |_, cx| {
+                    // Half-written code cannot be formatted, and is saved as it is.
+                    let _ = wait.await;
+                    editor.update(cx, |e, cx| e.save(cx)).await
+                });
+            }
+        }
+        editor.update(cx, |e, cx| e.save(cx))
+    }
+
+    /// Asks for the file formatted or fixed. `false` when nothing does that.
+    fn ask_rewrite(
+        &mut self,
+        editor: &Entity<EditorView>,
+        fix: bool,
+        then: Option<oneshot::Sender<()>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sync_lsp(cx);
+        let (path, version, indent, lines) = {
+            let doc = editor.read(cx).doc();
+            let Some(path) = doc.path.clone() else {
+                return false;
+            };
+            (path, doc.version(), doc.indent, doc.text().len_lines())
+        };
+        let Some(open) = self.lsp.open.get(&path) else {
+            return false;
+        };
+        let how = open.fixer.as_ref().filter(|_| fix);
+        let named = match how {
+            Some((id, _)) => Some(id),
+            None => open.formatter.as_ref().filter(|_| !fix),
+        };
+        let how = how.map(|(_, how)| how.clone());
+        let runs = |id: &&String| self.lsp.servers.contains_key(*id);
+        let server = named.filter(runs).or_else(|| {
+            let mut able = self.lsp.of(&path).filter(|(_, c)| c.can_format());
+            able.next().map(|(id, _)| id).filter(|_| !fix)
+        });
+        let Some(server) = server.cloned() else {
+            return false;
+        };
+        let time = if then.is_some() {
+            SAVE_TIME
+        } else {
+            REWRITE_TIME
+        };
+        let asked = Asked::Rewrite {
+            editor: editor.clone(),
+            version,
+            fix,
+            then,
+        };
+        let token = self.asking(asked, time, cx);
+        if let Some((_, client)) = self.lsp.servers.get(&server) {
+            if let Some(how) = &how {
+                client.fix(token, &path, how, lines);
+            } else {
+                let (size, spaces) = match indent {
+                    Indent::Tabs => (4, false),
+                    Indent::Spaces(n) => (usize::from(n), true),
+                };
+                client.format(token, &path, size, spaces);
+            }
+        }
+        true
+    }
+
+    fn on_answer(&mut self, token: u64, answer: Answer, cx: &mut Context<Self>) {
+        match self.lsp.asked.remove(&token) {
+            Some(Asked::Definition {
+                word,
+                here,
+                lookup,
+                left,
+            }) => {
+                left.set(left.get().saturating_sub(1));
+                if lookup != self.lookup() {
+                    return;
+                }
+                match answer {
+                    Answer::Places(encoding, places) if !places.is_empty() => {
+                        self.show_places(word, here, encoding, places, cx);
+                    }
+                    _ if left.get() == 0 => self.search_definition(word, here, cx),
+                    _ => {}
+                }
+            }
+            Some(Asked::Rewrite {
+                editor,
+                version,
+                fix,
+                then,
+            }) => {
+                let done = self.rewrite(&editor, version, answer, fix, cx);
+                match (then, done) {
+                    // The save says what there is to say.
+                    (Some(then), _) => drop(then.send(())),
+                    (None, Ok(text)) => self.say(text, cx),
+                    (None, Err(text)) => self.warn(text, cx),
+                }
+            }
+            Some(Asked::Suggestions {
+                editor,
+                server,
+                ask,
+                line,
+            }) => self.on_suggestions(&editor, server, ask, &line, answer, cx),
+            Some(Asked::More {
+                editor,
+                of,
+                id,
+                done,
+            }) => self.on_more(&editor, of, id, done, answer, cx),
+            Some(Asked::Info {
+                editor,
+                at,
+                by_key,
+                left,
+            }) => self.on_info(&editor, at, by_key, &left, answer, cx),
+            None => {}
+        }
+    }
+
+    /// Puts a server's edits into the file. What to tell.
+    fn rewrite(
+        &mut self,
+        editor: &Entity<EditorView>,
+        version: u64,
+        answer: Answer,
+        fix: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let (old, now, name) = {
+            let doc = editor.read(cx).doc();
+            (doc.text().to_string(), doc.version(), doc.display_name())
+        };
+        let verb = if fix { "fix" } else { "format" };
+        let failed = |why: &str| Err(format!("Could not {verb} {name}: {why}"));
+        let (encoding, edits) = match answer {
+            Answer::Edits(encoding, edits) => (encoding, edits),
+            Answer::Failed(why) => return failed(&why),
+            _ => return failed("the server's answer makes no sense"),
+        };
+        if now != version {
+            return failed("it was edited meanwhile");
+        }
+        let Some(new) = hefest_lsp::edits::apply(&old, &edits, encoding) else {
+            return failed("the server's edits overlap");
+        };
+        let changes = hefest_diff::edits(&old, &new);
+        if changes.is_empty() {
+            return Ok(if fix {
+                format!("Nothing to fix in {name}")
+            } else {
+                format!("{name} is formatted already")
+            });
+        }
+        editor.update(cx, |e, cx| e.rewrite(changes, cx));
+        Ok(format!(
+            "{} {name}",
+            if fix { "Fixed" } else { "Formatted" }
+        ))
+    }
+
+    /// Definitions a server named, with the lines they are on.
+    fn show_places(
+        &mut self,
+        word: String,
+        here: Place,
+        encoding: Encoding,
+        places: Vec<(PathBuf, Pos)>,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.index.root().to_path_buf();
+        // Open files as they are now; the rest from disk.
+        let open: HashMap<PathBuf, String> = self
+            .editors()
+            .filter_map(|e| {
+                let doc = e.read(cx).doc();
+                Some((doc.path.clone()?, doc.text().to_string()))
+            })
+            .collect();
+        let (name, lookup) = (word.clone(), self.lookup());
+        self.job(
+            move || {
+                let find = |(path, pos): (PathBuf, Pos)| {
+                    let text = open.get(&path).cloned();
+                    let text = text.or_else(|| std::fs::read_to_string(&path).ok());
+                    let text = text.unwrap_or_default();
+                    let line = text.lines().nth(pos.line as usize).unwrap_or_default();
+                    let col = char_col(line, pos.character, encoding);
+                    let byte = line.char_indices().nth(col).map_or(line.len(), |(i, _)| i);
+                    let indent = line.len() - line.trim_start().len();
+                    let shown = line.trim().to_string();
+                    let start = byte.saturating_sub(indent).min(shown.len());
+                    let named = shown[start..].starts_with(&name);
+                    let end = if named { start + name.len() } else { start };
+                    let rel = path.strip_prefix(&root).unwrap_or(&path);
+                    let hit = Hit {
+                        rel: rel.to_string_lossy().into_owned(),
+                        line: pos.line as usize + 1,
+                        col,
+                        text: shown,
+                        ranges: std::iter::once(start..end).collect(),
+                    };
+                    (path, hit)
+                };
+                places.into_iter().map(find).collect()
+            },
+            move |this, found, window, cx| {
+                if this.lookup() == lookup {
+                    this.on_definitions(word, here, found, window, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Errors and warnings in the open files.
+    pub fn problem_counts(&self) -> (usize, usize) {
+        self.lsp.problems.values().fold((0, 0), |(e, w), d| {
+            let (a, b, _) = counts(d);
+            (e + a, w + b)
+        })
+    }
+
+    pub fn pick_problem(&mut self, _: &ShowProblems, window: &mut Window, cx: &mut Context<Self>) {
+        let mut all: Vec<(&PathBuf, &Diagnostic)> = self
+            .lsp
+            .problems
+            .iter()
+            .flat_map(|(p, d)| d.iter().map(move |d| (p, d)))
+            .collect();
+        all.sort_by_key(|(p, d)| (d.severity, *p, d.start));
+        if all.is_empty() {
+            self.say("No problems in the open files".into(), cx);
+            return;
+        }
+        let choices = all
+            .into_iter()
+            .map(|(path, d)| {
+                let image = if d.severity == Severity::Error {
+                    "error"
+                } else {
+                    "warning"
+                };
+                let (to, (line, col)) = (path.clone(), d.start);
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                Choice::new(image, d.summary(), move |w, window, cx| {
+                    w.push_nav(cx);
+                    w.open_at(&to, line, col, window, cx);
+                })
+                .hint(format!("{name}:{}", line + 1))
+            })
+            .collect();
+        self.open_picker("Problems", Source::Choices(choices), window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hefest_lsp::Pos;
+
+    #[test]
+    fn places_count_characters_and_stay_in_the_text() {
+        let text = ropey::Rope::from_str("aé😀b\nsecond\n");
+        let raw = |line, from, to| RawDiagnostic {
+            start: Pos {
+                line,
+                character: from,
+            },
+            end: Pos {
+                line,
+                character: to,
+            },
+            severity: Severity::Error,
+            message: "m".into(),
+            source: None,
+            code: None,
+        };
+        let out = convert(&text, Encoding::Utf16, &[raw(9, 0, 1), raw(0, 2, 4)]);
+        assert_eq!((out[0].start, out[0].end), ((0, 2), (0, 3)));
+        assert_eq!(out[1].start, (2, 0));
+    }
+}

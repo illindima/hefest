@@ -1,0 +1,8 @@
+name: lua
+description: Lua, checked by its language server
+
+servers:
+  - languages: [lua]
+    run:
+      - command: lua-language-server
+        install: install lua-language-server

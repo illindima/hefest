@@ -1,0 +1,19 @@
+[package]
+name = "hefest-update"
+description = "Hefest updates: new releases of the terminal program and of the Mac app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hefest-sys.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

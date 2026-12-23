@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="plate" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#34373e"/><stop offset="1" stop-color="#141519"/>
+    </linearGradient>
+    <linearGradient id="hot" x1="270" y1="250" x2="754" y2="774" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffd6a0"/><stop offset=".4" stop-color="#ff9a4a"/><stop offset="1" stop-color="#d9481f"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#plate)"/>
+  <!-- An H: one hot block, cut from above and below. -->
+  <path fill="url(#hot)" d="M330 262H420C470 262 470 430 512 430S554 262 604 262H694a68 68 0 0 1 68 68V694a68 68 0 0 1-68 68H604C554 762 554 594 512 594S470 762 420 762H330a68 68 0 0 1-68-68V330a68 68 0 0 1 68-68z"/>
+</svg>
