@@ -207,6 +207,8 @@ mod tests {
         );
     }
 
+    // `/xdg` is not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn unix_xdg_respected_relative_ignored() {
         let p = Paths::resolve(

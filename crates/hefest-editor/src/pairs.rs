@@ -227,6 +227,8 @@ mod tests {
         let at = text.find('|').unwrap();
         let src = text.replacen('|', "", 1);
         let mut d = Document::from_bytes(DocId(1), Some(name.into()), src.as_bytes()).unwrap();
+        // A text of one line has the system's line ending.
+        d.line_ending = crate::text::LineEnding::Lf;
         let mut ed = Editor::new(false);
         ed.selection = Selection::point(at);
         for c in keys.chars() {

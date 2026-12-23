@@ -934,9 +934,12 @@ mod tests {
 
     impl T {
         fn new(text: &str) -> Self {
+            let mut doc = Document::from_bytes(DocId(1), None, text.as_bytes()).unwrap();
+            // A text of one line has the system's line ending.
+            doc.line_ending = crate::text::LineEnding::Lf;
             Self {
                 ed: Editor::new(true),
-                doc: Document::from_bytes(DocId(1), None, text.as_bytes()).unwrap(),
+                doc,
                 clip: MemoryClipboard::default(),
             }
         }

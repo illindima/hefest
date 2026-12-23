@@ -36,6 +36,8 @@ impl TestRepo {
         git_in(&root, &["config", "user.email", "t@example.com"]);
         git_in(&root, &["config", "user.name", "Tester"]);
         git_in(&root, &["config", "commit.gpgsign", "false"]);
+        // Git for Windows turns it on.
+        git_in(&root, &["config", "core.autocrlf", "false"]);
         Self { _dir: dir, root }
     }
     fn git(&self, args: &[&str]) -> String {
@@ -544,4 +546,21 @@ fn nothing_a_repository_names_runs_before_it_is_trusted() {
     let repo = r.repo();
     repo.stage(&["a.txt"]).unwrap();
     assert!(ran.exists());
+}
+
+/// As with Git for Windows: CRLF in the folder, LF in the repository.
+#[test]
+fn line_endings_that_git_converts_are_not_changes() {
+    let r = TestRepo::new();
+    r.git(&["config", "core.autocrlf", "true"]);
+    r.write("a.txt", "one\r\ntwo\r\nthree\r\n");
+    r.commit_all("first");
+    let repo = r.repo();
+    assert!(repo.status().unwrap().entries.is_empty());
+    r.write("a.txt", "one\r\nTWO\r\nthree\r\n");
+    let view = repo.diff_file("a.txt", Side::Unstaged, 3).unwrap();
+    assert_eq!(picked(&view, |_| true).len(), 2, "{view:?}");
+    // One line of it staged leaves the others as they were.
+    repo.stage(&["a.txt"]).unwrap();
+    assert_eq!(r.git(&["show", ":a.txt"]), "one\nTWO\nthree\n");
 }
