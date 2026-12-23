@@ -25,7 +25,8 @@ pub(crate) struct Sessions {
     pub saved_layout: Option<String>,
     pub next_autosave: Option<Instant>,
     /// The user is asked about what this one starts. Until then the saved one stays as it is.
-    pub asked: Option<LayoutSnapshot>,
+    /// As it is, and without them.
+    pub asked: Option<(LayoutSnapshot, LayoutSnapshot)>,
 }
 
 impl App {
@@ -86,7 +87,16 @@ impl App {
                 self.sessions.saved_layout = Some(layout);
                 // Agent panes start again here, continuing their Claude conversations.
                 // Versions before 0.4.0 saved what a folder's setup starts without asking.
-                self.open_layout(snap, self.trusted != Some(true));
+                // Its agents are those the user had open.
+                let names = self.shell_names();
+                let agents = ["claude".into(), "copilot".into()];
+                let names: Vec<String> = names.into_iter().chain(agents).collect();
+                let starts = match self.trusted {
+                    Some(true) => Vec::new(),
+                    _ => snap.starts(&names),
+                };
+                let without = snap.clone().without_starts(&names);
+                self.open_layout(snap, without, starts);
                 true
             }
             Err(e) => {
@@ -256,7 +266,17 @@ impl App {
                 false
             }
             Ok(layout) => {
-                self.open_layout(layout, own);
+                let names = self.shell_names();
+                let (mut starts, mut without) = (Vec::new(), layout.clone());
+                if own {
+                    starts = layout.starts(&names);
+                    without = without.without_starts(&names);
+                    if self.trusted != Some(true) {
+                        starts.extend(layout.agents());
+                        without = without.without_agents();
+                    }
+                }
+                self.open_layout(layout, without, starts);
                 true
             }
             Err(e) => {
@@ -266,12 +286,14 @@ impl App {
         }
     }
 
-    /// Opens a layout, after a question if it may start programs that are not the user's.
-    fn open_layout(&mut self, layout: LayoutSnapshot, ask: bool) {
-        let starts = match ask {
-            true => layout.starts(&self.shell_names()),
-            false => Vec::new(),
-        };
+    /// Opens a layout, after a question if it `starts` programs that may not be the user's
+    /// choice. `without`: the same without them.
+    fn open_layout(
+        &mut self,
+        layout: LayoutSnapshot,
+        without: LayoutSnapshot,
+        starts: Vec<String>,
+    ) {
         if starts.is_empty() {
             self.dispatch(Action::ApplyLayout(layout));
             return;
@@ -290,24 +312,23 @@ impl App {
         choose.about = starts.iter().map(|s| format!("› {s}")).collect();
         choose.about.push(String::new());
         choose.cancel = Some(Box::new(Action::AnswerSetup(SetupAnswer::Without)));
-        self.sessions.asked = Some(layout);
+        self.sessions.asked = Some((layout, without));
         self.dispatch(Action::Choose(choose));
     }
 
-    /// The names of shells, and of the agents that may take a shell's place.
     pub(super) fn shell_names(&mut self) -> Vec<String> {
-        let own = self.shells().iter().map(|s| s.name.clone());
-        own.chain(["claude".into(), "copilot".into()]).collect()
+        self.shells().iter().map(|s| s.name.clone()).collect()
     }
 
     /// Opens what was asked about, as it was then.
     pub(super) fn answer_setup(&mut self, answer: SetupAnswer) {
-        let Some(mut layout) = self.sessions.asked.take() else {
+        let Some((layout, without)) = self.sessions.asked.take() else {
             return;
         };
-        if answer != SetupAnswer::With {
-            layout = layout.without_starts(&self.shell_names());
-        }
+        let layout = match answer {
+            SetupAnswer::With => layout,
+            SetupAnswer::Without | SetupAnswer::Read => without,
+        };
         self.dispatch(Action::ApplyLayout(layout));
         if answer == SetupAnswer::Read {
             let path = self.index.root().join(ProjectConfig::FILE);

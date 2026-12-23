@@ -1904,14 +1904,19 @@ mod tests {
         };
         // No command, only a program in place of the shell.
         let setup = "setup: {tabs: [{panes: [{terminal: ./planted}]}]}";
-        std::fs::write(dir.join(".hefest.yaml"), setup).unwrap();
-        for (answer, count) in [("Cancel", 0), ("Start", 1)] {
+        let agent = "setup: {tabs: [{panes: [{agent: planted-agent}]}]}";
+        for (setup, name, answer, count) in [
+            (agent, "planted-agent (an agent)", "Cancel", 0),
+            (setup, "./planted", "Cancel", 0),
+            (setup, "./planted", "Start", 1),
+        ] {
+            std::fs::write(dir.join(".hefest.yaml"), setup).unwrap();
             view.update_in(cx, |w, window, cx| {
                 w.root = Some(dir.clone());
                 w.open_setup(true, window, cx);
             });
             let (_, detail) = cx.pending_prompt().unwrap();
-            assert!(detail.contains("./planted"), "{detail}");
+            assert!(detail.contains(name), "{detail}");
             assert_eq!(view.read_with(cx, |w, _| terminals(w)), 0);
             cx.simulate_prompt_answer(answer);
             cx.run_until_parked();

@@ -985,7 +985,7 @@ async fn a_folder_opens_with_the_setup_in_its_hefest_yaml() {
 #[tokio::test]
 async fn a_folders_own_programs_start_only_after_a_yes() {
     let (_dir, root) = workspace();
-    let setup = "setup:\n  tabs:\n    - name: dev\n      panes:\n        - terminal: ./planted\n        - terminal: \"\"\n          run: \"echo planted\"\n";
+    let setup = "setup:\n  tabs:\n    - name: dev\n      panes:\n        - terminal: ./planted\n        - terminal: \"\"\n          run: \"echo planted\"\n        - agent: planted-agent\n";
     std::fs::write(root.join(".hefest.yaml"), setup).unwrap();
     let mut a = app(&root);
     a.set_store_in_memory();
@@ -1004,7 +1004,9 @@ async fn a_folders_own_programs_start_only_after_a_yes() {
     assert!(a.open_setup(&root));
     let shown = screen(&mut a);
     assert!(
-        shown.contains("› ./planted") && shown.contains("› echo planted"),
+        shown.contains("› ./planted")
+            && shown.contains("› echo planted")
+            && shown.contains("› planted-agent (an agent)"),
         "{shown}"
     );
     assert!(!named(&a) && starts(&a) == 0);
@@ -1013,6 +1015,7 @@ async fn a_folders_own_programs_start_only_after_a_yes() {
     assert!(asks(&a) && !named(&a));
     type_keys(&mut a, "esc");
     assert!(named(&a) && !asks(&a) && starts(&a) == 0);
+    assert!(a.state.agents.is_empty());
     a.open_setup(&root);
     type_keys(&mut a, "enter");
     assert!(named(&a) && starts(&a) == 0);
@@ -1020,7 +1023,7 @@ async fn a_folders_own_programs_start_only_after_a_yes() {
     // What is saved with them asks as well when it comes back, until the folder is trusted.
     a.open_setup(&root);
     type_keys(&mut a, "3 enter");
-    assert_eq!(starts(&a), 2);
+    assert_eq!((starts(&a), a.state.agents.len()), (2, 1));
     a.save_session_now();
     let without = a.state.snapshot().without_starts(&shells);
     a.dispatch(Action::ApplyLayout(without));

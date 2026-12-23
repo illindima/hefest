@@ -12,6 +12,17 @@ pub const TMP_SUFFIX: &str = ".hefest-tmp";
 pub const LARGE: u64 = 512 * 1024 * 1024;
 pub const SMALL: u64 = 8 * 1024 * 1024;
 
+/// Writes a file that is not there yet. A link of that name is not followed, wherever it leads:
+/// it is an error, like a file.
+pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(bytes)
+}
+
 /// Reads a file of at most `most` bytes. A project's file may be a link to something that never
 /// ends or never answers (`/dev/zero`, a pipe): only a regular file is read.
 pub fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {

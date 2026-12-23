@@ -174,15 +174,19 @@ pub fn save(dirs: &Dirs, note: &mut Note) -> Result<(), String> {
         let base = slug(&note.id);
         let mut id = base.clone();
         let mut n = 2;
-        while dir.join(format!("{id}.md")).exists() {
+        // A link counts, also one that leads nowhere yet.
+        while dir.join(format!("{id}.md")).symlink_metadata().is_ok() {
             id = format!("{base}-{n}");
             n += 1;
         }
         note.id = id;
-        note.path = dir.join(format!("{}.md", note.id));
-    } else {
-        note.updated = Some(today());
+        let path = dir.join(format!("{}.md", note.id));
+        files::create(&path, note.to_markdown().as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        note.path = path;
+        return Ok(());
     }
+    note.updated = Some(today());
     std::fs::write(&note.path, note.to_markdown())
         .map_err(|e| format!("{}: {e}", note.path.display()))
 }
@@ -294,8 +298,8 @@ pub fn create_project_brain(workspace: &Path, hefest_command: &str) -> Result<Cr
     }
     std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
     let readme = dir.join("README.md");
-    if !readme.exists() {
-        std::fs::write(&readme, README).map_err(|e| io(&readme, e))?;
+    if readme.symlink_metadata().is_err() {
+        files::create(&readme, README.as_bytes()).map_err(|e| io(&readme, e))?;
         out.changed.push(".hefest/brain/README.md".into());
     }
 
@@ -507,6 +511,17 @@ mod tests {
         symlink(&home, brain.join("gotcha")).unwrap();
         let mut note = Note::new("n", Kind::Gotcha, Scope::Repo, "n", "");
         assert!(save(&dirs, &mut note).is_err());
+        // Also when there is nothing yet where the link leads.
+        std::fs::create_dir(brain.join("howto")).unwrap();
+        symlink(home.join("new"), brain.join("howto/n.md")).unwrap();
+        let mut note = Note::new("n", Kind::Howto, Scope::Repo, "n", "");
+        save(&dirs, &mut note).unwrap();
+        assert_eq!(note.path, brain.join("howto/n-2.md"));
+        symlink(home.join("new"), brain.join("README.md")).unwrap();
+        create_project_brain(&ws, "hefest").unwrap();
+        for made in [".mcp.json", "CLAUDE.md"] {
+            std::fs::remove_file(ws.join(made)).unwrap();
+        }
         symlink(home.join("secret"), ws.join("CLAUDE.md")).unwrap();
         assert!(create_project_brain(&ws, "hefest").is_err());
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);

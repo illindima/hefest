@@ -614,6 +614,26 @@ impl LayoutSnapshot {
         self
     }
 
+    /// The agents it starts.
+    pub fn agents(&self) -> Vec<String> {
+        let all = self.tabs.iter().flat_map(|t| &t.agent_panes);
+        all.map(|(_, a)| format!("{} (an agent)", a.program.escape_debug()))
+            .collect()
+    }
+
+    /// With a shell in place of each agent.
+    pub fn without_agents(mut self) -> Self {
+        for tab in &mut self.tabs {
+            tab.agent_panes.clear();
+            for (_, kind) in &mut tab.panes {
+                if *kind == PaneKind::Agent {
+                    *kind = PaneKind::Terminal;
+                }
+            }
+        }
+        self
+    }
+
     /// Whether every file it opens is named as one inside `root`. Any other path is not even
     /// looked at: on Windows that may already sign in to someone's server.
     pub fn stays_in(&self, root: &std::path::Path) -> bool {

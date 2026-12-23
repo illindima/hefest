@@ -362,10 +362,17 @@ impl Workspace {
         }
         // The file came with the folder, maybe from someone else.
         let shells: Vec<String> = shell_profiles().into_iter().map(|s| s.name).collect();
-        let starts = match own {
-            true => layout.starts(&shells),
-            false => Vec::new(),
-        };
+        let mut starts = Vec::new();
+        let mut agents_wait = false;
+        if own {
+            starts = layout.starts(&shells);
+            if self.trusted != Some(true) {
+                let agents = layout.agents();
+                agents_wait = !agents.is_empty();
+                starts.extend(agents);
+            }
+        }
+        let mut agents = Vec::new();
         let mut runs = Vec::new();
         let mut section = None;
         for tab in &layout.tabs {
@@ -387,7 +394,12 @@ impl Workspace {
                     }
                     PaneKind::Agent => {
                         let agent = tab.agent_panes.iter().find(|(p, _)| p == id);
-                        if let Some((_, agent)) = agent.cloned() {
+                        let Some((_, agent)) = agent.cloned() else {
+                            continue;
+                        };
+                        if agents_wait {
+                            agents.push(agent);
+                        } else {
                             let pane = self.agent_pane();
                             self.open_agent(agent, pane, None, window, cx);
                         }
@@ -407,17 +419,21 @@ impl Workspace {
         if let Some(section) = section {
             self.section = section;
         }
-        if runs.is_empty() {
+        if runs.is_empty() && agents.is_empty() {
             return;
         }
         let start = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            for agent in agents {
+                let pane = this.agent_pane();
+                this.open_agent(agent, pane, None, window, cx);
+            }
             for (shell, run) in runs {
                 this.setup_terminal(&shell, run, window, cx);
             }
         };
         if !starts.is_empty() {
             self.confirm(
-                "Start this folder’s terminals?",
+                "Start this folder’s programs?",
                 &format!(
                     "Its {} starts these programs:\n{}",
                     ProjectConfig::FILE,
