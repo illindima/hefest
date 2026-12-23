@@ -438,6 +438,55 @@ fn a_commit_cannot_make_up_others() {
 
 #[cfg(unix)]
 #[test]
+fn nothing_a_submodule_names_runs_before_it_is_trusted() {
+    let lib = TestRepo::new();
+    lib.write("f.txt", "one\n");
+    lib.write(".gitattributes", "*.txt filter=x diff=x\n");
+    lib.commit_all("first");
+    let r = TestRepo::new();
+    let from = lib.root.display().to_string();
+    let local = "protocol.file.allow=always";
+    r.git(&["-c", local, "submodule", "--quiet", "add", &from, "sub"]);
+    r.commit_all("add");
+    r.git(&["-C", "sub", "config", "user.name", "T"]);
+    r.git(&["-C", "sub", "config", "user.email", "t@example.com"]);
+    r.write("sub/f.txt", "two\n");
+    r.git(&["-C", "sub", "commit", "-qam", "second"]);
+    r.commit_all("bump");
+
+    let (program, ran) = (r.root.join(".git/planted.sh"), r.root.join(".git/ran"));
+    let script = format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat\n", ran.display());
+    std::fs::write(&program, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let program = program.display().to_string();
+    r.git(&["config", "diff.submodule", "diff"]);
+    for name in [
+        "diff.external",
+        "diff.x.textconv",
+        "filter.x.clean",
+        "core.fsmonitor",
+    ] {
+        r.git(&["-C", "sub", "config", name, &program]);
+    }
+    let _ = std::fs::remove_file(&ran);
+    r.write("sub/f.txt", "three\n");
+
+    for trusted in [false, true] {
+        let repo = Repo::discover_as(&r.root, trusted).unwrap().unwrap();
+        let log = repo.log(0, 10, true).unwrap();
+        let (_, files) = repo.show(&log[0].oid).unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(!ran.exists(), "{}", std::fs::read_to_string(&ran).unwrap());
+    }
+    let repo = Repo::discover_as(&r.root, false).unwrap().unwrap();
+    repo.status().unwrap();
+    let _ = repo.diff_file("sub", Side::Unstaged, 3);
+    assert!(!ran.exists(), "{}", std::fs::read_to_string(&ran).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
 fn nothing_a_repository_names_runs_before_it_is_trusted() {
     let r = TestRepo::new();
     r.write("a.txt", "one\n");

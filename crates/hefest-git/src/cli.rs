@@ -35,6 +35,7 @@ const QUIET: &[&str] = &[
     "core.fsmonitor=false",
     "log.showSignature=false",
     "safe.bareRepository=explicit",
+    "diff.submodule=short",
 ];
 
 impl Cli {

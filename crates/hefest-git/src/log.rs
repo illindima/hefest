@@ -67,6 +67,8 @@ impl Repo {
             "--diff-merges=first-parent",
             "--no-ext-diff",
             "--no-textconv",
+            // Otherwise git may start another one in a submodule, which follows its settings.
+            "--submodule=short",
             "-p",
             "--end-of-options",
             oid,
