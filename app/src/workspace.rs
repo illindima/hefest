@@ -1916,17 +1916,18 @@ mod tests {
         let (view, file) = edited("planted", cx);
         let cx = &mut window(cx);
         let dir = file.parent().unwrap().to_path_buf();
-        let terminals = |w: &Workspace| {
-            let all = w.items();
-            all.filter(|i| matches!(i, Item::Terminal(_))).count()
+        // Nothing is really run: the agent's name is looked up, and not found.
+        let ran = |w: &Workspace| {
+            let mut said = w.toasts.iter();
+            said.any(|t| t.text.contains("no agent named planted-agent"))
         };
-        // No command, only a program in place of the shell.
-        let setup = "setup: {tabs: [{panes: [{terminal: ./planted}]}]}";
         let agent = "setup: {tabs: [{panes: [{agent: planted-agent}]}]}";
-        for (setup, name, answer, count) in [
-            (agent, "planted-agent (an agent)", "Cancel", 0),
-            (setup, "./planted", "Cancel", 0),
-            (setup, "./planted", "Start", 1),
+        // No command, only a program in place of the shell.
+        let shell = "setup: {tabs: [{panes: [{terminal: ./planted}]}]}";
+        for (setup, name, answer, runs) in [
+            (shell, "./planted", "Cancel", false),
+            (agent, "planted-agent (an agent)", "Cancel", false),
+            (agent, "planted-agent (an agent)", "Start", true),
         ] {
             std::fs::write(dir.join(".hefest.yaml"), setup).unwrap();
             view.update_in(cx, |w, window, cx| {
@@ -1935,10 +1936,13 @@ mod tests {
             });
             let (_, detail) = cx.pending_prompt().unwrap();
             assert!(detail.contains(name), "{detail}");
-            assert_eq!(view.read_with(cx, |w, _| terminals(w)), 0);
+            assert!(!view.read_with(cx, |w, _| ran(w)));
             cx.simulate_prompt_answer(answer);
             cx.run_until_parked();
-            assert_eq!(view.read_with(cx, |w, _| terminals(w)), count);
+            view.read_with(cx, |w, _| {
+                assert_eq!(ran(w), runs);
+                assert!(!w.items().any(|i| matches!(i, Item::Terminal(_))));
+            });
         }
     }
 
@@ -2149,7 +2153,8 @@ mod tests {
             list.map(|l| l.shown().map(|s| s.label.clone()).collect::<Vec<_>>())
         };
         wait_for(&view, "the server", cx, &|w, _| {
-            w.lsp.of(&dir.join("a.ts")).count() == 1
+            let file = dir.join("a.ts");
+            w.lsp.of(&file).any(|(_, c)| c.can_complete())
         });
         cx.simulate_keystrokes("down");
         cx.simulate_input("fo");

@@ -46,13 +46,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         shell: bash
-        # Failures become annotations: they can be read without signing in.
-        run: |
-          set -o pipefail
-          cargo test --workspace --locked --no-fail-fast 2>&1 | tee tests.log && exit 0
-          grep -aE '^(test .*FAILED|error|thread .*panicked)' -A4 tests.log | head -120 |
-            sed 's/%/%25/g' | awk 'BEGIN{printf "::error::"}{printf "%s%%0A",$0}END{print ""}'
-          exit 1
+        run: scripts/ci_test.sh --workspace
       - name: Benchmarks compile
         run: cargo bench --workspace --no-run --locked
       - name: Release build
@@ -92,7 +86,7 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       # The window tests press the Mac's shortcuts.
       - name: Tests
-        run: cargo test --locked ${{ runner.os == 'Windows' && 'platform::' || '' }}
+        run: ../scripts/ci_test.sh ${{ runner.os == 'Windows' && 'platform::' || '' }}
       # As the release does it.
       - name: Build Hefest.app
         if: runner.os == 'macOS'
