@@ -12,10 +12,11 @@ use hefest_core::model::assist::{More, Part, Suggestion};
 use hefest_core::model::files::FileIndex;
 use hefest_core::model::find::{Hit, SearchQuery, SearchStats};
 use hefest_core::model::git::{BlameLine, Branch, Stash, Worktree};
-use hefest_core::model::git::{Commit, FileDiffView, PickedLine, Status};
+use hefest_core::model::git::{Commit, PickedLine, Side, Status};
 use hefest_core::{Action, AppState, Key, Mouse, PaneCommand, PaneId, PaneKind};
-use hefest_diff::{FilePatch, Mark};
+use hefest_diff::Mark;
 use hefest_editor::complete::{Accepted, Ask};
+use hefest_editor::review::ReviewFile;
 use hefest_editor::{Clipboard, DocId, Document, MemoryClipboard};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -108,6 +109,10 @@ pub enum GitRequest {
         text: String,
         done: bool,
     },
+    /// Show the next (or previous) changed file in this diff pane.
+    NextDiff {
+        forward: bool,
+    },
     /// Blame annotations for an editor's file (answered with [`PaneMsg::Blame`]).
     Blame(PathBuf),
     Command(hefest_core::GitCommand),
@@ -132,11 +137,14 @@ impl GitInfo {
 /// What a diff pane shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DiffContent {
-    File(FileDiffView),
+    File {
+        file: Box<ReviewFile>,
+        side: Side,
+    },
     Commit {
         oid: String,
         message: String,
-        files: Vec<FilePatch>,
+        files: Vec<ReviewFile>,
     },
     Conflicts {
         path: String,
@@ -218,6 +226,8 @@ pub enum PaneMsg {
     Diff {
         workdir: PathBuf,
         content: DiffContent,
+        /// Which one it is of all the changes, and how many there are.
+        place: Option<(usize, usize)>,
     },
     LogPage {
         skip: usize,

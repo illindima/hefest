@@ -1,32 +1,38 @@
-//! A diff in a tab: one file's changes, a commit, or a conflicted file to resolve. Hunks and
-//! selected lines can be staged, unstaged or thrown away.
+//! A diff in a tab: one file's changes, a commit, or a conflicted file to resolve. Side by
+//! side where it fits, with the unchanged lines away from any change folded until they are
+//! asked for. Hunks and selected lines can be staged, unstaged or thrown away.
 
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
-    ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window, div, point,
-    prelude::*, px, uniform_list,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
+    HighlightStyle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    ScrollEvent, ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window, canvas,
+    div, fill, point, prelude::*, px, size, uniform_list,
 };
 use hefest_core::DiffTarget;
-use hefest_core::model::git::{FileDiffView, PickedLine, short};
-use hefest_diff::{FileDiff, FilePatch, FileStatus, LineKind, Resolution, Segment};
+use hefest_core::config::{DiffConfig, DiffLayout};
+use hefest_core::model::git::{PickedLine, short};
+use hefest_diff::{FileStatus, LineKind, Resolution, Segment};
 use hefest_editor::Hl;
+use hefest_editor::review::{Review, ReviewFile, ReviewRow, Show};
 
+use crate::actions::Copy as CopyText;
 use crate::chrome::lines_label;
 use crate::theme::Theme;
 use crate::ui::{button, chip, icon, icon_button, tip};
 
-/// Larger diffs are shown without syntax colors.
-const MAX_COLORED: usize = 3000;
+/// Rows kept above a change that is jumped to: the lines that lead to it.
+const LEAD: usize = 5;
+/// The strip along the right edge that shows where the changes are.
+const STRIP: f32 = 12.;
 
 pub enum Content {
     Loading,
-    File(FileDiffView),
+    File(Box<ReviewFile>),
     Commit {
         message: String,
-        files: Vec<FilePatch>,
+        files: Vec<ReviewFile>,
     },
     /// The conflicted file's text.
     Conflicts(String),
@@ -51,36 +57,50 @@ pub enum DiffEvent {
     },
     /// Go to the file, at a 0-based line.
     Open(String, usize),
+    /// Show the next (or previous) changed file here.
+    Next {
+        forward: bool,
+        land: Land,
+    },
+    /// How changes are to be shown from now on.
+    Style(DiffConfig),
+}
+
+/// Where to start in the file that is shown next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Land {
+    First,
+    /// At its last change, having come from the file after it.
+    Last,
 }
 
 type Colors = Vec<(Range<usize>, Hl)>;
 
-struct File {
-    path: String,
-    title: String,
-    binary: bool,
-    diff: FileDiff,
-    /// Per hunk and line: the words that changed, and syntax colors.
-    words: Vec<Vec<Vec<Range<usize>>>>,
-    colors: Vec<Vec<Colors>>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Row {
     Message(usize),
     File(usize),
-    Hunk(usize, usize),
-    Line(usize, usize, usize),
-    Pair(usize, usize, Option<usize>, Option<usize>),
+    /// A row of file `.0`.
+    Code(usize, ReviewRow),
     Text(usize),
     Choose(usize),
     /// A line of conflict `.0`: `.1` is ours (0), the common ancestor (1) or theirs (2).
     Part(usize, u8, usize),
 }
 
+/// What a row is about, whatever number it has.
+#[derive(Clone, Copy)]
+enum Spot {
+    File(usize),
+    Hunk(usize, usize),
+    Line(usize, usize),
+}
+
 pub struct DiffView {
     pub target: DiffTarget,
-    files: Vec<File>,
+    /// Which one it is of all the changes, and how many there are.
+    pub place: Option<(usize, usize)>,
+    files: Vec<ReviewFile>,
     message: Vec<String>,
     segments: Vec<Segment>,
     choices: Vec<Resolution>,
@@ -88,12 +108,25 @@ pub struct DiffView {
     texts: Vec<String>,
     note: Option<String>,
     rows: Vec<Row>,
+    style: DiffConfig,
+    /// As the rows are laid out now: side by side.
     split: bool,
+    /// How wide the code is drawn, how wide its longest line is, and the line numbers.
+    width: f32,
+    longest: f32,
+    numbers: f32,
+    /// Where something changed: the part of the height, from 0 to 1, and the color.
+    marks: Vec<(Range<f32>, Hsla)>,
+    /// Another diff is on its way: where to start in it.
+    land: Option<Land>,
     /// Selected rows; the second one moves.
     picked: Option<(usize, usize)>,
     dragging: bool,
+    /// The strip on the right is being dragged.
+    sliding: bool,
     left: f32,
     scroll: UniformListScrollHandle,
+    strip_at: Bounds<Pixels>,
     focus: FocusHandle,
     theme: Theme,
 }
@@ -106,87 +139,16 @@ impl Focusable for DiffView {
     }
 }
 
-/// Syntax colors for each line of a hunk, reading its old and new side as code.
-fn colors(path: &str, hunk: &hefest_diff::Hunk) -> Vec<Colors> {
-    let mut out = vec![Vec::new(); hunk.lines.len()];
-    for old in [true, false] {
-        let mut text = String::new();
-        let mut starts = Vec::new();
-        for (i, l) in hunk.lines.iter().enumerate() {
-            let skip = if old {
-                LineKind::Added
-            } else {
-                LineKind::Removed
-            };
-            if l.kind != skip {
-                starts.push((text.len(), i));
-                text.push_str(l.text());
-                text.push('\n');
-            }
-        }
-        for s in hefest_editor::syntax::highlight_text(std::path::Path::new(path), &text) {
-            let mut n = starts.partition_point(|(at, _)| *at <= s.start).max(1) - 1;
-            while let Some((at, i)) = starts.get(n).filter(|(at, _)| *at < s.end) {
-                let len = hunk.lines[*i].text().len();
-                let range = s.start.saturating_sub(*at)..(s.end - at).min(len);
-                // Context lines are on both sides; the new one wins.
-                let wanted = !old || hunk.lines[*i].kind == LineKind::Removed;
-                if wanted && !range.is_empty() {
-                    out[*i].push((range, s.hl));
-                }
-                n += 1;
-            }
-        }
-    }
-    out
-}
-
-impl File {
-    fn new(path: String, title: String, binary: bool, diff: FileDiff) -> Self {
-        let size: usize = diff.hunks.iter().map(|h| h.lines.len()).sum();
-        let words = diff
-            .hunks
-            .iter()
-            .map(|h| {
-                let mut w = vec![Vec::new(); h.lines.len()];
-                for (l, r) in h.side_by_side() {
-                    if let (Some(l), Some(r)) = (l, r)
-                        && l != r
-                    {
-                        let (a, b) = hefest_diff::word_diff(h.lines[l].text(), h.lines[r].text());
-                        w[l] = a;
-                        w[r] = b;
-                    }
-                }
-                w
-            })
-            .collect();
-        let colors = diff
-            .hunks
-            .iter()
-            .map(|h| {
-                if size > MAX_COLORED {
-                    vec![Vec::new(); h.lines.len()]
-                } else {
-                    colors(&path, h)
-                }
-            })
-            .collect();
-        Self {
-            path,
-            title,
-            binary,
-            diff,
-            words,
-            colors,
-        }
-    }
-}
-
 impl DiffView {
-    pub fn new(target: DiffTarget, theme: Theme, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        target: DiffTarget,
+        style: DiffConfig,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             target,
+            place: None,
             files: Vec::new(),
             message: Vec::new(),
             segments: Vec::new(),
@@ -194,11 +156,19 @@ impl DiffView {
             texts: Vec::new(),
             note: None,
             rows: Vec::new(),
-            split: false,
+            style,
+            split: style.view == DiffLayout::SideBySide,
+            width: 0.,
+            longest: 0.,
+            numbers: 0.,
+            marks: Vec::new(),
+            land: Some(Land::First),
             picked: None,
             dragging: false,
+            sliding: false,
             left: 0.,
             scroll: UniformListScrollHandle::new(),
+            strip_at: Bounds::default(),
             focus: cx.focus_handle(),
             theme,
         }
@@ -206,17 +176,85 @@ impl DiffView {
 
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
+        self.lay_out();
         cx.notify();
     }
 
-    /// Shows another diff in this tab, from its top.
-    pub fn aim(&mut self, target: DiffTarget, cx: &mut Context<Self>) {
+    /// Follows what is configured, or was chosen in another diff.
+    pub fn set_style(&mut self, style: DiffConfig, cx: &mut Context<Self>) {
+        if self.style == style {
+            return;
+        }
+        let whole = (style.whole_file != self.style.whole_file).then_some(style.whole_file);
+        self.style = style;
+        let split = self.divides();
+        self.rearrange(|v| {
+            v.split = split;
+            for f in &mut v.files {
+                match whole {
+                    Some(true) => f.review.show_all(),
+                    Some(false) => f.review.fold_again(),
+                    None => {}
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// Changes how this diff is shown, and those opened later.
+    fn choose(&mut self, style: DiffConfig, cx: &mut Context<Self>) {
+        self.set_style(style, cx);
+        cx.emit(DiffEvent::Style(style));
+    }
+
+    fn choose_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        let view = if split {
+            DiffLayout::SideBySide
+        } else {
+            DiffLayout::Unified
+        };
+        self.choose(DiffConfig { view, ..self.style }, cx);
+    }
+
+    fn choose_whole(&mut self, whole_file: bool, cx: &mut Context<Self>) {
+        self.choose(
+            DiffConfig {
+                whole_file,
+                ..self.style
+            },
+            cx,
+        );
+    }
+
+    /// The width of a character of code, nearly.
+    fn char(&self) -> f32 {
+        self.theme.size.code * 0.602
+    }
+
+    fn divides(&self) -> bool {
+        self.style.view.divides((self.width / self.char()) as usize)
+    }
+
+    /// The view has become this wide.
+    fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if self.width != width {
+            self.width = width;
+            let split = self.divides();
+            if split != self.split {
+                self.rearrange(|v| v.split = split);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Shows another diff in this tab.
+    pub fn aim(&mut self, target: DiffTarget, land: Land, cx: &mut Context<Self>) {
         if self.target != target {
             self.target = target;
+            self.place = None;
             self.segments.clear();
             self.choices.clear();
-            self.left = 0.;
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.land = Some(land);
             cx.notify();
         }
     }
@@ -232,33 +270,40 @@ impl DiffView {
     }
 
     pub fn show(&mut self, content: Content, cx: &mut Context<Self>) {
-        self.files.clear();
+        // Git was asked again, and it is all the same: what is selected stays.
+        if let (None, None, Content::File(new), [old]) =
+            (self.land, &self.note, &content, &self.files[..])
+            && new.path == old.path
+            && new.review.lines == old.review.lines
+        {
+            return;
+        }
+        let at = self.picked.map_or(self.top(), |p| p.1);
+        let at = match self.spot(at) {
+            Some(Spot::Line(f, i)) => Some((f, self.files[f].review.new_number(i))),
+            _ => None,
+        };
+        let screen = self.screen_of(self.picked.map_or(self.top(), |p| p.1));
+        let old = std::mem::take(&mut self.files);
         self.message.clear();
         self.note = None;
         self.picked = None;
+        let loading = matches!(content, Content::Loading);
         match content {
             Content::Loading => self.note = Some("Loading…".into()),
             Content::Error(e) => self.note = Some(e),
-            Content::File(v) => {
-                if v.diff.is_empty() && !v.binary {
-                    self.note = Some("No changes here any more".into());
+            Content::File(file) => {
+                if file.review.is_empty() && !file.binary {
+                    self.note = Some("No changes are left here.".into());
+                } else if file.binary {
+                    self.note = Some("A binary file: its changes cannot be shown.".into());
                 }
-                let title = v.path.clone();
-                self.files.push(File::new(v.path, title, v.binary, v.diff));
+                self.files.push(*file);
             }
             Content::Commit { message, files } => {
                 self.message = message.lines().map(String::from).collect();
                 self.message.push(String::new());
-                for f in files {
-                    let title = match f.status {
-                        FileStatus::Renamed => format!("{} → {}", f.old_path, f.new_path),
-                        FileStatus::Deleted => format!("{} (deleted)", f.old_path),
-                        FileStatus::Added => format!("{} (new)", f.new_path),
-                        _ => f.path().to_string(),
-                    };
-                    self.files
-                        .push(File::new(f.path().to_string(), title, f.binary, f.diff));
-                }
+                self.files = files;
             }
             Content::Conflicts(text) => match hefest_diff::parse_conflicts(&text) {
                 Some(segments) => {
@@ -276,6 +321,118 @@ impl DiffView {
                 }
             },
         }
+        for (i, file) in self.files.iter_mut().enumerate() {
+            if self.style.whole_file {
+                file.review.show_all();
+            } else if let Some(old) = old.get(i).filter(|_| self.land.is_none()) {
+                file.review.open_like(&old.review);
+            }
+        }
+        self.lay_out();
+        if !loading && let Some(land) = self.land.take() {
+            self.left = 0.;
+            self.scroll_to(0, 0.);
+            let file = matches!(self.target, DiffTarget::File { .. });
+            let mut stops = (0..self.rows.len()).filter(|i| self.is_stop(*i));
+            let stop = match land {
+                Land::First => stops.next(),
+                Land::Last => stops.next_back(),
+            };
+            if let Some(stop) = stop.filter(|_| file) {
+                self.stop_at(stop);
+            }
+        } else if let Some((f, number)) = at
+            && let Some(i) = self.files.get(f).and_then(|f| f.review.at_new(number))
+            && let Some(row) = self.row_of(Spot::Line(f, i))
+        {
+            self.scroll_to(row, screen);
+        }
+        cx.notify();
+    }
+
+    // ---- where things are --------------------------------------------------------------
+
+    /// The first row that is seen, wholly or in part.
+    fn top(&self) -> usize {
+        let y = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        (y / self.theme.size.code_row).max(0.) as usize
+    }
+
+    /// How many rows fit.
+    fn fits(&self) -> usize {
+        let height = self.scroll.0.borrow().base_handle.bounds().size.height;
+        (f32::from(height) / self.theme.size.code_row) as usize
+    }
+
+    /// How far below the top edge a row is.
+    fn screen_of(&self, row: usize) -> f32 {
+        let y = f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        row as f32 * self.theme.size.code_row + y
+    }
+
+    /// Scrolls so that a row is `screen` below the top edge, or as near as there is room.
+    fn scroll_to(&self, row: usize, screen: f32) {
+        let mut state = self.scroll.0.borrow_mut();
+        state.deferred_scroll_to_item = None;
+        let y = (screen - row as f32 * self.theme.size.code_row).min(0.);
+        state.base_handle.set_offset(point(px(0.), px(y)));
+    }
+
+    fn spot(&self, row: usize) -> Option<Spot> {
+        match *self.rows.get(row)? {
+            Row::File(f) => Some(Spot::File(f)),
+            Row::Code(f, ReviewRow::Hunk(h)) => Some(Spot::Hunk(f, h)),
+            Row::Code(f, ReviewRow::Fold(n)) => {
+                Some(Spot::Line(f, self.files[f].review.first_hidden(n)))
+            }
+            Row::Code(f, row) => Some(Spot::Line(f, row.line()?)),
+            _ => None,
+        }
+    }
+
+    fn row_of(&self, spot: Spot) -> Option<usize> {
+        let is = |row: Row| self.rows.iter().position(|r| *r == row);
+        match spot {
+            Spot::File(f) => is(Row::File(f)),
+            Spot::Hunk(f, h) => is(Row::Code(f, ReviewRow::Hunk(h))),
+            Spot::Line(f, line) => {
+                let of = |r: &Row| match *r {
+                    Row::Code(g, row) if g == f => Some(row),
+                    _ => None,
+                };
+                let first = self.rows.iter().position(|r| of(r).is_some())?;
+                let rows: Vec<_> = self.rows[first..].iter().map_while(of).collect();
+                Some(first + self.files.get(f)?.review.row_of(&rows, line)?)
+            }
+        }
+    }
+
+    /// Lays the rows out again after `change`. What is selected, or else in sight, stays
+    /// where it is.
+    fn rearrange(&mut self, change: impl FnOnce(&mut Self)) {
+        let seen = self.top()..self.top() + self.fits().max(1);
+        let picked = self.picked.map(|p| p.1).filter(|r| seen.contains(r));
+        let is_code = |r: &usize| {
+            let row = self.rows.get(*r);
+            matches!(row, Some(Row::Code(_, row)) if row.line().is_some())
+        };
+        let at = picked.or_else(|| seen.clone().find(is_code));
+        let held = at.and_then(|r| Some((self.spot(r)?, self.screen_of(r))));
+        change(self);
+        self.picked = None;
+        self.lay_out();
+        if let Some((spot, screen)) = held
+            && let Some(row) = self.row_of(spot)
+        {
+            self.scroll_to(row, screen);
+            self.picked = picked.map(|_| (row, row));
+        }
+    }
+
+    /// Shows hidden lines. They appear where the fold was.
+    fn unfold(&mut self, f: usize, fold: usize, what: Show, cx: &mut Context<Self>) {
+        self.files[f].review.show(fold, what);
+        self.picked = None;
         self.lay_out();
         cx.notify();
     }
@@ -287,14 +444,11 @@ impl DiffView {
             if commit {
                 rows.push(Row::File(f));
             }
-            for (h, hunk) in file.diff.hunks.iter().enumerate() {
-                rows.push(Row::Hunk(f, h));
-                if self.split {
-                    let pairs = hunk.side_by_side().into_iter();
-                    rows.extend(pairs.map(|(l, r)| Row::Pair(f, h, l, r)));
-                } else {
-                    rows.extend((0..hunk.lines.len()).map(|i| Row::Line(f, h, i)));
-                }
+            if !file.review.is_empty() {
+                // A new file has nothing beside it: it gets all the room, unless asked for.
+                let alone = self.style.view == DiffLayout::Auto && file.review.is_one_sided();
+                let code = file.review.rows(self.split && !alone).into_iter();
+                rows.extend(code.map(|row| Row::Code(f, row)));
             }
         }
         self.texts.clear();
@@ -321,17 +475,57 @@ impl DiffView {
             }
         }
         self.rows = rows;
+        let lines = || self.files.iter().flat_map(|f| &f.review.lines);
+        let number = lines().filter_map(|l| l.new.max(l.old)).max().unwrap_or(1);
+        self.numbers = (number.to_string().len().max(3) as f32 + 1.6) * self.char();
+        let texts = lines().map(|l| &l.text).chain(&self.texts);
+        let longest = texts.map(|t| t.chars().count() + 3 * t.matches('\t').count());
+        self.longest = longest.max().unwrap_or(0) as f32 * self.char();
+        self.mark_changes();
     }
 
-    fn lines_of(&self, row: usize) -> Vec<(usize, usize, usize)> {
+    /// Where the changes are, for the strip on the right.
+    fn mark_changes(&mut self) {
+        let (t, all) = (self.theme, self.rows.len().max(1) as f32);
+        let mut marks: Vec<(Range<usize>, Hsla)> = Vec::new();
+        for (at, row) in self.rows.iter().enumerate() {
+            let color = match *row {
+                Row::Code(_, ReviewRow::Pair(Some(l), Some(r))) if l != r => t.modified,
+                Row::Code(f, row) => match row.line().map(|i| self.files[f].review.lines[i].kind) {
+                    Some(LineKind::Added) => t.added,
+                    Some(LineKind::Removed) => t.removed,
+                    _ => continue,
+                },
+                Row::Choose(_) | Row::Part(..) => t.modified,
+                _ => continue,
+            };
+            match marks.last_mut() {
+                Some((r, c)) if r.end == at && *c == color => r.end += 1,
+                _ => marks.push((at..at + 1, color)),
+            }
+        }
+        let part = |(r, c): (Range<usize>, Hsla)| (r.start as f32 / all..r.end as f32 / all, c);
+        self.marks = marks.into_iter().map(part).collect();
+    }
+
+    /// Lines on a row as (file, line).
+    fn lines_of(&self, row: usize) -> Vec<(usize, usize)> {
         match self.rows.get(row) {
-            Some(&Row::Line(f, h, i)) => vec![(f, h, i)],
-            Some(&Row::Pair(f, h, l, r)) => {
-                let mut v: Vec<_> = l.into_iter().chain(r).map(|i| (f, h, i)).collect();
+            Some(&Row::Code(f, ReviewRow::Line(i))) => vec![(f, i)],
+            Some(&Row::Code(f, ReviewRow::Pair(l, r))) => {
+                let mut v: Vec<_> = l.into_iter().chain(r).map(|i| (f, i)).collect();
                 v.dedup();
                 v
             }
             _ => vec![],
+        }
+    }
+
+    fn hunk_of(&self, row: usize) -> Option<(usize, usize)> {
+        match self.spot(row)? {
+            Spot::Hunk(f, h) => Some((f, h)),
+            Spot::Line(f, i) => Some((f, self.files[f].review.hunk_of(i)?)),
+            Spot::File(_) => None,
         }
     }
 
@@ -340,10 +534,10 @@ impl DiffView {
     }
 
     /// The changed lines among `lines`, as git operations want them.
-    fn changed(&self, lines: impl Iterator<Item = (usize, usize, usize)>) -> Vec<PickedLine> {
+    fn changed(&self, lines: impl Iterator<Item = (usize, usize)>) -> Vec<PickedLine> {
         lines
-            .filter_map(|(f, h, i)| {
-                let l = &self.files[f].diff.hunks[h].lines[i];
+            .filter_map(|(f, i)| {
+                let l = &self.files[f].review.lines[i];
                 let (added, line) = match l.kind {
                     LineKind::Context => return None,
                     LineKind::Added => (true, l.new?),
@@ -352,20 +546,21 @@ impl DiffView {
                 Some(PickedLine {
                     added,
                     line,
-                    text: l.text().to_string(),
+                    text: l.text.clone(),
                 })
             })
             .collect()
     }
 
-    /// The selected changed lines, else the whole hunk.
+    /// The selected changed lines, if the selection is in this hunk; else all of the hunk.
     fn chosen(&self, f: usize, h: usize) -> (Vec<PickedLine>, bool) {
-        let picked = self.changed(self.picked_rows().flat_map(|r| self.lines_of(r)));
-        if picked.is_empty() {
-            let n = self.files[f].diff.hunks[h].lines.len();
-            (self.changed((0..n).map(|i| (f, h, i))), false)
+        let all = self.files[f].review.hunk(h);
+        let picked: Vec<_> = self.picked_rows().flat_map(|r| self.lines_of(r)).collect();
+        let here = picked.iter().filter(|(g, i)| *g == f && all.contains(i));
+        if self.changed(here.copied()).is_empty() {
+            (self.changed(all.map(|i| (f, i))), false)
         } else {
-            (picked, true)
+            (self.changed(picked.into_iter()), true)
         }
     }
 
@@ -389,8 +584,8 @@ impl DiffView {
             return;
         };
         let lines = |new: bool| {
-            let of = picked.iter().filter(|p| p.0 == f).filter_map(|&(f, h, i)| {
-                let l = &self.files[f].diff.hunks[h].lines[i];
+            let of = picked.iter().filter(|p| p.0 == f).filter_map(|&(f, i)| {
+                let l = &self.files[f].review.lines[i];
                 if new { l.new } else { l.old }
             });
             let of: Vec<u32> = of.collect();
@@ -425,21 +620,111 @@ impl DiffView {
         });
     }
 
-    /// Scrolls to the next or previous hunk or conflict.
+    fn is_stop(&self, row: usize) -> bool {
+        matches!(
+            self.rows.get(row),
+            Some(Row::Code(_, ReviewRow::Hunk(_)) | Row::Choose(_))
+        )
+    }
+
+    fn stop_at(&mut self, row: usize) {
+        self.picked = Some((row, row));
+        self.scroll_to(row, LEAD as f32 * self.theme.size.code_row);
+    }
+
+    /// Goes to the next or previous change or conflict, and past the last one to the next
+    /// file.
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let top = self.scroll.0.borrow().base_handle.logical_scroll_top().0;
-        let stop = |i: &usize| matches!(self.rows[*i], Row::Hunk(..) | Row::Choose(_));
-        let at = self.picked.map_or(top, |p| p.1);
+        let top = self.top();
+        let seen = top..top + self.fits().max(1);
+        // Where one looks: at what is selected, unless it was scrolled away.
+        let at = self.picked.map(|p| p.1).filter(|r| seen.contains(r));
+        let at = at.unwrap_or(if forward { top + LEAD } else { top });
         let to = if forward {
-            (at + 1..self.rows.len()).find(stop)
+            (at + 1..self.rows.len()).find(|i| self.is_stop(*i))
         } else {
-            (0..at.min(self.rows.len())).rev().find(stop)
+            (0..at.min(self.rows.len()))
+                .rev()
+                .find(|i| self.is_stop(*i))
+        };
+        match to {
+            Some(i) => self.stop_at(i),
+            None => {
+                if let DiffTarget::File { .. } = self.target {
+                    let land = if forward { Land::First } else { Land::Last };
+                    cx.emit(DiffEvent::Next { forward, land });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Goes to the next or previous file, of the commit or of all that changed.
+    fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !matches!(self.target, DiffTarget::Commit(_)) {
+            let land = Land::First;
+            cx.emit(DiffEvent::Next { forward, land });
+            return;
+        }
+        let top = self.top();
+        let is_file = |i: &usize| matches!(self.rows[*i], Row::File(_));
+        let to = if forward {
+            (top + 1..self.rows.len()).find(is_file)
+        } else {
+            (0..top.min(self.rows.len())).rev().find(is_file)
         };
         if let Some(i) = to {
-            self.picked = Some((i, i));
-            self.scroll.scroll_to_item(i, ScrollStrategy::Top);
+            self.picked = None;
+            self.scroll_to(i, 0.);
             cx.notify();
         }
+    }
+
+    /// Shows more lines around the change that is selected, or in sight.
+    fn more(&mut self, cx: &mut Context<Self>) {
+        let seen = self.top()..self.top() + self.fits().max(1);
+        let picked = self.picked.map(|p| p.1).filter(|r| seen.contains(r));
+        let at = picked.or_else(|| seen.clone().find(|r| self.is_stop(*r)));
+        let near = match at.or(Some(self.top())).and_then(|r| self.spot(r)) {
+            Some(Spot::Hunk(f, h)) => Some((f, h)),
+            Some(Spot::Line(f, i)) => self.files[f].review.nearest(i).map(|h| (f, h)),
+            _ => None,
+        };
+        if let Some((f, h)) = near {
+            self.picked = self.picked.or(at.map(|r| (r, r)));
+            self.rearrange(|v| {
+                v.files[f].review.show_around(h);
+            });
+            cx.notify();
+        }
+    }
+
+    /// Opens the file at the line of a row.
+    fn open_at(&self, row: usize, cx: &mut Context<Self>) {
+        let (f, line) = match self.spot(row) {
+            Some(Spot::File(f)) => (f, 0),
+            Some(Spot::Hunk(f, h)) => (f, self.files[f].review.first_change(h)),
+            Some(Spot::Line(f, i)) => (f, i),
+            None => return,
+        };
+        let file = &self.files[f];
+        let number = file.review.new_number(line) as usize;
+        cx.emit(DiffEvent::Open(file.path.clone(), number.saturating_sub(1)));
+    }
+
+    /// The selected lines, as they are now; removed ones only by themselves.
+    fn copied(&self) -> String {
+        let lines = self.picked_rows().flat_map(|r| self.lines_of(r));
+        let lines: Vec<_> = lines.map(|(f, i)| &self.files[f].review.lines[i]).collect();
+        let gone = lines.iter().all(|l| l.kind == LineKind::Removed);
+        let mut text = String::new();
+        for l in lines {
+            if gone || l.kind != LineKind::Removed {
+                text.push_str(&l.text);
+                text.push('\n');
+            }
+        }
+        text
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -447,17 +732,28 @@ impl DiffView {
         if m.platform || m.control {
             return;
         }
-        let hunk = self.picked.and_then(|(_, r)| match self.rows.get(r) {
-            Some(Row::Hunk(f, h) | Row::Line(f, h, _) | Row::Pair(f, h, ..)) => Some((*f, *h)),
-            _ => None,
-        });
         let staged = matches!(self.target, DiffTarget::File { staged: true, .. });
+        let conflicts = !self.choices.is_empty();
         match e.keystroke.key.as_str() {
             "n" => self.step(!m.shift, cx),
-            "v" => self.toggle_split(cx),
+            "]" => self.step_file(true, cx),
+            "[" => self.step_file(false, cx),
+            "v" if !conflicts => self.choose_split(!self.split, cx),
+            "f" if !conflicts => self.choose_whole(!self.style.whole_file, cx),
+            "e" if !conflicts => self.more(cx),
             "c" => self.comment(None, cx),
+            "enter" | "o" => {
+                if let Some((_, row)) = self.picked {
+                    match self.rows.get(row) {
+                        Some(&Row::Code(f, ReviewRow::Fold(n))) => {
+                            self.unfold(f, n, Show::All, cx);
+                        }
+                        _ => self.open_at(row, cx),
+                    }
+                }
+            }
             key @ ("up" | "down") => {
-                let (anchor, head) = self.picked.unwrap_or((0, 0));
+                let (anchor, head) = self.picked.unwrap_or((self.top(), self.top()));
                 let last = self.rows.len().saturating_sub(1);
                 let head = if key == "up" {
                     head.saturating_sub(1)
@@ -474,6 +770,7 @@ impl DiffView {
             }
             key @ ("s" | "u" | "d") => {
                 let fits = (key == "u") == staged;
+                let hunk = self.picked.and_then(|(_, r)| self.hunk_of(r));
                 if let Some((f, h)) = hunk.filter(|_| fits) {
                     self.act(f, h, key == "d", cx);
                 }
@@ -481,13 +778,6 @@ impl DiffView {
             _ => return,
         }
         cx.stop_propagation();
-    }
-
-    fn toggle_split(&mut self, cx: &mut Context<Self>) {
-        self.split = !self.split;
-        self.picked = None;
-        self.lay_out();
-        cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -532,13 +822,19 @@ impl DiffView {
         )
     }
 
-    fn diff_line(&self, f: usize, h: usize, i: usize, numbers: &[Option<u32>]) -> Div {
+    /// A line of file `f`; side by side it has the number of its side only.
+    fn diff_line(&self, f: usize, i: usize, old_side: Option<bool>) -> Div {
         let t = self.theme;
-        let line = &self.files[f].diff.hunks[h].lines[i];
+        let line = &self.files[f].review.lines[i];
         let (sign, color) = match line.kind {
             LineKind::Context => (" ", None),
             LineKind::Added => ("+", Some(t.added)),
             LineKind::Removed => ("−", Some(t.removed)),
+        };
+        let numbers = match old_side {
+            None => vec![line.old, line.new],
+            Some(true) => vec![line.old],
+            Some(false) => vec![line.new],
         };
         div()
             .flex()
@@ -546,12 +842,12 @@ impl DiffView {
             .min_w_0()
             .h_full()
             .when_some(color, |d, c| d.bg(c.opacity(0.11)))
-            .children(numbers.iter().map(|n| {
+            .children(numbers.into_iter().map(|n| {
                 div()
                     .flex()
                     .flex_none()
                     .justify_end()
-                    .w(px(40.))
+                    .w(px(self.numbers))
                     .text_color(t.faint)
                     .children(n.map(|n| n.to_string()))
             }))
@@ -565,11 +861,76 @@ impl DiffView {
                     .child(sign),
             )
             .child(self.code(
-                line.text(),
-                &self.files[f].colors[h][i],
-                &self.files[f].words[h][i],
+                &line.text,
+                &line.colors,
+                &line.words,
                 color.unwrap_or(t.dim).opacity(0.28),
             ))
+            .when(line.unended && line.kind != LineKind::Context, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .text_color(t.dim)
+                        .child("no line break at the end"),
+                )
+            })
+    }
+
+    /// Lines that are hidden, with what shows them.
+    fn fold_row(
+        &self,
+        line: gpui::Stateful<Div>,
+        at: usize,
+        f: usize,
+        n: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let t = self.theme;
+        let review = &self.files[f].review;
+        let hidden = review.hidden(n);
+        let (above, below) = review.fold_ends(n);
+        let many = hidden > hefest_editor::review::MORE;
+        let some = |id: &'static str, sign, what, says, cx: &mut Context<Self>| {
+            icon_button((id, at), sign, t)
+                .size(px(18.))
+                .tooltip(tip(says, "", t))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.unfold(f, n, what, cx);
+                }))
+        };
+        let selected = self.picked_rows().contains(&at);
+        line.text_size(px(t.size.small))
+            .text_color(t.dim)
+            .bg(if selected {
+                t.selection
+            } else {
+                t.steel.opacity(0.05)
+            })
+            .hover(|d| d.text_color(t.text).bg(t.steel.opacity(0.12)))
+            .tooltip(tip("Show these lines", "↩", t))
+            .on_click(cx.listener(move |this, _, _, cx| this.unfold(f, n, Show::All, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .gap_0p5()
+                    .w(px(self.numbers * if self.split { 1. } else { 2. } + 24.))
+                    .pr_1()
+                    .when(many && above, |d| {
+                        let says = "20 more lines below the code above";
+                        d.child(some("below", "pull", Show::Below, says, cx))
+                    })
+                    .when(many && below, |d| {
+                        let says = "20 more lines above the code below";
+                        d.child(some("above", "up", Show::Above, says, cx))
+                    })
+                    .when(!many, |d| d.child(icon("unfold-small", t.dim))),
+            )
+            .child(format!("{hidden} unchanged lines"))
     }
 
     fn row(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -589,87 +950,95 @@ impl DiffView {
                 .into_any_element(),
             Row::File(f) => {
                 let file = &self.files[f];
-                let path = file.path.clone();
+                let note = match file.status {
+                    Some(FileStatus::Added) => " (new)",
+                    Some(FileStatus::Deleted) => " (deleted)",
+                    _ => "",
+                };
                 ui(line)
                     .px_4()
                     .gap_2()
                     .bg(t.active)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .hover(|d| d.text_color(t.steel))
-                    .child(file.title.clone())
-                    .child(self.counts(&file.diff))
+                    .child(format!("{}{note}", file.title()))
+                    .child(self.counts(&file.review))
                     .when(file.binary, |d| d.child(chip("binary", t.dim, t)))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(DiffEvent::Open(path.clone(), 0));
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_at(at, cx)))
                     .into_any_element()
             }
-            Row::Hunk(f, h) => {
-                let hunk = &self.files[f].diff.hunks[h];
-                let (path, to) = (self.files[f].path.clone(), hunk.new_start as usize);
+            Row::Code(f, ReviewRow::Fold(n)) => {
+                self.fold_row(ui(line), at, f, n, cx).into_any_element()
+            }
+            Row::Code(_, ReviewRow::Gap) => ui(line)
+                .px_4()
+                .text_color(t.dim)
+                .child("⋯")
+                .into_any_element(),
+            Row::Code(f, ReviewRow::Hunk(h)) => {
+                let review = &self.files[f].review;
                 let staged = match &self.target {
                     DiffTarget::File { staged, .. } => Some(*staged),
                     _ => None,
                 };
-                let some = !self
-                    .changed(self.picked_rows().flat_map(|r| self.lines_of(r)))
-                    .is_empty();
+                let some = staged.is_some() && self.chosen(f, h).1;
                 let what = if some { "selected lines" } else { "hunk" };
                 let small = |id: &'static str,
                              label: String,
+                             key: &'static str,
                              discard: bool,
                              cx: &mut Context<Self>| {
                     button((id, at), label, false, t)
                         .h(px(18.))
                         .px_2()
                         .text_size(px(t.size.small))
+                        .tooltip(tip("With the change selected", key, t))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| this.act(f, h, discard, cx)))
                 };
+                let current = self.picked_rows().contains(&at);
+                let number = review.new_number(review.first_change(h));
                 ui(line)
-                    .px_4()
+                    .pl_4()
+                    .pr_2()
                     .gap_2()
                     .text_size(px(t.size.small))
-                    .text_color(t.dim)
-                    .bg(t.steel.opacity(0.09))
+                    .text_color(if current { t.text } else { t.dim })
+                    .bg(t.steel.opacity(if current { 0.2 } else { 0.09 }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.picked = Some((at, at));
+                            cx.notify();
+                        }),
+                    )
+                    .child(format!("Change {} of {}", h + 1, review.hunks()))
                     .child(
                         div()
                             .id(("line", at))
+                            .text_color(t.dim)
                             .hover(|d| d.text_color(t.steel))
-                            .child(format!(
-                                "Line {}",
-                                hunk.new_start + u32::from(hunk.new_len > 0)
-                            ))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(DiffEvent::Open(path.clone(), to));
-                            })),
+                            .tooltip(tip("Open the file here", "↩", t))
+                            .child(format!("Line {number}"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_at(at, cx))),
                     )
                     .child(div().flex_1())
                     .when_some(staged, |d, staged| {
                         if staged {
-                            d.child(small("unstage", format!("Unstage {what}"), false, cx))
+                            d.child(small("unstage", format!("Unstage {what}"), "U", false, cx))
                         } else {
-                            d.child(small("discard", format!("Discard {what}"), true, cx))
-                                .child(small("stage", format!("Stage {what}"), false, cx))
+                            d.child(small("discard", format!("Discard {what}"), "D", true, cx))
+                                .child(small("stage", format!("Stage {what}"), "S", false, cx))
                         }
                     })
                     .into_any_element()
             }
-            Row::Line(f, h, i) => {
-                let l = &self.files[f].diff.hunks[h].lines[i];
-                self.selectable(
-                    line,
-                    at,
-                    |d| d.child(self.diff_line(f, h, i, &[l.old, l.new])),
-                    cx,
-                )
-                .into_any_element()
-            }
-            Row::Pair(f, h, l, r) => {
+            Row::Code(f, ReviewRow::Line(i)) => self
+                .selectable(line, at, |d| d.child(self.diff_line(f, i, None)), cx)
+                .into_any_element(),
+            Row::Code(f, ReviewRow::Pair(l, r)) => {
                 let side = |i: Option<usize>, old: bool| match i {
-                    Some(i) => {
-                        let l = &self.files[f].diff.hunks[h].lines[i];
-                        self.diff_line(f, h, i, &[if old { l.old } else { l.new }])
-                    }
+                    Some(i) => self.diff_line(f, i, Some(old)),
                     None => div().flex_1().min_w_0().h_full().bg(t.hover),
                 };
                 self.selectable(
@@ -799,6 +1168,10 @@ impl DiffView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    if e.click_count == 2 {
+                        this.dragging = false;
+                        return this.open_at(at, cx);
+                    }
                     let anchor = this.picked.filter(|_| e.modifiers.shift).map(|p| p.0);
                     this.picked = Some((anchor.unwrap_or(at), at));
                     this.dragging = true;
@@ -816,7 +1189,7 @@ impl DiffView {
             .child(comment)
     }
 
-    fn counts(&self, d: &FileDiff) -> Div {
+    fn counts(&self, d: &Review) -> Div {
         let t = self.theme;
         div()
             .flex()
@@ -824,6 +1197,60 @@ impl DiffView {
             .text_size(px(t.size.small))
             .child(div().text_color(t.added).child(format!("+{}", d.added)))
             .child(div().text_color(t.removed).child(format!("−{}", d.removed)))
+    }
+}
+
+impl DiffView {
+    /// Where the changes are in all of it, and what is in sight: also a scroll bar.
+    fn strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let rows = self.rows.len().max(1) as f32;
+        let (marks, view) = (self.marks.clone(), cx.entity());
+        let seen = -f32::from(self.scroll.0.borrow().base_handle.offset().y) / t.size.code_row;
+        let (from, fits) = (seen / rows, self.fits() as f32 / rows);
+        let paint = move |b: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            let bar = |from: f32, part: f32, x: f32, w: f32, least: f32| {
+                let h = (b.size.height * part).max(px(least)).round();
+                let y = (b.size.height * from).min(b.size.height - h).round();
+                Bounds::new(b.origin + point(px(x), y), size(px(w), h))
+            };
+            if fits < 1. {
+                let thumb = fill(bar(from, fits, 1., STRIP - 2., 24.), t.thumb);
+                window.paint_quad(thumb.corner_radii(px(3.)));
+            }
+            for (part, color) in marks.into_iter().filter(|_| fits < 1.) {
+                let mark = bar(part.start, part.end - part.start, 4., 4., 2.);
+                window.paint_quad(fill(mark, color));
+            }
+        };
+        let measure = move |b: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            view.update(cx, |v, _| v.strip_at = b);
+        };
+        div()
+            .id("strip")
+            .flex_none()
+            .w(px(STRIP))
+            .h_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.sliding = true;
+                    this.slide(e.position, cx);
+                }),
+            )
+            .child(canvas(measure, paint).size_full())
+    }
+
+    /// Puts the middle of what is seen where the strip is pressed.
+    fn slide(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
+        let b = self.strip_at;
+        let part = (to.y - b.top()) / b.size.height.max(px(1.));
+        let row = part.clamp(0., 1.) * self.rows.len() as f32;
+        let half = self.fits() as f32 / 2.;
+        let last = (self.rows.len() as f32 - 2. * half).max(0.);
+        let y = (row - half).clamp(0., last) * self.theme.size.code_row;
+        self.scroll_to(0, -y.round());
+        cx.notify();
     }
 }
 
@@ -847,6 +1274,32 @@ impl Render for DiffView {
             .filter(|c| **c == Resolution::Unresolved)
             .count();
         let conflicts = !self.choices.is_empty();
+        let commit = matches!(self.target, DiffTarget::Commit(_));
+        let place = match self.place {
+            _ if commit => Some(match self.files.len() {
+                1 => "1 file".to_string(),
+                n => format!("{n} files"),
+            }),
+            Some((n, of)) => Some(format!("{n} of {of}")),
+            None => None,
+        };
+        // Words where there is room for them.
+        let roomy = self.width > 56. * t.size.text;
+        let split = self.split;
+        let half = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h_full()
+                .px_2p5()
+                .rounded(px(4.))
+                .text_color(if on { t.text } else { t.dim })
+                .when(on, |d| d.bg(t.active))
+                .when(!on, |d| d.hover(|d| d.text_color(t.text)))
+                .child(label)
+        };
+        let view = cx.entity();
         div()
             .id("diff")
             .key_context("Diff")
@@ -874,7 +1327,7 @@ impl Render for DiffView {
                     .child(div().min_w_0().truncate().child(SharedString::from(name)))
                     .when(!label.is_empty(), |d| d.child(chip(label, t.steel, t)))
                     .when(matches!(self.target, DiffTarget::File { .. }), |d| {
-                        d.children(self.files.first().map(|f| self.counts(&f.diff)))
+                        d.children(self.files.first().map(|f| self.counts(&f.review)))
                     })
                     .child(div().flex_1())
                     .when(conflicts, |d| {
@@ -888,31 +1341,117 @@ impl Render for DiffView {
                                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                         )
                     })
+                    .when(!conflicts && roomy, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .h(px(t.size.button))
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(t.edge)
+                                .text_size(px(t.size.small))
+                                .child(
+                                    half("unified", "Unified", !split)
+                                        .tooltip(tip("Old and new in one column", "V", t))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.choose_split(false, cx);
+                                        })),
+                                )
+                                .child(
+                                    half("side-by-side", "Side by side", split)
+                                        .tooltip(tip("The old file beside the new one", "V", t))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.choose_split(true, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(!conflicts && !roomy, |d| {
+                        d.child(
+                            icon_button("side-by-side", "split", t)
+                                .when(split, |d| d.bg(t.active))
+                                .tooltip(tip("Side by side", "V", t))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_split(!split, cx);
+                                })),
+                        )
+                    })
+                    .when(!conflicts, |d| {
+                        let whole = self.style.whole_file;
+                        let says = if whole {
+                            "Only the lines around each change"
+                        } else {
+                            "The whole file with its changes"
+                        };
+                        let b = if roomy {
+                            button("whole", "", false, t)
+                                .px_2()
+                                .text_size(px(t.size.small))
+                                .border_1()
+                                .border_color(t.edge)
+                                .when(!whole, |d| d.bg(t.plate).text_color(t.dim))
+                                .child(icon("unfold-small", if whole { t.text } else { t.dim }))
+                                .child("Whole file")
+                        } else {
+                            icon_button("whole", "unfold-small", t).when(whole, |d| d.bg(t.active))
+                        };
+                        d.child(b.tooltip(tip(says, "F", t)).on_click(
+                            cx.listener(move |this, _, _, cx| this.choose_whole(!whole, cx)),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                icon_button("previous", "up", t)
+                                    .tooltip(tip("Previous change", "⇧N", t))
+                                    .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
+                            )
+                            .child(
+                                icon_button("next", "pull", t)
+                                    .tooltip(tip("Next change", "N", t))
+                                    .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
+                            ),
+                    )
+                    .children(place.map(|place| {
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                icon_button("previous-file", "left-small", t)
+                                    .tooltip(tip("Previous file", "[", t))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.step_file(false, cx)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(t.size.small))
+                                    .text_color(t.dim)
+                                    .child(place),
+                            )
+                            .child(
+                                icon_button("next-file", "right-small", t)
+                                    .tooltip(tip("Next file", "]", t))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.step_file(true, cx)),
+                                    ),
+                            )
+                    }))
                     .children(path.map(|p| {
                         icon_button("open", "edit", t)
                             .tooltip(tip("Open the file", "", t))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(DiffEvent::Open(p.clone(), 0));
                             }))
-                    }))
-                    .when(!conflicts, |d| {
-                        d.child(
-                            icon_button("previous", "up", t)
-                                .tooltip(tip("Previous change", "⇧N", t))
-                                .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
-                        )
-                        .child(
-                            icon_button("next", "pull", t)
-                                .tooltip(tip("Next change", "N", t))
-                                .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
-                        )
-                        .child(
-                            icon_button("side-by-side", "split", t)
-                                .when(self.split, |d| d.bg(t.active))
-                                .tooltip(tip("Side by side", "V", t))
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
-                        )
-                    }),
+                    })),
             )
             .children(
                 self.note
@@ -920,23 +1459,64 @@ impl Render for DiffView {
                     .map(|n| div().p_4().text_color(t.dim).child(n)),
             )
             .child(
-                uniform_list(
-                    "diff-rows",
-                    self.rows.len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
-                        range.map(|i| this.row(i, cx)).collect()
-                    }),
-                )
-                .track_scroll(&self.scroll)
-                .flex_1()
-                .pb_4()
-                .font_family(t.size.mono)
-                .text_size(px(t.size.code)),
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        canvas(
+                            move |b: Bounds<Pixels>, _, cx| {
+                                let width = f32::from(b.size.width) - STRIP;
+                                if view.read(cx).width != width {
+                                    // The rows are being drawn: change them after that.
+                                    let view = view.clone();
+                                    cx.defer(move |cx| {
+                                        view.update(cx, |v, cx| v.set_width(width, cx));
+                                    });
+                                }
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(
+                        uniform_list(
+                            "diff-rows",
+                            self.rows.len(),
+                            cx.processor(|this, range: Range<usize>, _, cx| {
+                                range.map(|i| this.row(i, cx)).collect()
+                            }),
+                        )
+                        .track_scroll(&self.scroll)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .font_family(t.size.mono)
+                        .text_size(px(t.size.code)),
+                    )
+                    .when(!self.rows.is_empty(), |d| d.child(self.strip(cx))),
             )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                this.sliding &= e.dragging();
+                if this.sliding {
+                    this.slide(e.position, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyText, _, cx| {
+                let text = this.copied();
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(this.theme.size.code_row));
                 if d.x.abs() > d.y.abs() {
-                    this.left = (this.left - f32::from(d.x)).clamp(0., 4000.);
+                    let columns = if this.split { 2. } else { 1. };
+                    let room = this.width / columns - this.numbers * 2. / columns - 40.;
+                    let most = (this.longest - room).max(0.);
+                    this.left = (this.left - f32::from(d.x)).clamp(0., most);
                     cx.notify();
                 }
             }))
@@ -948,28 +1528,187 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    #[test]
-    fn hunks_keep_their_own_syntax_colors() {
-        let diff = hefest_diff::diff("fn a() {}\nlet x = 1;\n", "fn a() {}\nlet y = \"s\";\n", 3);
-        let c = colors("a.rs", &diff.hunks[0]);
-        let has = |i: usize, text: &str, hl: Hl| {
-            let line = diff.hunks[0].lines[i].text();
-            c[i].iter()
-                .any(|(r, h)| *h == hl && &line[r.clone()] == text)
+    use hefest_core::model::git::{FileDiffView, Side};
+
+    fn file(path: &str, old: &str, new: &str) -> Content {
+        Content::File(Box::new(ReviewFile::of(FileDiffView {
+            path: path.into(),
+            side: Side::Unstaged,
+            diff: hefest_diff::diff(old, new, 3),
+            text: new.into(),
+            binary: false,
+            crlf_worktree: false,
+        })))
+    }
+
+    fn target(path: &str) -> DiffTarget {
+        DiffTarget::File {
+            path: path.into(),
+            staged: false,
+        }
+    }
+
+    /// Lines 20 and 160 of 200 are changed.
+    fn long() -> (String, String) {
+        let old: String = (1..=200).map(|i| format!("let x{i} = {i};\n")).collect();
+        let new = old
+            .replace("let x20 = 20;", "let twenty = 20;")
+            .replace("let x160 = 160;", "let more = 160;");
+        (old, new)
+    }
+
+    #[gpui::test]
+    fn folds_open_and_what_one_reads_stays_in_place(cx: &mut gpui::TestAppContext) {
+        let style = DiffConfig::default();
+        let (view, cx) =
+            cx.add_window_view(|_, cx| DiffView::new(target("a.rs"), style, Theme::dark(), cx));
+        cx.simulate_resize(size(px(1400.), px(600.)));
+        let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = said.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, e, _| match e {
+                DiffEvent::Next { forward, land } => {
+                    heard.borrow_mut().push(format!("next {forward} {land:?}"));
+                }
+                DiffEvent::Style(s) => heard.borrow_mut().push(format!("{:?}", s.view)),
+                DiffEvent::Open(path, line) => heard.borrow_mut().push(format!("{path} {line}")),
+                _ => {}
+            })
+            .detach();
+        });
+        let (old, new) = long();
+        view.update(cx, |v, cx| v.show(file("a.rs", &old, &new), cx));
+        cx.run_until_parked();
+        let hunk = |h| Row::Code(0, ReviewRow::Hunk(h));
+        // There is room for both files, and the first change is selected.
+        view.read_with(cx, |v, _| {
+            assert!(v.split);
+            assert_eq!(v.rows[v.picked.unwrap().1], hunk(0));
+            assert_eq!(v.marks.len(), 2);
+        });
+        // The whole file: the second change stays where it was on the screen.
+        view.update(cx, |v, cx| {
+            v.step(true, cx);
+            let row = v.picked.unwrap().1;
+            assert_eq!(v.rows[row], hunk(1));
+        });
+        cx.run_until_parked();
+        let screen = |v: &DiffView| v.screen_of(v.picked.unwrap().1);
+        let before = view.read_with(cx, |v, _| screen(v));
+        view.update(cx, |v, cx| v.choose_whole(true, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!((v.rows[v.picked.unwrap().1], screen(v)), (hunk(1), before));
+            assert!(v.files[0].review.is_whole() && v.top() > 100);
+        });
+        // Lines are staged from the hunk they are in; another one goes as a whole.
+        view.update(cx, |v, _| {
+            let row = v.picked.unwrap().1;
+            assert_eq!((v.chosen(0, 1).0.len(), v.chosen(0, 1).1), (2, false));
+            v.picked = Some((row + 1, row + 1));
+            assert!(v.chosen(0, 1).1 && !v.chosen(0, 0).1);
+            v.picked = Some((row, row));
+        });
+        // Past the last change: the next file.
+        view.update(cx, |v, cx| {
+            v.step(true, cx);
+            v.step_file(false, cx);
+        });
+        // Too narrow for two columns, unless they were asked for.
+        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            assert!(!v.split);
+            assert_eq!(v.rows[v.picked.unwrap().1], hunk(1));
+            v.choose_split(true, cx);
+            assert!(v.split);
+            v.choose_whole(false, cx);
+            v.open_at(v.picked.unwrap().1, cx);
+        });
+        // Fewer rows after a resize, seen from the very end: drawn anew at once.
+        view.update(cx, |v, cx| {
+            v.set_style(DiffConfig::default(), cx);
+            v.scroll_to(v.rows.len(), 0.);
+        });
+        cx.run_until_parked();
+        for (width, split) in [(1400., true), (500., false), (1400., true)] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| assert_eq!(v.split, split));
+        }
+        view.update(cx, |v, cx| v.choose_split(true, cx));
+        // A fold opens at its place.
+        view.update(cx, |v, cx| {
+            let fold = Row::Code(0, ReviewRow::Fold(1));
+            let at = v.rows.iter().position(|r| *r == fold).unwrap();
+            v.unfold(0, 1, Show::Below, cx);
+            assert_eq!(v.rows[at + 20], fold);
+            // The same again from git changes nothing; a new change keeps it open.
+            v.picked = Some((3, 5));
+            v.show(file("a.rs", &old, &new), cx);
+            assert_eq!(v.picked, Some((3, 5)));
+            v.show(file("a.rs", &old, &new.replace("x199", "y")), cx);
+            assert_eq!((v.picked, v.rows[at + 20]), (None, fold));
+        });
+        // A new file has the whole width, unless it was asked for otherwise.
+        view.update(cx, |v, cx| {
+            let line = Row::Code(0, ReviewRow::Line(0));
+            for (view, alone) in [(DiffLayout::Auto, true), (DiffLayout::SideBySide, false)] {
+                v.set_style(DiffConfig { view, ..style }, cx);
+                v.aim(
+                    target(if alone { "new.rs" } else { "newer.rs" }),
+                    Land::First,
+                    cx,
+                );
+                v.show(file("new.rs", "", "a\nb\n"), cx);
+                assert_eq!(v.rows.contains(&line), alone);
+            }
+        });
+        // The one before it is entered at its end.
+        view.update(cx, |v, cx| {
+            v.aim(target("b.rs"), Land::Last, cx);
+            v.show(file("b.rs", &old, &new), cx);
+            assert_eq!(v.rows[v.picked.unwrap().1], hunk(1));
+        });
+        assert_eq!(
+            *said.borrow(),
+            [
+                "Auto",
+                "next true First",
+                "next false First",
+                "SideBySide",
+                "SideBySide",
+                "a.rs 159",
+                "SideBySide"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn selected_lines_are_copied_as_they_are_now(cx: &mut gpui::TestAppContext) {
+        let style = DiffConfig {
+            view: DiffLayout::Unified,
+            whole_file: false,
         };
-        assert!(has(0, "fn", Hl::Keyword));
-        assert_eq!(diff.hunks[0].lines[1].kind, LineKind::Removed);
-        assert!(has(1, "1", Hl::Number) || has(1, "1", Hl::Constant));
-        assert!(has(2, "\"s\"", Hl::String));
+        let (view, cx) =
+            cx.add_window_view(|_, cx| DiffView::new(target("a"), style, Theme::dark(), cx));
+        view.update(cx, |v, cx| {
+            v.show(file("a", "one\ntwo\n", "one\n2\n"), cx);
+            v.picked = Some((0, 3));
+            assert_eq!(v.copied(), "one\n2\n");
+            v.picked = Some((2, 2));
+            assert_eq!(v.copied(), "two\n");
+        });
     }
 
     #[gpui::test]
     fn comments_name_the_file_and_its_lines(cx: &mut gpui::TestAppContext) {
-        let target = DiffTarget::File {
-            path: "src/a.rs".into(),
-            staged: false,
+        let style = DiffConfig {
+            view: DiffLayout::Unified,
+            whole_file: false,
         };
-        let (view, cx) = cx.add_window_view(|_, cx| DiffView::new(target, Theme::dark(), cx));
+        let (view, cx) =
+            cx.add_window_view(|_, cx| DiffView::new(target("src/a.rs"), style, Theme::dark(), cx));
         let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let heard = said.clone();
         cx.update(|_, cx| {
@@ -980,16 +1719,10 @@ mod tests {
             })
             .detach();
         });
-        let file = FileDiffView {
-            path: "src/a.rs".into(),
-            side: hefest_core::model::git::Side::Unstaged,
-            diff: hefest_diff::diff("one\ntwo\nthree\n", "one\n2\nand\nthree\n", 3),
-            binary: false,
-            crlf_worktree: false,
-        };
-        view.update(cx, |v, cx| v.show(Content::File(file), cx));
+        let file = file("src/a.rs", "one\ntwo\nthree\n", "one\n2\nand\nthree\n");
+        view.update(cx, |v, cx| v.show(file, cx));
         cx.run_until_parked();
-        // Rows: the hunk, `one`, `-two`, `+2`, `+and`, `three`.
+        // Rows: `one`, the hunk, `-two`, `+2`, `+and`, `three`.
         let area = view.read_with(cx, |v, _| v.scroll.0.borrow().base_handle.bounds());
         let end = |row: f32| {
             point(

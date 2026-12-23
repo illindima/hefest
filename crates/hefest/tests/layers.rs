@@ -17,7 +17,7 @@ use std::path::Path;
 const ALLOWED: &[(&str, &[&str])] = &[
     ("hefest-diff", &[]),
     ("hefest-core", &["hefest-diff"]),
-    ("hefest-editor", &["hefest-core"]),
+    ("hefest-editor", &["hefest-core", "hefest-diff"]),
     ("hefest-sys", &["hefest-core"]),
     ("hefest-fs", &["hefest-core"]),
     ("hefest-git", &["hefest-core", "hefest-diff", "hefest-sys"]),

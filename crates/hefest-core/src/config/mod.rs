@@ -23,6 +23,7 @@ pub struct Config {
     pub mac: MacConfig,
     pub keymap: KeymapConfig,
     pub editor: EditorConfig,
+    pub diff: DiffConfig,
     pub terminal: TerminalConfig,
     pub agents: AgentsConfig,
     pub brain: BrainConfig,
@@ -164,6 +165,40 @@ impl Default for EditorConfig {
             auto_close: true,
             format_on_save: false,
             suggest: true,
+        }
+    }
+}
+
+/// How changes are shown at first; keys and buttons switch it.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffConfig {
+    pub view: DiffLayout,
+    /// The whole file with its changes, not only the lines around them.
+    pub whole_file: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffLayout {
+    /// Side by side where there is room for it.
+    #[default]
+    Auto,
+    SideBySide,
+    /// One column: removed lines above the added ones.
+    Unified,
+}
+
+impl DiffLayout {
+    /// The narrowest view that `Auto` divides, in characters.
+    pub const ROOM: usize = 90;
+
+    /// Whether a view this wide shows the old file beside the new one.
+    pub fn divides(self, columns: usize) -> bool {
+        match self {
+            Self::Auto => columns >= Self::ROOM,
+            Self::SideBySide => true,
+            Self::Unified => false,
         }
     }
 }
@@ -338,6 +373,10 @@ editor:
   auto_close: true     # typing ( [ { or a quote adds the closing one
   format_on_save: false  # with the project's Prettier or Ruff, else the language server
   suggest: true          # what could be typed, from the language server; ctrl+space asks
+
+diff:                  # changes in git; `v` and `f` switch while you read
+  view: auto           # auto (side by side where it fits) | side_by_side | unified
+  whole_file: false    # true: the whole file, not only the lines around each change
 
 terminal:
   shell: ""            # empty: $SHELL on Unix, pwsh/powershell on Windows; or zsh, cmd, "Git Bash", "WSL: Ubuntu", a path

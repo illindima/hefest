@@ -291,6 +291,53 @@ async fn stage_hunk_from_diff_then_commit_from_source_control() {
 }
 
 #[tokio::test]
+async fn the_diff_goes_on_to_the_next_changed_file() {
+    let (_dir, root) = repo();
+    let text = std::fs::read_to_string(root.join("a.txt")).unwrap();
+    std::fs::write(root.join("a.txt"), text.replace("line 10\n", "ten\n")).unwrap();
+    std::fs::write(root.join("b.txt"), "new\n").unwrap();
+    let mut app = app(&root);
+    app.open_workspace(root.clone());
+    pump(&mut app, "status", |a| {
+        a.state.git.as_ref().is_some_and(|g| g.changes == 2)
+    })
+    .await;
+    app.dispatch(Action::OpenDiff(hefest_core::DiffTarget::File {
+        path: "a.txt".into(),
+        staged: false,
+    }));
+    let diff = app.state.focused();
+    let shows =
+        |title: &'static str| move |a: &App| a.panes.get(diff).is_some_and(|p| p.title() == title);
+    pump(&mut app, "a.txt", shows("Diff a.txt")).await;
+    let mut term = Terminal::new(TestBackend::new(160, 30)).unwrap();
+    let mut screen = |app: &mut App| -> String {
+        app.draw(&mut term).unwrap();
+        let cells = term.backend().buffer().content().iter();
+        cells.map(|c| c.symbol()).collect()
+    };
+    // Side by side, with the lines far away folded until the whole file is asked for.
+    let first = screen(&mut app);
+    assert!(first.contains("file 1 of 2") && first.contains("⋯ 6 unchanged lines"));
+    assert!(first.contains("- line 10") && first.contains("│10 + ten"));
+    assert!(!first.contains("line 2 "));
+    type_keys(&mut app, "f");
+    assert!(screen(&mut app).contains("line 2 "));
+    type_keys(&mut app, "n");
+    pump(&mut app, "b.txt", shows("Diff b.txt")).await;
+    assert!(screen(&mut app).contains("file 2 of 2"));
+    type_keys(&mut app, "n");
+    assert!(
+        app.state
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("last change"))
+    );
+    type_keys(&mut app, "[");
+    pump(&mut app, "a.txt again", shows("Diff a.txt")).await;
+}
+
+#[tokio::test]
 async fn editor_gutter_marks_follow_edits() {
     let (_dir, root) = repo();
     let mut text = std::fs::read_to_string(root.join("a.txt")).unwrap();

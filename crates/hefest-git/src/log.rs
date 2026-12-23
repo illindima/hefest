@@ -2,6 +2,10 @@
 
 use crate::{GitError, Repo, Result};
 use hefest_core::model::git::Commit;
+use hefest_diff::{FilePatch, FileStatus};
+
+/// Bytes of whole files read along with a commit.
+const MAX_TEXTS: u64 = 8 * 1024 * 1024;
 
 /// With `-z`, every field ends with a NUL: the one character that cannot be in a name or a
 /// subject. Any other would let the author of a commit make up fields, and further commits.
@@ -56,7 +60,7 @@ impl Repo {
 
     /// A commit's full message and its changes as per-file diffs (merges: against the
     /// first parent).
-    pub fn show(&self, oid: &str) -> Result<(String, Vec<hefest_diff::FilePatch>)> {
+    pub fn show(&self, oid: &str) -> Result<(String, Vec<FilePatch>)> {
         if !is_oid(oid) {
             return Err(GitError::Failed(format!("{oid} is not a commit")));
         }
@@ -74,7 +78,43 @@ impl Repo {
             oid,
         ])?;
         let (message, patch) = out.split_once('\0').unwrap_or((&out, ""));
-        Ok((message.trim().to_string(), hefest_diff::parse_patch(patch)))
+        let mut files = hefest_diff::parse_patch(patch);
+        // The patch can be read without them.
+        if let Err(e) = self.add_texts(oid, &mut files) {
+            tracing::warn!("no whole files for {oid}: {e}");
+        }
+        Ok((message.trim().to_string(), files))
+    }
+
+    /// Gives the files of a commit their whole text, so that more than the patch can be
+    /// shown. Those past [`MAX_TEXTS`] go without.
+    fn add_texts(&self, oid: &str, files: &mut [FilePatch]) -> Result<()> {
+        let repo = self.local();
+        let id = gix::ObjectId::from_hex(oid.as_bytes()).map_err(GitError::gix)?;
+        let commit = repo.find_commit(id).map_err(GitError::gix)?;
+        let tree = commit.tree().map_err(GitError::gix)?;
+        let mut left = MAX_TEXTS;
+        for f in files.iter_mut().filter(|f| !f.binary) {
+            if f.status == FileStatus::Deleted {
+                f.text = Some(String::new());
+                continue;
+            }
+            // Links and submodules have no text of their own.
+            let Ok(Some(entry)) = tree.lookup_entry_by_path(&f.new_path) else {
+                continue;
+            };
+            if !entry.mode().is_blob() {
+                continue;
+            }
+            let size = repo.find_header(entry.object_id()).map_err(GitError::gix)?;
+            let Some(rest) = left.checked_sub(size.size()) else {
+                continue;
+            };
+            left = rest;
+            let blob = entry.object().map_err(GitError::gix)?;
+            f.text = Some(String::from_utf8_lossy(&blob.data).into_owned());
+        }
+        Ok(())
     }
 }
 

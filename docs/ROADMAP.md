@@ -89,6 +89,9 @@ file.
   fetch / pull / push with progress in the status bar; branches and stashes views
 - [x] Diff pane: unified and side-by-side (`v`), word highlights, hunk navigation (`n`),
   stage / unstage / discard a hunk or the selected lines (`shift+arrows`), commit view
+- [x] Reading a diff: side by side by itself where it fits, folds between the changes that
+  open a piece at a time or all together (`f`: the whole file), syntax colors, where the
+  changes are along the right edge, and on to the next file after the last change
 - [x] Conflict view: per conflict keep ours / theirs / both / both reversed, then write; the
   file is staged once every conflict is decided
 - [x] History pane (`ctrl+shift+g`): graph, refs, paged loading, `enter` shows the commit

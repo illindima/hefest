@@ -20,6 +20,7 @@ use hefest_core::{
     Action, DiffTarget, GitCommand, GitSummary, PaneCommand, PaneId, PaneKind, PromptKind,
     StatusLevel,
 };
+use hefest_editor::review::ReviewFile;
 use hefest_git::{Repo, Version};
 use hefest_sys::files::{LARGE, read};
 use hefest_ui::{DiffContent, GitInfo, GitRequest, LineMarks, PaneMsg};
@@ -358,7 +359,18 @@ impl App {
             GitReply::Diff { pane, content } => {
                 if let Some(repo) = &self.git.repo {
                     let workdir = repo.workdir().to_path_buf();
-                    self.send_to(pane, PaneMsg::Diff { workdir, content });
+                    let place = self.git.diff_targets.get(&pane).and_then(|target| {
+                        let all = self.git.status.as_ref()?.diffs();
+                        Some((all.iter().position(|d| d == target)? + 1, all.len()))
+                    });
+                    self.send_to(
+                        pane,
+                        PaneMsg::Diff {
+                            workdir,
+                            content,
+                            place,
+                        },
+                    );
                 }
             }
             GitReply::Base { path, base } => {
@@ -650,6 +662,19 @@ impl App {
                 // Show the written file again.
                 self.show_diff(pane, DiffTarget::Conflicts(String::new()), true);
             }
+            GitRequest::NextDiff { forward } => {
+                let next = self.git.diff_targets.get(&pane).and_then(|from| {
+                    let status = self.git.status.as_ref()?;
+                    status.next_diff(from, forward)
+                });
+                match next {
+                    Some(target) => self.show_diff(pane, target, false),
+                    None => {
+                        let which = if forward { "last" } else { "first" };
+                        self.set_status(format!("This is the {which} change"), StatusLevel::Info);
+                    }
+                }
+            }
             GitRequest::Blame(abs) => match self.rel(&abs) {
                 Some(rel) => self.on_worker(move |r| GitReply::Blame {
                     pane,
@@ -681,7 +706,10 @@ impl App {
                 DiffTarget::File { path, staged } => {
                     let side = if staged { Side::Staged } else { Side::Unstaged };
                     match r.diff_file(&path, side, hefest_diff::DEFAULT_CONTEXT) {
-                        Ok(v) => DiffContent::File(v),
+                        Ok(v) => DiffContent::File {
+                            file: Box::new(ReviewFile::of(v)),
+                            side,
+                        },
                         Err(e) => DiffContent::Error(format!("{path}: {e}")),
                     }
                 }
@@ -689,7 +717,7 @@ impl App {
                     Ok((message, files)) => DiffContent::Commit {
                         oid,
                         message,
-                        files,
+                        files: ReviewFile::of_commit(files),
                     },
                     Err(e) => DiffContent::Error(e.to_string()),
                 },

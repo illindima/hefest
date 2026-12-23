@@ -109,6 +109,8 @@ pub struct Workspace {
     /// The state last saved for this folder. None: it is not kept.
     pub saved: Option<String>,
     pub kept: crate::kept::KeptWork,
+    /// How changes are shown, once somebody chose it in a diff.
+    pub diff_style: Option<hefest_core::config::DiffConfig>,
     pub placed: Option<crate::session::Placed>,
 
     pub picker: Option<(Entity<Picker>, Subscription, Option<FocusHandle>)>,
@@ -253,6 +255,7 @@ impl Workspace {
             nav: Nav::default(),
             saved: None,
             kept: Default::default(),
+            diff_style: None,
             placed: None,
             picker: None,
             menu: None,

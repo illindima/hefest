@@ -1,40 +1,44 @@
 //! A diff: one file's staged or unstaged changes, everything a commit changed, or a
-//! conflicted file to resolve.
+//! conflicted file to resolve. Side by side where it fits; the unchanged lines away from any
+//! change are folded, and can be shown.
 //!
-//! Keys: `n`/`shift+n` next/previous hunk (or conflict), `v` unified ↔ side by side,
-//! `shift+↑↓` select lines. `s` stages, `u` unstages and `d` discards (press twice) the
-//! selected lines, or the hunk under the cursor when nothing is selected. Conflicts: `o`
-//! ours, `t` theirs, `b` both, `shift+b` both (theirs first), `x` undecided, `w` writes the
-//! file (and marks it resolved once every conflict is decided).
+//! Keys: `n`/`shift+n` next/previous change (or conflict), and on to the next file; `]`/`[`
+//! next/previous file. `v` one column ↔ side by side, `f` the whole file, `e` more lines
+//! around the change, `enter` on a fold shows it. `shift+↑↓` select lines, `y` copies them.
+//! `s` stages, `u` unstages and `d` discards (press twice) the selected lines, or the hunk
+//! under the cursor when nothing is selected. Conflicts: `o` ours, `t` theirs, `b` both,
+//! `shift+b` both (theirs first), `x` undecided, `w` writes the file (and marks it resolved
+//! once every conflict is decided).
 
-use std::ops::Range;
 use std::path::PathBuf;
 
+use hefest_core::config::{DiffConfig, DiffLayout};
 use hefest_core::model::git::{PickedLine, Side};
 use hefest_core::{Action, Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind};
-use hefest_diff::{FileDiff, FileStatus, LineKind, Resolution, Segment};
+use hefest_diff::{FileStatus, LineKind, Resolution, Segment};
+use hefest_editor::review::{ReviewFile, ReviewRow, Show};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
 use crate::pane::{DiffContent, GitRequest, Pane, PaneMsg, PaneOutcome, RenderCtx, Request};
 use crate::theme::Theme;
 
-/// A line of a file diff: (file, hunk, line index in the hunk).
-type LineRef = (usize, usize, usize);
+/// Rows kept above a change that is jumped to: the lines that lead to it.
+const LEAD: usize = 5;
+
+/// A line of a file: (file, line).
+type LineRef = (usize, usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Row {
     Text(String),
     /// Commit view: a file's title line.
     File(usize),
-    Hunk(usize, usize),
-    /// Unified view: one diff line.
-    Line(LineRef),
-    /// Side by side: the left (old) and right (new) line of the same hunk.
-    Pair(usize, usize, Option<usize>, Option<usize>),
+    /// A row of file `.0`.
+    Code(usize, ReviewRow),
     /// Conflict view.
     Clean(String),
     ConflictHead(usize),
@@ -46,43 +50,21 @@ enum Row {
     ConflictBase(String),
 }
 
-#[derive(Debug, Clone)]
-struct DiffFile {
-    title: String,
-    status: Option<FileStatus>,
-    binary: bool,
-    diff: FileDiff,
-    /// Changed byte ranges within each changed line (word diff), per hunk and line.
-    words: Vec<Vec<Vec<Range<usize>>>>,
+/// What the cursor is on, whatever row that is.
+#[derive(Debug, Clone, Copy)]
+enum Spot {
+    Row(usize),
+    File(usize),
+    Hunk(usize, usize),
+    Line(LineRef),
 }
 
-impl DiffFile {
-    fn new(title: String, status: Option<FileStatus>, binary: bool, diff: FileDiff) -> Self {
-        let words = diff
-            .hunks
-            .iter()
-            .map(|h| {
-                let mut w = vec![Vec::new(); h.lines.len()];
-                for (l, r) in h.side_by_side() {
-                    if let (Some(l), Some(r)) = (l, r)
-                        && l != r
-                    {
-                        let (a, b) = hefest_diff::word_diff(h.lines[l].text(), h.lines[r].text());
-                        w[l] = a;
-                        w[r] = b;
-                    }
-                }
-                w
-            })
-            .collect();
-        Self {
-            title,
-            status,
-            binary,
-            diff,
-            words,
-        }
-    }
+/// Where to start in a file that `n` or `[` leads to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Land {
+    #[default]
+    First,
+    Last,
 }
 
 #[derive(Debug, Default)]
@@ -109,9 +91,17 @@ enum Content {
 pub struct DiffPane {
     workdir: Option<PathBuf>,
     content: Content,
-    files: Vec<DiffFile>,
+    files: Vec<ReviewFile>,
     rows: Vec<Row>,
-    side_by_side: bool,
+    config: DiffConfig,
+    /// Chosen here, instead of what the configuration says.
+    layout: Option<DiffLayout>,
+    whole: Option<bool>,
+    /// As the rows are laid out now.
+    split: bool,
+    /// Which file this is of all that changed, and how many there are.
+    place: Option<(usize, usize)>,
+    land: Land,
     cursor: usize,
     /// Other end of a line selection (shift+arrows).
     anchor: Option<usize>,
@@ -127,40 +117,43 @@ impl DiffPane {
         Self::default()
     }
 
-    fn set(&mut self, workdir: PathBuf, content: DiffContent) {
+    fn set(&mut self, workdir: PathBuf, content: DiffContent, place: Option<(usize, usize)>) {
         let same = match (&self.content, &content) {
-            (Content::File { path, side }, DiffContent::File(v)) => {
-                *path == v.path && *side == v.side
+            (Content::File { path, side }, DiffContent::File { file, side: s }) => {
+                *path == file.path && side == s
             }
             (Content::Commit { oid, .. }, DiffContent::Commit { oid: o, .. }) => oid == o,
             (Content::Conflicts { path, .. }, DiffContent::Conflicts { path: p, .. }) => path == p,
             _ => false,
         };
+        // Git was asked again, and it is all the same: what is selected stays.
+        if let (true, DiffContent::File { file, .. }, [old]) = (same, &content, &self.files[..])
+            && file.review.lines == old.review.lines
+        {
+            self.place = place;
+            return;
+        }
+        // Line numbers of the new file outlive a change to it.
+        let (at, screen) = (self.spot(), self.cursor.saturating_sub(self.scroll));
+        let number = match at {
+            Spot::Line((f, i)) => self.files.get(f).map(|f| f.review.new_number(i)),
+            _ => None,
+        };
+        let old = std::mem::take(&mut self.files);
         self.workdir = Some(workdir);
-        self.files.clear();
+        self.place = place;
         self.content = match content {
-            DiffContent::File(v) => {
-                self.files
-                    .push(DiffFile::new(v.path.clone(), None, v.binary, v.diff));
-                Content::File {
-                    path: v.path,
-                    side: v.side,
-                }
+            DiffContent::File { file, side } => {
+                let path = file.path.clone();
+                self.files.push(*file);
+                Content::File { path, side }
             }
             DiffContent::Commit {
                 oid,
                 message,
                 files,
             } => {
-                for f in files {
-                    let title = if f.old_path != f.new_path && f.status == FileStatus::Renamed {
-                        format!("{} → {}", f.old_path, f.new_path)
-                    } else {
-                        f.path().to_string()
-                    };
-                    self.files
-                        .push(DiffFile::new(title, Some(f.status), f.binary, f.diff));
-                }
+                self.files = files;
                 Content::Commit { oid, message }
             }
             DiffContent::Conflicts { path, text } => match hefest_diff::parse_conflicts(&text) {
@@ -183,14 +176,112 @@ impl DiffPane {
         };
         self.anchor = None;
         self.confirm = None;
-        if !same {
-            self.cursor = 0;
-            self.scroll = 0;
-            self.hscroll = 0;
+        let whole = self.is_whole();
+        for (i, file) in self.files.iter_mut().enumerate() {
+            if whole {
+                file.review.show_all();
+            } else if let Some(old) = old.get(i).filter(|_| same) {
+                file.review.open_like(&old.review);
+            }
         }
         self.rebuild();
-        if !same {
+        if same {
+            if let (Spot::Line((f, _)), Some(n)) = (at, number)
+                && let Some(i) = self.files.get(f).and_then(|f| f.review.at_new(n))
+            {
+                self.go(Spot::Line((f, i)), screen);
+            }
+            return;
+        }
+        self.scroll = 0;
+        self.hscroll = 0;
+        if std::mem::take(&mut self.land) == Land::Last {
+            self.cursor = self.rows.len();
+            self.next_stop(false, false);
+        } else {
+            self.cursor = 0;
             self.next_stop(true, true);
+        }
+    }
+
+    fn is_whole(&self) -> bool {
+        self.whole.unwrap_or(self.config.whole_file)
+    }
+
+    fn spot(&self) -> Spot {
+        match self.rows.get(self.cursor) {
+            Some(Row::File(f)) => Spot::File(*f),
+            Some(Row::Code(f, ReviewRow::Hunk(h))) => Spot::Hunk(*f, *h),
+            Some(Row::Code(f, ReviewRow::Fold(n))) => {
+                Spot::Line((*f, self.files[*f].review.first_hidden(*n)))
+            }
+            Some(Row::Code(f, row)) if row.line().is_some() => {
+                Spot::Line((*f, row.line().unwrap_or(0)))
+            }
+            _ => Spot::Row(self.cursor),
+        }
+    }
+
+    /// Puts the cursor back on `spot`, `screen` rows below the top.
+    fn go(&mut self, spot: Spot, screen: usize) {
+        let found = match spot {
+            Spot::Row(i) => Some(i),
+            Spot::File(f) => self.rows.iter().position(|r| *r == Row::File(f)),
+            Spot::Hunk(f, h) => {
+                let head = Row::Code(f, ReviewRow::Hunk(h));
+                self.rows.iter().position(|r| *r == head)
+            }
+            Spot::Line((f, line)) => {
+                let of = |r: &Row| match r {
+                    Row::Code(g, row) if *g == f => Some(*row),
+                    _ => None,
+                };
+                self.rows
+                    .iter()
+                    .position(|r| of(r).is_some())
+                    .and_then(|first| {
+                        let rows: Vec<_> = self.rows[first..].iter().map_while(of).collect();
+                        Some(first + self.files.get(f)?.review.row_of(&rows, line)?)
+                    })
+            }
+        };
+        if let Some(i) = found {
+            self.cursor = i.min(self.rows.len().saturating_sub(1));
+            self.scroll = self.cursor.saturating_sub(screen);
+        }
+    }
+
+    /// Lays the rows out again after `change`; what the cursor is on stays where it is.
+    fn rearrange(&mut self, change: impl FnOnce(&mut Self)) {
+        let (spot, screen) = (self.spot(), self.cursor.saturating_sub(self.scroll));
+        change(self);
+        self.anchor = None;
+        self.rebuild();
+        self.go(spot, screen);
+    }
+
+    /// Follows the configuration and the width.
+    fn arrange(&mut self, config: DiffConfig, columns: usize) {
+        if config.whole_file != self.config.whole_file && self.whole.is_none() {
+            self.rearrange(|p| {
+                p.config = config;
+                p.fold_all(!config.whole_file);
+            });
+        }
+        self.config = config;
+        let split = self.layout.unwrap_or(config.view).divides(columns);
+        if split != self.split {
+            self.rearrange(|p| p.split = split);
+        }
+    }
+
+    fn fold_all(&mut self, fold: bool) {
+        for f in &mut self.files {
+            if fold {
+                f.review.fold_again();
+            } else {
+                f.review.show_all();
+            }
         }
     }
 
@@ -211,11 +302,11 @@ impl DiffPane {
                 if self
                     .files
                     .first()
-                    .is_some_and(|f| f.diff.hunks.is_empty() && !f.binary)
+                    .is_some_and(|f| f.review.is_empty() && !f.binary)
                 {
-                    rows.push(Row::Text("No changes.".into()));
-                }
-                if !self.files.is_empty() {
+                    let next = "No changes are left here. ] goes on to the next file.";
+                    rows.push(Row::Text(next.into()));
+                } else if !self.files.is_empty() {
                     self.file_rows(0, &mut rows);
                 }
             }
@@ -257,45 +348,62 @@ impl DiffPane {
             rows.push(Row::Text("Binary file: not shown.".into()));
             return;
         }
-        for (h, hunk) in file.diff.hunks.iter().enumerate() {
-            rows.push(Row::Hunk(f, h));
-            if self.side_by_side {
-                rows.extend(
-                    hunk.side_by_side()
-                        .into_iter()
-                        .map(|(l, r)| Row::Pair(f, h, l, r)),
-                );
-            } else {
-                rows.extend((0..hunk.lines.len()).map(|i| Row::Line((f, h, i))));
-            }
-        }
+        // A new file has nothing beside it: it gets all the room, unless asked for.
+        let auto = self.layout.unwrap_or(self.config.view) == DiffLayout::Auto;
+        let split = self.split && !(auto && file.review.is_one_sided());
+        let code = file.review.rows(split).into_iter();
+        rows.extend(code.map(|row| Row::Code(f, row)));
     }
 
-    /// Whether row `i` starts a stop for `n`: a hunk header, file title or conflict.
+    /// Whether `n` stops at row `i`: above a change, or at a conflict.
     fn is_stop(&self, i: usize) -> bool {
-        matches!(self.rows.get(i), Some(Row::Hunk(..) | Row::ConflictHead(_)))
+        matches!(
+            self.rows.get(i),
+            Some(Row::Code(_, ReviewRow::Hunk(_)) | Row::ConflictHead(_))
+        )
     }
 
-    /// Moves the cursor to the next/previous hunk or conflict. `here` counts the current row.
-    fn next_stop(&mut self, forward: bool, here: bool) {
+    /// Moves the cursor to the next/previous change or conflict; false: there is none.
+    /// `here` counts the current row.
+    fn next_stop(&mut self, forward: bool, here: bool) -> bool {
         let n = self.rows.len();
         let found = if forward {
             let from = if here { self.cursor } else { self.cursor + 1 };
             (from..n).find(|&i| self.is_stop(i))
         } else {
-            (0..self.cursor).rev().find(|&i| self.is_stop(i))
+            (0..self.cursor.min(n)).rev().find(|&i| self.is_stop(i))
         };
-        if let Some(i) = found {
-            self.cursor = i;
-            // Show the hunk from its header down.
-            self.scroll = i.saturating_sub(2);
+        self.cursor = found.unwrap_or(self.cursor).min(n.saturating_sub(1));
+        if found.is_some() {
+            self.scroll = self.cursor.saturating_sub(LEAD);
         }
+        found.is_some()
+    }
+
+    /// The next or previous file: of the commit, else of all that changed.
+    fn next_file(&mut self, forward: bool, land: Land) -> PaneOutcome {
+        if let Content::Commit { .. } = self.content {
+            let is_file = |i: &usize| matches!(self.rows[*i], Row::File(_));
+            let found = if forward {
+                (self.cursor + 1..self.rows.len()).find(is_file)
+            } else {
+                (0..self.cursor).rev().find(is_file)
+            };
+            if let Some(i) = found {
+                self.anchor = None;
+                (self.cursor, self.scroll) = (i, i);
+            }
+            return PaneOutcome::Consumed;
+        }
+        self.land = land;
+        PaneOutcome::Request(Request::Git(GitRequest::NextDiff { forward }))
     }
 
     /// The hunk a row belongs to.
     fn hunk_of(&self, row: usize) -> Option<(usize, usize)> {
         match self.rows.get(row)? {
-            Row::Hunk(f, h) | Row::Pair(f, h, ..) | Row::Line((f, h, _)) => Some((*f, *h)),
+            Row::Code(f, ReviewRow::Hunk(h)) => Some((*f, *h)),
+            Row::Code(f, row) => Some((*f, self.files[*f].review.hunk_of(row.line()?)?)),
             _ => None,
         }
     }
@@ -303,35 +411,47 @@ impl DiffPane {
     /// Diff lines on a row (one in unified view, up to two side by side).
     fn lines_of(&self, row: usize) -> Vec<LineRef> {
         match self.rows.get(row) {
-            Some(Row::Line(r)) => vec![*r],
-            Some(Row::Pair(f, h, l, r)) => {
-                let mut v: Vec<LineRef> = l.iter().map(|l| (*f, *h, *l)).collect();
-                if r != l {
-                    v.extend(r.iter().map(|r| (*f, *h, *r)));
-                }
+            Some(Row::Code(f, ReviewRow::Line(i))) => vec![(*f, *i)],
+            Some(Row::Code(f, ReviewRow::Pair(l, r))) => {
+                let mut v: Vec<LineRef> = l.iter().chain(r).map(|i| (*f, *i)).collect();
+                v.dedup();
                 v
             }
             _ => Vec::new(),
         }
     }
 
+    fn selected(&self) -> std::ops::RangeInclusive<usize> {
+        let a = self.anchor.unwrap_or(self.cursor);
+        a.min(self.cursor)..=a.max(self.cursor)
+    }
+
+    /// The selected lines as text: as they are now, or were if they are gone.
+    fn copied(&self) -> String {
+        let refs = self.selected().flat_map(|r| self.lines_of(r));
+        let lines: Vec<_> = refs.map(|(f, i)| &self.files[f].review.lines[i]).collect();
+        let gone = lines.iter().all(|l| l.kind == LineKind::Removed);
+        let kept = |l: &&&hefest_editor::review::ReviewLine| gone || l.kind != LineKind::Removed;
+        let mut text = String::new();
+        for l in lines.iter().filter(kept) {
+            text.push_str(&l.text);
+            text.push('\n');
+        }
+        text
+    }
+
     /// The changed lines to act on: the selection, or the hunk under the cursor.
     fn picked(&self) -> Vec<PickedLine> {
         let refs: Vec<LineRef> = match self.anchor {
-            Some(a) => {
-                let (lo, hi) = (a.min(self.cursor), a.max(self.cursor));
-                (lo..=hi).flat_map(|r| self.lines_of(r)).collect()
-            }
+            Some(_) => self.selected().flat_map(|r| self.lines_of(r)).collect(),
             None => match self.hunk_of(self.cursor) {
-                Some((f, h)) => (0..self.files[f].diff.hunks[h].lines.len())
-                    .map(|i| (f, h, i))
-                    .collect(),
+                Some((f, h)) => self.files[f].review.hunk(h).map(|i| (f, i)).collect(),
                 None => Vec::new(),
             },
         };
         refs.into_iter()
-            .filter_map(|(f, h, i)| {
-                let l = &self.files[f].diff.hunks[h].lines[i];
+            .filter_map(|(f, i)| {
+                let l = &self.files[f].review.lines[i];
                 let (added, line) = match l.kind {
                     LineKind::Context => return None,
                     LineKind::Added => (true, l.new?),
@@ -340,7 +460,7 @@ impl DiffPane {
                 Some(PickedLine {
                     added,
                     line,
-                    text: l.text().to_string(),
+                    text: l.text.clone(),
                 })
             })
             .collect()
@@ -354,7 +474,7 @@ impl DiffPane {
         let lines = self.picked();
         if lines.is_empty() {
             return PaneOutcome::Action(Action::SetStatus {
-                text: "No changed lines here: move to a hunk or select lines".into(),
+                text: "No changed lines here: move to a change (n) or select lines".into(),
                 level: hefest_core::StatusLevel::Info,
             });
         }
@@ -436,11 +556,9 @@ impl DiffPane {
     fn title_line(&self, t: &Theme) -> Line<'static> {
         match &self.content {
             Content::File { path, side } => {
-                let (adds, dels) = self
-                    .files
-                    .first()
-                    .map_or((0, 0), |f| (f.diff.added, f.diff.removed));
-                Line::from(vec![
+                let review = self.files.first().map(|f| &f.review);
+                let (adds, dels) = review.map_or((0, 0), |r| (r.added, r.removed));
+                let mut spans = vec![
                     Span::styled(path.clone(), t.heading()),
                     Span::styled(
                         match side {
@@ -451,7 +569,11 @@ impl DiffPane {
                     ),
                     Span::styled(format!("  +{adds}"), Style::new().fg(t.added)),
                     Span::styled(format!(" -{dels}"), Style::new().fg(t.removed)),
-                ])
+                ];
+                if let Some((n, of)) = self.place {
+                    spans.push(Span::styled(format!("  file {n} of {of}"), t.dimmed()));
+                }
+                Line::from(spans)
             }
             Content::Commit { oid, .. } => Line::from(vec![
                 Span::styled(
@@ -477,54 +599,73 @@ impl DiffPane {
         }
     }
 
-    fn hints(&self) -> &'static str {
+    fn hints(&self) -> String {
+        let view = if self.split {
+            "v one column"
+        } else {
+            "v side by side"
+        };
+        let whole = if self.is_whole() {
+            "f only changes"
+        } else {
+            "f whole file · e more lines"
+        };
+        let read = format!("n next · {view} · {whole}");
         match &self.content {
-            Content::File {
-                side: Side::Unstaged,
-                ..
-            } => {
-                "esc close · s stage · d discard · shift+↑↓ select lines · n/shift+n hunks · v side by side"
+            Content::File { side, .. } => {
+                let act = match side {
+                    Side::Unstaged => "s stage · d discard",
+                    Side::Staged => "u unstage",
+                };
+                format!("esc close · {act} · {read} · ] next file · shift+↑↓ select lines")
             }
-            Content::File {
-                side: Side::Staged, ..
-            } => "esc close · u unstage · shift+↑↓ select lines · n/shift+n hunks · v side by side",
             Content::Commit { .. } => {
-                "esc close · n/shift+n hunks · v side by side · enter open file"
+                format!("esc close · {read} · ] next file · enter open file")
             }
             Content::Conflicts { .. } => {
-                "esc close · o ours · t theirs · b both · shift+b both reversed · x undecided · w write · n next"
+                "esc close · o ours · t theirs · b both · shift+b both reversed · x undecided · w write · n next".into()
             }
-            Content::Empty | Content::Error(_) => "",
+            Content::Empty | Content::Error(_) => String::new(),
         }
     }
 
-    /// Spans for one line of diff text: changed words get a stronger background.
+    /// Spans for one line of diff text: colored as code, and changed words get a stronger
+    /// background.
     fn text_spans(
         &self,
-        r: LineRef,
+        (f, i): LineRef,
+        t: &Theme,
         base: Style,
-        word_bg: Option<ratatui::style::Color>,
+        word_bg: Option<Color>,
     ) -> Vec<(String, Style)> {
-        let (f, h, i) = r;
-        let line = &self.files[f].diff.hunks[h].lines[i];
-        let text = line.text();
-        let words = &self.files[f].words[h][i];
-        let mut out = Vec::new();
-        let mut at = 0;
-        for w in words {
-            let (s, e) = (w.start.min(text.len()), w.end.min(text.len()));
-            if s > at {
-                out.push((text[at..s].to_string(), base));
+        let line = &self.files[f].review.lines[i];
+        // On a terminal with few colors that of the line says what happened to it.
+        let code = line.kind == LineKind::Context || word_bg.is_some();
+        let (text, end) = (&line.text, line.text.len());
+        let mut cuts: Vec<usize> = vec![0, end];
+        let inner = line.words.iter().chain(line.colors.iter().map(|(r, _)| r));
+        cuts.extend(inner.flat_map(|r| [r.start.min(end), r.end.min(end)]));
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut out: Vec<(String, Style)> = Vec::new();
+        for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
+            let mut style = base;
+            // Inner ones come later.
+            let hl = line.colors.iter().rfind(|(r, _)| r.contains(from));
+            if let Some((_, hl)) = hl.filter(|_| code) {
+                style = style.patch(t.hl(*hl));
             }
-            let style = match word_bg {
-                Some(bg) => base.bg(bg),
-                None => base.add_modifier(Modifier::REVERSED),
-            };
-            out.push((text[s..e].to_string(), style));
-            at = e;
-        }
-        if at < text.len() {
-            out.push((text[at..].to_string(), base));
+            if line.words.iter().any(|r| r.contains(from)) {
+                style = match word_bg {
+                    Some(bg) => style.bg(bg),
+                    None => style.add_modifier(Modifier::REVERSED),
+                };
+            }
+            let piece = text.get(*from..*to).unwrap_or_default();
+            match out.last_mut() {
+                Some((s, last)) if *last == style => s.push_str(piece),
+                _ => out.push((piece.to_string(), style)),
+            }
         }
         out
     }
@@ -562,22 +703,18 @@ impl DiffPane {
         buf: &mut Buffer,
         t: &Theme,
         num_w: usize,
-        both_nums: bool,
+        // Side by side: whether this is the old side.
+        side: Option<bool>,
     ) {
-        let (f, h, i) = r;
-        let line = &self.files[f].diff.hunks[h].lines[i];
+        let (f, i) = r;
+        let line = &self.files[f].review.lines[i];
         let (style, word_bg, sign) = self.line_style(t, line.kind);
         buf.set_style(area, style);
         let num = |n: Option<u32>| n.map_or_else(|| " ".repeat(num_w), |n| format!("{n:>num_w$}"));
-        let gutter = if both_nums {
-            format!("{} {} ", num(line.old), num(line.new))
-        } else {
-            let n = if line.kind == LineKind::Removed {
-                line.old
-            } else {
-                line.new.or(line.old)
-            };
-            format!("{} ", num(n))
+        let gutter = match side {
+            None => format!("{} {} ", num(line.old), num(line.new)),
+            Some(true) => format!("{} ", num(line.old)),
+            Some(false) => format!("{} ", num(line.new)),
         };
         let mut spans = vec![
             Span::styled(
@@ -587,7 +724,7 @@ impl DiffPane {
             Span::styled(format!("{sign} "), style.add_modifier(Modifier::BOLD)),
         ];
         let mut skip = self.hscroll;
-        for (text, s) in self.text_spans(r, style, word_bg) {
+        for (text, s) in self.text_spans(r, t, style, word_bg) {
             let text = text.replace('\t', "    ");
             let n = text.chars().count();
             if skip >= n {
@@ -597,7 +734,7 @@ impl DiffPane {
             spans.push(Span::styled(text.chars().skip(skip).collect::<String>(), s));
             skip = 0;
         }
-        if line.missing_newline() {
+        if line.unended {
             spans.push(Span::styled(" ⏎̸ no newline at end", t.dimmed()));
         }
         Line::from(spans).render(area, buf);
@@ -631,25 +768,46 @@ impl DiffPane {
                         Style::new().fg(color).add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        file.title.clone(),
+                        file.title(),
                         Style::new().fg(t.fg).add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        format!("  +{} -{}", file.diff.added, file.diff.removed),
+                        format!("  +{} -{}", file.review.added, file.review.removed),
                         t.dimmed(),
                     ),
                 ])
                 .render(area, buf);
             }
-            Row::Hunk(f, h) => {
-                Line::styled(
-                    self.files[*f].diff.hunks[*h].header(),
-                    Style::new().fg(t.info),
-                )
+            Row::Code(f, ReviewRow::Fold(n)) => {
+                let hidden = self.files[*f].review.hidden(*n);
+                let dots = if ctx.glyphs.unicode { "⋯" } else { "..." };
+                let mut spans = vec![Span::raw(format!("  {dots} {hidden} unchanged lines"))];
+                if i == self.cursor && ctx.focused {
+                    spans.push(Span::styled("  enter shows them", t.key_hint()));
+                }
+                buf.set_style(area, t.dimmed().bg(t.bar_bg));
+                Line::from(spans).render(area, buf);
+            }
+            Row::Code(_, ReviewRow::Gap) => {
+                let dots = if ctx.glyphs.unicode { "⋯" } else { "..." };
+                Line::styled(format!("  {dots}"), t.dimmed()).render(area, buf);
+            }
+            Row::Code(f, ReviewRow::Hunk(h)) => {
+                let review = &self.files[*f].review;
+                let line = review.new_number(review.first_change(*h));
+                Line::from(vec![
+                    Span::styled(
+                        format!("  Change {} of {}", h + 1, review.hunks()),
+                        Style::new().fg(t.info),
+                    ),
+                    Span::styled(format!("  line {line}"), t.dimmed()),
+                ])
                 .render(area, buf);
             }
-            Row::Line(r) => self.draw_line(*r, area, buf, t, num_w, true),
-            Row::Pair(f, h, l, r) => {
+            Row::Code(f, ReviewRow::Line(l)) => {
+                self.draw_line((*f, *l), area, buf, t, num_w, None);
+            }
+            Row::Code(f, ReviewRow::Pair(l, r)) => {
                 let half = area.width / 2;
                 let left = Rect::new(area.x, area.y, half, 1);
                 let right = Rect::new(
@@ -658,11 +816,12 @@ impl DiffPane {
                     area.width.saturating_sub(half + 1),
                     1,
                 );
-                if let Some(l) = l {
-                    self.draw_line((*f, *h, *l), left, buf, t, num_w, false);
-                }
-                if let Some(r) = r {
-                    self.draw_line((*f, *h, *r), right, buf, t, num_w, false);
+                for (line, area, old) in [(l, left, true), (r, right, false)] {
+                    match line {
+                        Some(l) => self.draw_line((*f, *l), area, buf, t, num_w, Some(old)),
+                        // Nothing stands here: not the same as an empty line.
+                        None => buf.set_style(area, Style::new().bg(t.bar_bg)),
+                    }
                 }
                 buf.set_string(
                     area.x + half,
@@ -779,6 +938,7 @@ impl Pane for DiffPane {
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderCtx<'_>) {
         let t = ctx.theme;
         self.area = area;
+        self.arrange(ctx.state.config.diff, usize::from(area.width));
         if area.height < 3 {
             return;
         }
@@ -793,7 +953,7 @@ impl Pane for DiffPane {
             None => Line::styled(format!(" {}", self.hints()), t.dimmed()),
         };
         hint.render(Rect::new(area.x, footer, area.width, 1), buf);
-        let list = Rect::new(area.x, area.y + 1, area.width, area.height - 2);
+        let mut list = Rect::new(area.x, area.y + 1, area.width, area.height - 2);
         self.height = usize::from(list.height).max(1);
         let h = self.height;
         if self.cursor < self.scroll {
@@ -802,13 +962,16 @@ impl Pane for DiffPane {
             self.scroll = self.cursor + 1 - h;
         }
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(h));
-        let max_line = self
-            .files
-            .iter()
-            .flat_map(|f| f.diff.hunks.iter())
-            .map(|h| (h.old_start + h.old_len).max(h.new_start + h.new_len))
-            .max()
-            .unwrap_or(1);
+        let changes = matches!(self.content, Content::File { .. } | Content::Commit { .. });
+        if changes && self.rows.len() > h && list.width > 20 {
+            list.width -= 1;
+            self.render_overview(Rect::new(list.right(), list.y, 1, list.height), buf, ctx);
+        }
+        let last_number = |f: &ReviewFile| {
+            let numbers = f.review.lines.iter().rev().take(2_000);
+            numbers.filter_map(|l| l.new.max(l.old)).max()
+        };
+        let max_line = self.files.iter().filter_map(last_number).max().unwrap_or(1);
         let num_w = max_line.to_string().len();
         let selection = self
             .anchor
@@ -832,6 +995,8 @@ impl Pane for DiffPane {
     }
 
     fn handle_key(&mut self, key: Key) -> PaneOutcome {
+        // The last request for a file may have led nowhere.
+        self.land = Land::First;
         if let Some(req) = self.confirm.take() {
             if key.code == KeyCode::Char('d') {
                 self.anchor = None;
@@ -873,22 +1038,55 @@ impl Pane for DiffPane {
             KeyCode::End | KeyCode::Char('G') => self.cursor = last,
             KeyCode::Right | KeyCode::Char('l') => self.hscroll += 8,
             KeyCode::Left | KeyCode::Char('h') => self.hscroll = self.hscroll.saturating_sub(8),
-            KeyCode::Char('n') => self.next_stop(true, false),
-            KeyCode::Char('N') | KeyCode::Char('p') => self.next_stop(false, false),
+            KeyCode::Char(c @ ('n' | 'N' | 'p')) => {
+                self.anchor = None;
+                let forward = c == 'n';
+                if !self.next_stop(forward, false) && !conflicts {
+                    let commit = matches!(self.content, Content::Commit { .. });
+                    if !commit {
+                        // Past the last change: on to the next file.
+                        return self
+                            .next_file(forward, if forward { Land::First } else { Land::Last });
+                    }
+                }
+            }
+            KeyCode::Char(c @ (']' | '[')) => return self.next_file(c == ']', Land::First),
             KeyCode::Esc if self.anchor.is_some() => self.anchor = None,
             KeyCode::Esc => return PaneOutcome::Request(Request::Close),
             KeyCode::Char('v') | KeyCode::Tab if !conflicts => {
-                // Keep the cursor on the same hunk when switching layouts.
-                let hunk = self.hunk_of(self.cursor);
-                self.side_by_side = !self.side_by_side;
-                self.anchor = None;
-                self.rebuild();
-                if let Some(hk) = hunk
-                    && let Some(i) = self.rows.iter().position(|r| *r == Row::Hunk(hk.0, hk.1))
-                {
-                    self.cursor = i;
+                let split = !self.split;
+                self.layout = Some(if split {
+                    DiffLayout::SideBySide
+                } else {
+                    DiffLayout::Unified
+                });
+                self.rearrange(|p| p.split = split);
+            }
+            KeyCode::Char('f') if !conflicts => {
+                let whole = !self.is_whole();
+                self.whole = Some(whole);
+                self.rearrange(|p| p.fold_all(!whole));
+            }
+            KeyCode::Char('e') if !conflicts => {
+                let near = match self.spot() {
+                    Spot::Hunk(f, h) => Some((f, h)),
+                    Spot::Line((f, i)) => self.files[f].review.nearest(i).map(|h| (f, h)),
+                    _ => None,
+                };
+                if let Some((f, h)) = near {
+                    self.rearrange(|p| {
+                        p.files[f].review.show_around(h);
+                    });
                 }
             }
+            KeyCode::Char('y') if !conflicts => {
+                let text = self.copied();
+                if !text.is_empty() {
+                    self.anchor = None;
+                    return PaneOutcome::Request(Request::Copy(text));
+                }
+            }
+            KeyCode::Enter if self.fold_at(self.cursor).is_some() => self.unfold(self.cursor),
             KeyCode::Char(c @ ('s' | 'u' | 'd')) if !conflicts => return self.line_op(c),
             KeyCode::Char(c @ ('o' | 't' | 'b' | 'B' | 'x' | 'w')) if conflicts => {
                 return self.conflict_key(c);
@@ -931,7 +1129,9 @@ impl Pane for DiffPane {
                         self.anchor = None;
                     }
                     self.cursor = i;
-                    if clicks >= 2 {
+                    if self.fold_at(i).is_some() {
+                        self.unfold(i);
+                    } else if clicks >= 2 {
                         return self.handle_key(Key::plain(KeyCode::Enter));
                     }
                 }
@@ -949,7 +1149,11 @@ impl Pane for DiffPane {
 
     fn on_message(&mut self, msg: PaneMsg) -> PaneOutcome {
         match msg {
-            PaneMsg::Diff { workdir, content } => self.set(workdir, content),
+            PaneMsg::Diff {
+                workdir,
+                content,
+                place,
+            } => self.set(workdir, content, place),
             _ => return PaneOutcome::Ignored,
         }
         PaneOutcome::Consumed
@@ -957,17 +1161,59 @@ impl Pane for DiffPane {
 }
 
 impl DiffPane {
+    /// Down the right edge: where in all of it the changes are, and what is on the screen.
+    fn render_overview(&self, area: Rect, buf: &mut Buffer, ctx: &RenderCtx<'_>) {
+        let (t, h) = (ctx.theme, usize::from(area.height));
+        let mut marks: Vec<Option<Color>> = vec![None; h];
+        for (i, row) in self.rows.iter().enumerate() {
+            let Row::Code(f, row @ (ReviewRow::Line(_) | ReviewRow::Pair(..))) = row else {
+                continue;
+            };
+            let kind = |i: usize| self.files[*f].review.lines[i].kind;
+            let color = match *row {
+                ReviewRow::Pair(Some(l), Some(r)) if l != r => t.modified,
+                row => match row.line().map(kind) {
+                    Some(LineKind::Added) => t.added,
+                    Some(LineKind::Removed) => t.removed,
+                    _ => continue,
+                },
+            };
+            let mark = &mut marks[i * h / self.rows.len()];
+            *mark = Some(if mark.is_some_and(|m| m != color) {
+                t.modified
+            } else {
+                color
+            });
+        }
+        let (bar, mark) = if ctx.glyphs.unicode {
+            ("▕", "▐")
+        } else {
+            ("|", "#")
+        };
+        let shown = self.scroll * h / self.rows.len()
+            ..=(self.scroll + h).min(self.rows.len()).saturating_sub(1) * h / self.rows.len();
+        for (y, color) in marks.into_iter().enumerate() {
+            let at = (area.x, area.y + y as u16);
+            match color {
+                Some(c) => buf.set_string(at.0, at.1, mark, Style::new().fg(c)),
+                None if shown.contains(&y) => {
+                    buf.set_string(at.0, at.1, bar, Style::new().fg(t.dim));
+                }
+                None => {}
+            }
+        }
+    }
+
     /// The repo-relative file a row belongs to.
     fn path_at(&self, row: usize) -> Option<String> {
         match &self.content {
             Content::File { path, .. } | Content::Conflicts { path, .. } => Some(path.clone()),
             Content::Commit { .. } => {
                 let f = match self.rows.get(row)? {
-                    Row::File(f) | Row::Hunk(f, _) | Row::Pair(f, ..) | Row::Line((f, ..)) => *f,
+                    Row::File(f) | Row::Code(f, _) => *f,
                     _ => return None,
                 };
-                let title = &self.files[f].title;
-                Some(title.rsplit(" → ").next().unwrap_or(title).to_string())
+                Some(self.files[f].path.clone())
             }
             _ => None,
         }
@@ -975,32 +1221,85 @@ impl DiffPane {
 
     /// The new-side line number at a row, for opening the file there.
     fn new_line_at(&self, row: usize) -> Option<u32> {
-        if let Some(Row::Hunk(f, h)) = self.rows.get(row) {
-            return Some(self.files[*f].diff.hunks[*h].new_start);
+        let (f, line) = match self.rows.get(row)? {
+            Row::Code(f, ReviewRow::Hunk(h)) => (*f, self.files[*f].review.first_change(*h)),
+            Row::Code(f, row) => (*f, row.line()?),
+            _ => return None,
+        };
+        Some(self.files[f].review.new_number(line))
+    }
+
+    fn fold_at(&self, row: usize) -> Option<(usize, usize)> {
+        match self.rows.get(row)? {
+            Row::Code(f, ReviewRow::Fold(n)) => Some((*f, *n)),
+            _ => None,
         }
-        self.lines_of(row).into_iter().find_map(|(f, h, i)| {
-            let l = &self.files[f].diff.hunks[h].lines[i];
-            l.new.or(l.old)
-        })
+    }
+
+    fn unfold(&mut self, row: usize) {
+        if let Some((f, n)) = self.fold_at(row) {
+            self.rearrange(|p| p.files[f].review.show(n, Show::All));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::Glyphs;
+    use hefest_core::config::{Config, ThemeName};
     use hefest_core::model::git::FileDiffView;
+    use hefest_core::{AppState, Keymap};
 
     fn file(old: &str, new: &str) -> PaneMsg {
+        named("a.rs", old, new)
+    }
+
+    fn named(path: &str, old: &str, new: &str) -> PaneMsg {
         PaneMsg::Diff {
             workdir: PathBuf::from("/r"),
-            content: DiffContent::File(FileDiffView {
-                path: "a.txt".into(),
+            content: DiffContent::File {
+                file: Box::new(ReviewFile::of(FileDiffView {
+                    path: path.into(),
+                    side: Side::Unstaged,
+                    diff: hefest_diff::diff(old, new, 3),
+                    text: new.into(),
+                    binary: false,
+                    crlf_worktree: false,
+                })),
                 side: Side::Unstaged,
-                diff: hefest_diff::diff(old, new, 3),
-                binary: false,
-                crlf_worktree: false,
-            }),
+            },
+            place: Some((2, 7)),
         }
+    }
+
+    /// Lines 20 and 60 of 100 are changed.
+    fn long() -> (String, String) {
+        let old: String = (1..=100).map(|i| format!("let x{i} = {i};\n")).collect();
+        let new = old
+            .replace("let x20 = 20;", "let twenty = 20;")
+            .replace("let x60 = 60;", "let sixty = 60;");
+        (old, new)
+    }
+
+    /// Draws the pane and returns its lines.
+    fn draw(p: &mut DiffPane, width: u16, height: u16, config: DiffConfig) -> Vec<String> {
+        let config = Config {
+            diff: config,
+            ..Config::default()
+        };
+        let state = AppState::new(config, Keymap::default());
+        let ctx = RenderCtx {
+            focused: true,
+            theme: &Theme::new(ThemeName::Dark, true),
+            glyphs: &Glyphs::unicode(),
+            state: &state,
+        };
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        p.render(area, &mut buf, &ctx);
+        let line = |y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        (0..height).map(line).collect()
     }
 
     fn key(p: &mut DiffPane, k: &str) -> PaneOutcome {
@@ -1016,7 +1315,7 @@ mod tests {
         let mut p = DiffPane::new();
         p.on_message(file("a\nb\nc\n", "a\nB\nc\nd\n"));
         // Cursor starts on the hunk header.
-        assert!(matches!(p.rows[p.cursor], Row::Hunk(0, 0)));
+        assert!(matches!(p.rows[p.cursor], Row::Code(0, ReviewRow::Hunk(0))));
         let PaneOutcome::Request(Request::Git(GitRequest::StageLines { lines, .. })) =
             key(&mut p, "s")
         else {
@@ -1024,8 +1323,8 @@ mod tests {
         };
         assert_eq!(lines.len(), 3, "b removed, B and d added");
         // Select just the "-b" line.
-        key(&mut p, "j j");
-        assert!(matches!(&p.rows[p.cursor], Row::Line((0, 0, 1))));
+        key(&mut p, "j");
+        assert_eq!(p.rows[p.cursor], Row::Code(0, ReviewRow::Line(1)));
         key(&mut p, "shift+down shift+up");
         let PaneOutcome::Request(Request::Git(GitRequest::StageLines { lines, .. })) =
             key(&mut p, "s")
@@ -1049,14 +1348,156 @@ mod tests {
     }
 
     #[test]
-    fn side_by_side_pairs_rows() {
+    fn side_by_side_where_it_fits_and_as_chosen() {
         let mut p = DiffPane::new();
         p.on_message(file("a\nb\nc\n", "a\nB\nc\n"));
+        let pair = Row::Code(0, ReviewRow::Pair(Some(1), Some(2)));
+        let auto = DiffConfig::default();
+        let wide = draw(&mut p, 120, 10, auto);
+        assert!(p.rows.contains(&pair));
+        assert!(wide[0].contains("+1 -1  file 2 of 7"), "{}", wide[0]);
+        let line = wide.iter().find(|l| l.contains("- b")).unwrap();
+        assert!(line.contains("│2 + B"), "{line}");
+        draw(&mut p, 60, 10, auto);
+        assert!(!p.rows.contains(&pair));
+        // A choice holds at any width; the cursor stays on the change.
         key(&mut p, "v");
-        assert!(p.rows.contains(&Row::Pair(0, 0, Some(1), Some(2))));
-        assert!(matches!(p.rows[p.cursor], Row::Hunk(0, 0)));
-        // Word diff marks the changed word on both sides.
-        assert_eq!(p.files[0].words[0][1], vec![0..1]);
+        draw(&mut p, 60, 10, auto);
+        assert!(p.rows.contains(&pair));
+        assert_eq!(p.rows[p.cursor], Row::Code(0, ReviewRow::Hunk(0)));
+        key(&mut p, "v");
+        draw(&mut p, 120, 10, auto);
+        assert!(!p.rows.contains(&pair));
+
+        let mut p = DiffPane::new();
+        p.on_message(file("a\nb\nc\n", "a\nB\nc\n"));
+        let config = DiffConfig {
+            view: DiffLayout::Unified,
+            whole_file: false,
+        };
+        draw(&mut p, 120, 10, config);
+        assert!(!p.rows.contains(&pair));
+    }
+
+    #[test]
+    fn folds_open_and_the_cursor_stays_where_it_was() {
+        let (old, new) = long();
+        let config = DiffConfig::default();
+        let mut p = DiffPane::new();
+        p.on_message(file(&old, &new));
+        let screen = draw(&mut p, 80, 20, config);
+        assert!(screen[1].contains("⋯ 16 unchanged lines"), "{screen:?}");
+        assert!(screen[5].contains("Change 1 of 2  line 20"), "{screen:?}");
+        // On to the second change, and the whole file around it.
+        key(&mut p, "n");
+        let at = |p: &DiffPane| (p.cursor - p.scroll, p.rows[p.cursor].clone());
+        let before = at(&p);
+        assert_eq!(before, (LEAD, Row::Code(0, ReviewRow::Hunk(1))));
+        key(&mut p, "f");
+        assert_eq!(at(&p), before);
+        assert!(p.fold_at(0).is_none() && p.rows.len() == 104);
+        let screen = draw(&mut p, 80, 20, config);
+        assert!(screen[1].contains("let x55"), "{screen:?}");
+        // The mark of the change on the right edge.
+        assert!(screen.iter().any(|l| l.ends_with('▐')));
+        key(&mut p, "f");
+        assert_eq!(at(&p), before);
+
+        // `e` shows more around it, enter all that a fold hides.
+        key(&mut p, "e");
+        assert_eq!(p.rows[p.cursor], before.1);
+        assert_eq!(p.files[0].review.hidden(1), 13);
+        key(&mut p, "g enter");
+        assert_eq!(p.rows[p.cursor], Row::Code(0, ReviewRow::Line(0)));
+        // A line between the hunks belongs to none.
+        assert!(matches!(
+            key(&mut p, "s"),
+            PaneOutcome::Action(Action::SetStatus { .. })
+        ));
+        let PaneOutcome::Action(Action::OpenFile { line, .. }) = key(&mut p, "enter") else {
+            panic!("expected the file")
+        };
+        assert_eq!(line, Some(0));
+
+        // Read again after a change was staged: still open, at the same line.
+        key(&mut p, "n");
+        let index = old.replace("let x20 = 20;", "let twenty = 20;");
+        p.on_message(file(&index, &new));
+        assert_eq!(p.files[0].review.hunks(), 1);
+        assert!(!p.files[0].review.is_whole());
+        assert_eq!(p.rows[0], Row::Code(0, ReviewRow::Line(0)));
+
+        // The whole file at once, if it is configured so.
+        let mut p = DiffPane::new();
+        p.on_message(file(&old, &new));
+        let config = DiffConfig {
+            whole_file: true,
+            ..config
+        };
+        let screen = draw(&mut p, 80, 20, config);
+        assert!(p.files[0].review.is_whole());
+        assert!(screen[5].contains("Change 1 of 2"), "{screen:?}");
+    }
+
+    #[test]
+    fn past_the_last_change_is_the_next_file() {
+        let (old, new) = long();
+        let mut p = DiffPane::new();
+        p.on_message(file(&old, &new));
+        key(&mut p, "n");
+        let next = |forward| PaneOutcome::Request(Request::Git(GitRequest::NextDiff { forward }));
+        assert_eq!(key(&mut p, "n"), next(true));
+        p.on_message(named("b.rs", &old, &new));
+        assert_eq!(p.rows[p.cursor], Row::Code(0, ReviewRow::Hunk(0)));
+        // Back: the last change of the file before.
+        assert_eq!(key(&mut p, "shift+n"), next(false));
+        p.on_message(file(&old, &new));
+        assert_eq!(p.rows[p.cursor], Row::Code(0, ReviewRow::Hunk(1)));
+        assert_eq!(key(&mut p, "["), next(false));
+        assert_eq!(key(&mut p, "]"), next(true));
+        // All of it was staged.
+        p.on_message(file(&new, &new));
+        let screen = draw(&mut p, 80, 10, DiffConfig::default());
+        assert!(screen[1].contains("No changes are left here"));
+        assert_eq!(key(&mut p, "n"), next(true));
+    }
+
+    #[test]
+    fn a_new_file_gets_all_the_room() {
+        let mut p = DiffPane::new();
+        p.on_message(file("", "a\nb\n"));
+        draw(&mut p, 120, 10, DiffConfig::default());
+        let line = Row::Code(0, ReviewRow::Line(0));
+        assert!(p.split && p.rows.contains(&line));
+        key(&mut p, "v v");
+        assert!(p.split && !p.rows.contains(&line));
+    }
+
+    #[test]
+    fn code_is_colored_and_lines_are_copied() {
+        let mut p = DiffPane::new();
+        p.on_message(file("let a = 1;\n", "let b = 1;\nlet c = 2;\n"));
+        let t = Theme::new(ThemeName::Dark, true);
+        let spans = p.text_spans((0, 1), &t, t.text(), Some(t.added_word_bg));
+        assert_eq!(
+            spans[0],
+            (
+                "let".into(),
+                t.text().patch(t.hl(hefest_editor::Hl::Keyword))
+            )
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|(s, style)| s == "b" && style.bg == Some(t.added_word_bg))
+        );
+        key(&mut p, "j shift+down shift+down");
+        // Git being asked again meanwhile changes nothing.
+        p.on_message(file("let a = 1;\n", "let b = 1;\nlet c = 2;\n"));
+        let copied = |text: &str| PaneOutcome::Request(Request::Copy(text.into()));
+        assert_eq!(key(&mut p, "y"), copied("let b = 1;\nlet c = 2;\n"));
+        key(&mut p, "g j");
+        assert_eq!(key(&mut p, "y"), copied("let a = 1;\n"));
     }
 
     #[test]
@@ -1069,6 +1510,7 @@ mod tests {
                 path: "f".into(),
                 text: text.into(),
             },
+            place: None,
         });
         assert!(matches!(p.rows[p.cursor], Row::ConflictHead(0)));
         key(&mut p, "t"); // theirs, moves to conflict 2

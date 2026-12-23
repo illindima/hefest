@@ -244,12 +244,18 @@ const GIT_KEYS: &[(&str, &str)] = &[
     ),
     ("f / p / shift+p", "Fetch / pull / push"),
     ("enter / o", "Show the diff / open the file"),
+    ("tab", "Source control: changes, branches, stashes"),
     (
-        "tab",
-        "Source control: changes, branches, stashes; diff: side by side",
+        "n / shift+n",
+        "Diff: next / previous change or conflict, then the next file",
     ),
-    ("n / shift+n", "Diff: next / previous hunk or conflict"),
-    ("shift+up/down", "Diff: select lines"),
+    ("] / [", "Diff: next / previous changed file"),
+    ("v / f", "Diff: side by side / the whole file"),
+    (
+        "e / enter",
+        "Diff: more lines around the change / open a fold",
+    ),
+    ("shift+up/down / y", "Diff: select lines / copy them"),
     (
         "o / t / b / w",
         "Conflicts: ours / theirs / both, then write",

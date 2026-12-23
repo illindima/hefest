@@ -1,6 +1,6 @@
 [package]
 name = "hefest-diff"
-description = "Hefest: line and word diffs, side-by-side rows, partial apply, conflict markers"
+description = "Hefest: line and word diffs, partial apply, conflict markers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

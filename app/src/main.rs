@@ -74,7 +74,7 @@ impl AssetSource for Icons {
             "zoom" "commit" "comment" "fold" "pin" "keyboard" "file-text" "file-code" "file-image"
             "folder-big" "search-big" "commit-big" "agent-big" "brain-big" "warning-big"
             "history-big" "terminal-big" "copilot-big" "file-big" "split-big" "pull-big"
-            "command-big" "sliders" "sliders-big" "branch-big" "plus-small" "minus-small" "close-small" "down-small" "up-small" "pull-small" "undo-small" "more-small" "refresh-small" "fold-small" "copy-small" "edit-small" "pin-small" "split-small" "zoom-small" "folder-small" "agent-small" "copilot-small"
+            "command-big" "sliders" "sliders-big" "branch-big" "plus-small" "minus-small" "close-small" "down-small" "up-small" "pull-small" "undo-small" "more-small" "refresh-small" "fold-small" "unfold-small" "left-small" "right-small" "copy-small" "edit-small" "pin-small" "split-small" "zoom-small" "folder-small" "agent-small" "copilot-small"
         );
         Ok(icon.map(Cow::Borrowed))
     }

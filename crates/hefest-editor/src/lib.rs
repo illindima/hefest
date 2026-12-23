@@ -11,6 +11,7 @@ pub mod history;
 pub mod lines;
 pub mod mouse;
 pub mod pairs;
+pub mod review;
 pub mod search;
 pub mod selection;
 pub mod symbols;

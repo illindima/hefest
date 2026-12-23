@@ -16,14 +16,16 @@ use gpui::{
     Subscription, Window, div, prelude::*, px, uniform_list,
 };
 use hefest_core::DiffTarget;
+use hefest_core::config::DiffConfig;
 use hefest_core::model::agent::ago;
 use hefest_core::model::git::{Change, Side, Status};
 use hefest_editor::DocId;
+use hefest_editor::review::ReviewFile;
 use hefest_git::{GitError, Repo, Version};
 use hefest_sys::files::{LARGE, read};
 
 use crate::actions::{Fetch, Pull, Push};
-use crate::diff_view::{Content, DiffEvent, DiffView};
+use crate::diff_view::{Content, DiffEvent, DiffView, Land};
 use crate::editor_view::EditorView;
 use crate::input::{Input, InputEvent, field};
 use crate::log_view::{LogEvent, LogView, PAGE};
@@ -763,6 +765,16 @@ impl Workspace {
 
     /// Shows a diff. Looking through files or commits reuses one tab.
     pub fn open_diff(&mut self, target: DiffTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_diff_at(target, Land::First, window, cx);
+    }
+
+    fn open_diff_at(
+        &mut self,
+        target: DiffTarget,
+        land: Land,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let fits = |old: &DiffTarget| match (old, &target) {
             (DiffTarget::File { .. }, DiffTarget::File { .. })
             | (DiffTarget::Commit(_), DiffTarget::Commit(_)) => true,
@@ -776,14 +788,14 @@ impl Workspace {
             let keep = view.read(cx).target == target;
             // A conflict half resolved stays as it is.
             if !(keep && matches!(target, DiffTarget::Conflicts(_))) {
-                view.update(cx, |v, cx| v.aim(target, cx));
+                view.update(cx, |v, cx| v.aim(target, land, cx));
                 self.load_diff(&view, cx);
             }
             self.show(&Item::Diff(view), window, cx);
             return;
         }
-        let theme = self.theme;
-        let view = cx.new(|cx| DiffView::new(target, theme, cx));
+        let (theme, style) = (self.theme, self.diff_style());
+        let view = cx.new(|cx| DiffView::new(target, style, theme, cx));
         view.update(cx, |v, cx| v.show(Content::Loading, cx));
         let events = cx.subscribe_in(&view, window, |this, view, e, window, cx| {
             this.on_diff(view, e, window, cx);
@@ -802,12 +814,15 @@ impl Workspace {
                 DiffTarget::File { path, staged } => {
                     let side = if staged { Side::Staged } else { Side::Unstaged };
                     match r.diff_file(&path, side, hefest_diff::DEFAULT_CONTEXT) {
-                        Ok(v) => Content::File(v),
+                        Ok(v) => Content::File(Box::new(ReviewFile::of(v))),
                         Err(e) => Content::Error(e.to_string()),
                     }
                 }
                 DiffTarget::Commit(oid) => match r.show(&oid) {
-                    Ok((message, files)) => Content::Commit { message, files },
+                    Ok((message, files)) => Content::Commit {
+                        message,
+                        files: ReviewFile::of_commit(files),
+                    },
                     Err(e) => Content::Error(e.to_string()),
                 },
                 DiffTarget::Conflicts(path) => match read(&r.abs(&path), LARGE) {
@@ -815,16 +830,36 @@ impl Workspace {
                     Err(e) => Content::Error(e.to_string()),
                 },
             },
-            move |_, content, _, cx| {
+            move |this, content, _, cx| {
+                let all = this.git.status.as_ref().map(|s| s.diffs());
                 view.update(cx, |v, cx| {
                     // It may show something else by now.
                     if v.target == asked {
+                        v.place = all.and_then(|all| {
+                            Some((all.iter().position(|d| *d == asked)? + 1, all.len()))
+                        });
+                        cx.notify();
                         v.show(content, cx);
                     }
                 });
             },
             cx,
         );
+    }
+
+    /// As it was last chosen in a diff, else as configured.
+    fn diff_style(&self) -> DiffConfig {
+        self.diff_style.unwrap_or(self.config.diff)
+    }
+
+    pub fn restyle_diffs(&mut self, cx: &mut Context<Self>) {
+        let style = self.diff_style();
+        for i in self.items() {
+            if let Item::Diff(d) = i {
+                // The one that said so is up to date.
+                d.update(cx, |d, cx| d.set_style(style, cx));
+            }
+        }
     }
 
     fn on_diff(
@@ -887,6 +922,19 @@ impl Workspace {
                     None => about.clone(),
                 };
                 self.ask_comment(about, label.clone(), *at, window, cx);
+            }
+            DiffEvent::Next { forward, land } => {
+                let from = view.read(cx).target.clone();
+                let status = self.git.status.as_ref();
+                match status.and_then(|s| s.next_diff(&from, *forward)) {
+                    Some(to) => self.open_diff_at(to, *land, window, cx),
+                    None if *forward => self.say("This was the last change".into(), cx),
+                    None => self.say("This is the first change".into(), cx),
+                }
+            }
+            DiffEvent::Style(style) => {
+                self.diff_style = Some(*style);
+                self.restyle_diffs(cx);
             }
             DiffEvent::Open(path, line) => {
                 if let Some(repo) = &self.git.repo {
@@ -1188,6 +1236,16 @@ impl Workspace {
             }
             Row::File(part, path, change) => {
                 let part = *part;
+                let in_front = match self.current() {
+                    Some(Item::Diff(d)) => match &d.read(cx).target {
+                        DiffTarget::File { path: p, staged } => {
+                            p == path && *staged == (part == Part::Staged)
+                        }
+                        DiffTarget::Conflicts(p) => p == path && part == Part::Conflicts,
+                        DiffTarget::Commit(_) => false,
+                    },
+                    _ => false,
+                };
                 let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
                 let color = if part == Part::Conflicts {
                     t.removed
@@ -1202,6 +1260,7 @@ impl Workspace {
                 };
                 line.pl_2()
                     .pr_1()
+                    .when(in_front, |d| d.bg(t.active))
                     .hover(|d| d.bg(t.hover))
                     .child(
                         div()

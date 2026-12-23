@@ -65,6 +65,7 @@ impl Repo {
             path: rel.to_string(),
             side,
             diff,
+            text: if p.binary { String::new() } else { p.new },
             binary: p.binary,
             crlf_worktree: p.crlf_worktree,
         })

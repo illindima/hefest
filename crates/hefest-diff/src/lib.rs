@@ -1,5 +1,5 @@
 //! Text diffing for Hefest: line diffs grouped into hunks with context, intra-line word
-//! diffs, side-by-side rows, applying a chosen subset of changes (how partial staging,
+//! diffs, applying a chosen subset of changes (how partial staging,
 //! unstaging and discarding work), gutter change marks and merge-conflict markers.
 //!
 //! Everything here is pure and works on `&str`. Lines keep their terminators (`\n` or
@@ -78,48 +78,6 @@ impl Hunk {
             fmt(self.old_start, self.old_len),
             fmt(self.new_start, self.new_len)
         )
-    }
-
-    /// Rows for a side-by-side view: indices into `lines` for the left (old) and right
-    /// (new) column. A removed run followed by an added run is paired line by line.
-    pub fn side_by_side(&self) -> Vec<(Option<usize>, Option<usize>)> {
-        let mut rows = Vec::with_capacity(self.lines.len());
-        let mut i = 0;
-        while i < self.lines.len() {
-            if self.lines[i].kind == LineKind::Context {
-                rows.push((Some(i), Some(i)));
-                i += 1;
-                continue;
-            }
-            let removed_start = i;
-            while i < self.lines.len() && self.lines[i].kind == LineKind::Removed {
-                i += 1;
-            }
-            let added_start = i;
-            while i < self.lines.len() && self.lines[i].kind == LineKind::Added {
-                i += 1;
-            }
-            let (r, a) = (added_start - removed_start, i - added_start);
-            for k in 0..r.max(a) {
-                rows.push((
-                    (k < r).then_some(removed_start + k),
-                    (k < a).then_some(added_start + k),
-                ));
-            }
-        }
-        rows
-    }
-
-    /// For each changed line, the line it pairs with for a word diff (same position in the
-    /// neighbouring removed/added run), if any.
-    pub fn partner(&self, idx: usize) -> Option<usize> {
-        self.side_by_side()
-            .into_iter()
-            .find_map(|(l, r)| match (l, r) {
-                (Some(l), Some(r)) if l != r && l == idx => Some(r),
-                (Some(l), Some(r)) if l != r && r == idx => Some(l),
-                _ => None,
-            })
     }
 }
 
@@ -362,27 +320,6 @@ mod tests {
         let d = diff("a\n", "", 3);
         assert_eq!(d.hunks[0].header(), "@@ -1 +0,0 @@");
         assert!(diff("same\n", "same\n", 3).is_empty());
-    }
-
-    #[test]
-    fn side_by_side_pairs_runs() {
-        let d = diff("a\nb\nc\nz\n", "a\nB\nz\nnew\n", 3);
-        let h = &d.hunks[0];
-        let rows = h.side_by_side();
-        let text = |i: Option<usize>| i.map(|i| h.lines[i].text().to_string());
-        let shown: Vec<_> = rows.iter().map(|(l, r)| (text(*l), text(*r))).collect();
-        let s = |x: &str| Some(x.to_string());
-        assert_eq!(
-            shown,
-            vec![
-                (s("a"), s("a")),
-                (s("b"), s("B")),
-                (s("c"), None),
-                (s("z"), s("z")),
-                (None, s("new")),
-            ]
-        );
-        assert_eq!(h.partner(1), Some(3));
     }
 
     #[test]

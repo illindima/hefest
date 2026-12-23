@@ -19,6 +19,9 @@ pub struct FilePatch {
     pub status: FileStatus,
     pub binary: bool,
     pub diff: FileDiff,
+    /// The whole new file, for the lines the patch leaves out. A patch does not have it:
+    /// whoever can read the file may add it.
+    pub text: Option<String>,
 }
 
 impl FilePatch {
@@ -48,6 +51,7 @@ pub fn parse_patch(text: &str) -> Vec<FilePatch> {
                 status: FileStatus::Modified,
                 binary: false,
                 diff: FileDiff::default(),
+                text: None,
             });
             continue;
         }

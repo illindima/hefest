@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 hefest-core.workspace = true
+hefest-diff.workspace = true
 ropey.workspace = true
 nucleo-matcher.workspace = true
 regex.workspace = true

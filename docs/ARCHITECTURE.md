@@ -28,9 +28,9 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
 
 | Crate | Ring | Depends on (Hefest crates) | What it is |
 |---|---|---|---|
-| `hefest-diff` | domain | — | line and word diffs, side-by-side rows, partial apply, conflict markers |
+| `hefest-diff` | domain | — | line and word diffs, partial apply, conflict markers |
 | `hefest-core` | domain | diff | the model, the app state and its reducer, commands, keymap, config schema, and what plugins say |
-| `hefest-editor` | domain | core | documents, selections, undo tree, search, vim, line moves and comments (`lines.rs`), closing brackets (`pairs.rs`), syntax highlighting, the test at the cursor (`test_at.rs`) |
+| `hefest-editor` | domain | core, diff | documents, selections, undo tree, search, vim, line moves and comments (`lines.rs`), closing brackets (`pairs.rs`), syntax highlighting, the test at the cursor (`test_at.rs`), a changed file as it is read: folds, rows, colors (`review.rs`) |
 | `hefest-sys` | adapter | core | OS paths, terminal setup, capabilities, shells, process trees; the only crate with `cfg(windows)` |
 | `hefest-fs` | adapter | core | file index scan, watcher, project search |
 | `hefest-git` | adapter | core, diff, sys | a repository: status, diffs, staging, commits, branches, log, remotes |
@@ -259,6 +259,10 @@ A worked example, `ctrl+] v`:
   discarding is the same between the index and the work tree (written atomically). A
   selection that covers every change becomes the whole-file operation. CRLF work trees with
   an LF index (`core.autocrlf`) are diffed without the CRs and restored on discard.
+- **Reading a diff** is the same in both versions: `hefest_editor::review` makes a list of
+  every line of the file from the diff and the new text, folds the unchanged ones away from
+  a change, and lays out rows in one column or two. It is built and colored on the git
+  thread. A commit brings the whole files along up to 8 MB; past that only the patch shows.
 - **The app's git service** (`hefest/src/app/git.rs`) owns the `Repo` (an
   `Arc<ThreadSafeRepository>` underneath). Index and work-tree writes run in order on one
   `hefest-git` thread; status refreshes coalesce (one running, at most one queued) and are

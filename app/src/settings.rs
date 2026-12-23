@@ -126,6 +126,7 @@ impl Workspace {
                 e.update(cx, |e, _| e.ed.auto_close = auto_close);
             }
             self.restyle(window, cx);
+            self.restyle_diffs(cx);
         }
         if let Some(problem) = problem {
             self.warn(problem, cx);

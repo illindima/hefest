@@ -41,7 +41,7 @@ mistake. Hefest is built for that, not for writing code by vibes:
 
 | | |
 |---|---|
-| ![A diff in the window, with buttons to stage or discard a hunk](docs/images/app-diff.png) | ![The same diff in the terminal, beside the file](docs/images/tui-review.png) |
+| ![A diff in the window: the old file beside the new one, folds between the changes, and buttons to stage or discard a hunk](docs/images/app-diff.png) | ![The same diff in the terminal](docs/images/tui-review.png) |
 | Review what changed, and stage it by hunk or line | The same review in the terminal |
 | ![Suggestions after a dot, with the documentation of the selected one](docs/images/app-suggest.png) | ![Search over every file, with the file around the selected line](docs/images/app-search.png) |
 | Suggestions with their documentation, from the language server | Search in every file as you type |
@@ -522,9 +522,13 @@ git on `PATH`; your credential helper and SSH agent work as usual.
   `shift+c` amends. `f` fetch, `p` pull, `shift+p` push, `l` history, `tab` switches to
   branches (`enter` switches, `n` new, `d` delete) and stashes (`enter` pops, `a` applies,
   `d` drops, `n` stashes).
-- **Diff**: `n` / `shift+n` next / previous hunk, `v` side by side, `shift+arrows` select
-  lines. `s` / `u` / `d` stage, unstage or discard the selection, or the hunk under the
-  cursor. `enter` opens the file at that line.
+- **Diff**: the old file beside the new one where there is room; `v` switches to one column
+  and back. Unchanged lines are folded: `enter` or a click opens a fold, `e` shows more
+  lines around the change, `f` the whole file. `n` / `shift+n` go to the next / previous
+  change and, after the last one, to the next file; `]` / `[` go from file to file.
+  `shift+arrows` select lines, `y` copies them (`⌘C` in the app). `s` / `u` / `d` stage,
+  unstage or discard the selection, or the hunk under the cursor. `enter` on a line opens
+  the file there. `diff:` in `config.yaml` sets how a diff looks at first.
 - **Conflicts** (`enter` on a conflicted file): for each conflict `o` ours, `t` theirs, `b`
   both, `shift+b` both with theirs first; `w` writes the file and stages it once every
   conflict is decided.
@@ -541,7 +545,7 @@ git on `PATH`; your credential helper and SSH agent work as usual.
 ## Configuration and setup
 
 Everything is in `config.yaml` (`hefest --print-paths` shows where; `%APPDATA%\hefest` on
-Windows, `~/.config/hefest` elsewhere): `ui`, `keymap`, `editor`, `terminal`, `agents`, `brain`,
+Windows, `~/.config/hefest` elsewhere): `ui`, `keymap`, `editor`, `diff`, `terminal`, `agents`, `brain`,
 `lsp`, `setup` and `app` (sizes, zoom and theme of the app with its own window; `mac`, its first name, works too). Every key is optional; unknown keys are reported in the status bar, not fatal.
 
 ```sh

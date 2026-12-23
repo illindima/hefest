@@ -362,8 +362,13 @@ fn branches_stash_log_show_blame() {
     assert_eq!(msg, "three");
     assert_eq!(files.len(), 1);
     assert_eq!((files[0].diff.added, files[0].diff.removed), (1, 0));
+    // The file as it was then, not as it is now.
+    assert_eq!(files[0].text.as_deref(), Some("one\nthree\n"));
 
     t.write("f.txt", "one\nthree\nuncommitted\n");
+    let texts = |side| r.diff_file("f.txt", side, 3).unwrap().text;
+    assert_eq!(texts(Side::Unstaged), "one\nthree\nuncommitted\n");
+    assert_eq!(texts(Side::Staged), "one\nthree\n");
     let blame = r.blame("f.txt").unwrap();
     assert_eq!(blame.len(), 3);
     assert_eq!(blame[0].summary, "one");

@@ -17,6 +17,8 @@ pub struct FileDiffView {
     pub path: String,
     pub side: Side,
     pub diff: FileDiff,
+    /// The whole new side, for the lines the diff leaves out.
+    pub text: String,
     /// Binary or not valid UTF-8: shown as a summary, no line operations.
     pub binary: bool,
     /// The work tree uses CRLF where the index uses LF (`core.autocrlf`); the diff ignores
