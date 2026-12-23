@@ -3,8 +3,10 @@
 
 pub mod index;
 pub mod ops;
+pub mod scans;
 pub mod search;
 pub mod watcher;
 
 pub use index::{IgnoreFilter, scan, scan_dir};
+pub use scans::Scans;
 pub use watcher::{FsBatch, FsChange, Watcher};

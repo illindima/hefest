@@ -25,9 +25,11 @@ pub const MAX_OPEN_BYTES: u64 = 512 * 1024 * 1024;
 #[derive(Debug)]
 pub enum AppMsg {
     Indexed(FileIndex),
-    WatcherStarted(Result<Watcher, String>),
+    /// Of a folder.
+    WatcherStarted(PathBuf, Result<Watcher, String>),
     Fs(FsBatch),
     DirScanned {
+        root: PathBuf,
         rel: String,
         files: Vec<String>,
     },

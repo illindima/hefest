@@ -86,10 +86,13 @@ impl App {
                     *index_mut = index;
                 }
                 self.indexed = true;
-                self.broadcast_index();
+                self.scan_ended();
             }
-            AppMsg::WatcherStarted(result) => match result {
+            AppMsg::WatcherStarted(root, _) if root != self.index.root() => {}
+            AppMsg::WatcherStarted(_, result) => match result {
                 Ok(w) => {
+                    // It scans again now.
+                    self.scans.begin();
                     self._watcher = Some(w);
                     // Files opened before the watcher was up may have changed meanwhile.
                     for path in self.docs.paths() {
@@ -114,9 +117,10 @@ impl App {
             AppMsg::TypeInto(pane, keys) => {
                 self.type_into(pane, keys.as_bytes());
             }
-            AppMsg::DirScanned { rel, files } => {
+            AppMsg::DirScanned { root, .. } if root != self.index.root() => {}
+            AppMsg::DirScanned { rel, files, .. } => {
                 Arc::make_mut(&mut self.index).replace_dir(&rel, files);
-                self.broadcast_index();
+                self.scan_ended();
             }
             AppMsg::Loaded { path, result } => {
                 let waiters = self.docs.loading.remove(&path).unwrap_or_default();
@@ -242,10 +246,30 @@ impl App {
         true
     }
 
+    /// The result of a scan is in the index.
+    fn scan_ended(&mut self) {
+        for rel in self.scans.end(Arc::make_mut(&mut self.index)) {
+            self.scan_dir(rel);
+        }
+        self.broadcast_index();
+    }
+
+    fn scan_dir(&mut self, rel: String) {
+        self.scans.begin();
+        let root = self.index.root().to_path_buf();
+        let dir = self.index.abs(&rel);
+        let tx = self.msg_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let files = hefest_fs::scan_dir(&root, &dir);
+            let _ = tx.send(AppMsg::DirScanned { root, rel, files });
+        });
+    }
+
     pub(super) fn on_fs(&mut self, batch: FsBatch) {
         self.refresh_folder();
         match batch {
             FsBatch::Rescan => {
+                self.scans.begin();
                 let root = self.index.root().to_path_buf();
                 let tx = self.msg_tx.clone();
                 tokio::task::spawn_blocking(move || {
@@ -255,19 +279,17 @@ impl App {
             FsBatch::Error(e) => {
                 self.set_status(format!("File watcher: {e}"), StatusLevel::Warn);
             }
-            FsBatch::Changes(changes) => {
+            FsBatch::Changes(mut changes) => {
+                changes.retain(|c| !matches!(c, FsChange::File(rel) if rel.ends_with(TMP_SUFFIX)));
+                self.scans.changed(&changes);
                 let mut changed = false;
                 // Any change can change the status; refreshes coalesce.
-                if changes
-                    .iter()
-                    .any(|c| !matches!(c, FsChange::File(rel) if rel.ends_with(TMP_SUFFIX)))
-                {
+                if !changes.is_empty() {
                     self.refresh_git();
                 }
                 for change in changes {
                     match change {
                         FsChange::GitMeta => {}
-                        FsChange::File(rel) if rel.ends_with(TMP_SUFFIX) => {}
                         FsChange::File(rel) => {
                             self.brain_path_changed(&rel);
                             let abs = self.index.abs(&rel);
@@ -284,15 +306,7 @@ impl App {
                                 changed = true;
                             }
                         }
-                        FsChange::Dir(rel) => {
-                            let root = self.index.root().to_path_buf();
-                            let dir = self.index.abs(&rel);
-                            let tx = self.msg_tx.clone();
-                            tokio::task::spawn_blocking(move || {
-                                let files = hefest_fs::scan_dir(&root, &dir);
-                                let _ = tx.send(AppMsg::DirScanned { rel, files });
-                            });
-                        }
+                        FsChange::Dir(rel) => self.scan_dir(rel),
                         FsChange::Removed(rel) => {
                             self.brain_path_changed(&rel);
                             if Arc::make_mut(&mut self.index).remove(&rel) > 0 {

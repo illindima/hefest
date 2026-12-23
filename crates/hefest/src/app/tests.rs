@@ -1215,8 +1215,10 @@ async fn file_tree_creates_moves_copies_and_deletes() {
             .is_some_and(|d| d.borrow().path.as_ref() == Some(&moved))
     })
     .await;
-    pump(&mut a, "rescan", |a| a.index.contains("code/main.rs")).await;
-    assert!(!a.index.contains("src/main.rs"));
+    pump(&mut a, "rescan", |a| {
+        a.index.contains("code/main.rs") && !a.index.contains("src/main.rs")
+    })
+    .await;
 
     // c: copies; an existing name is refused.
     a.dispatch(Action::OpenPrompt {
@@ -1443,6 +1445,12 @@ async fn with_suggestions(root: &std::path::Path) -> App {
         line: Some(1),
     });
     pump(&mut a, "load", |a| editor_text(a).is_some()).await;
+    // Until it has started it is not asked anything.
+    let file = root.join("a.ts");
+    pump(&mut a, "server", |a| {
+        !a.lsp.ids(&file, hefest_lsp::Client::can_hover).is_empty()
+    })
+    .await;
     a
 }
 

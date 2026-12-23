@@ -10,7 +10,7 @@ use std::time::Instant;
 use hefest_core::model::files::FileIndex;
 use hefest_core::{Action, AppState, Choice, Choose, Divider, PaneId, StatusLevel, update};
 use hefest_editor::{DocId, SyntaxWorker};
-use hefest_fs::Watcher;
+use hefest_fs::{Scans, Watcher};
 use hefest_ui::{Finder, FrameLayout, Glyphs, Panes, SharedClipboard, Theme};
 use tokio::sync::mpsc;
 
@@ -68,6 +68,7 @@ pub struct App {
 
     pub index: Arc<FileIndex>,
     indexed: bool,
+    scans: Scans,
     _watcher: Option<Watcher>,
     pub docs: DocStore,
     /// Documents with a save in flight (their own write must not look like a conflict).
@@ -146,6 +147,7 @@ impl App {
             status_deadline: None,
             index: Arc::new(FileIndex::empty(cwd)),
             indexed: false,
+            scans: Scans::default(),
             _watcher: None,
             docs: DocStore::default(),
             saving: HashSet::new(),
@@ -184,6 +186,7 @@ impl App {
     pub fn open_workspace(&mut self, root: PathBuf) {
         self.index = Arc::new(FileIndex::empty(root.clone()));
         self.indexed = false;
+        self.scans = Scans::default();
         self.trust_asked = false;
         if let Some(file) = &self.trust_file {
             self.trusted = hefest_sys::trust::answer(file, &root);
@@ -205,6 +208,7 @@ impl App {
         // Scan at once: starting a watcher can take a second or more (macOS FSEvents under
         // load), and search, the file tree and the finder wait for the index.
         let (tx, scan_root) = (self.msg_tx.clone(), root.clone());
+        self.scans.begin();
         tokio::task::spawn_blocking(move || scan(&scan_root, &tx));
         // Then watch, and scan again once watching, so nothing that changed in between is
         // missed (the app replaces the first index with the second).
@@ -216,7 +220,7 @@ impl App {
             })
             .map_err(|e| e.to_string());
             let watching = watcher.is_ok();
-            let _ = tx.send(AppMsg::WatcherStarted(watcher));
+            let _ = tx.send(AppMsg::WatcherStarted(root.clone(), watcher));
             if watching {
                 scan(&root, &tx);
             }

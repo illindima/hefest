@@ -22,7 +22,7 @@ use hefest_core::plugin::Plugins;
 use hefest_core::{Action, Axis, Dir, Node, PaneCommand, PaneId};
 use hefest_editor::syntax::Parsed;
 use hefest_editor::{DocId, SyntaxWorker};
-use hefest_fs::{FsBatch, FsChange, Watcher};
+use hefest_fs::{FsBatch, FsChange, Scans, Watcher};
 use hefest_sys::Paths;
 
 use crate::actions::*;
@@ -69,6 +69,7 @@ pub struct Workspace {
 
     pub root: Option<PathBuf>,
     pub index: FileIndex,
+    scans: Scans,
     pub open_folders: HashSet<String>,
     pub rows: Vec<Row>,
     pub recent: Vec<PathBuf>,
@@ -219,6 +220,7 @@ impl Workspace {
             window: handle,
             root: None,
             index: FileIndex::empty(PathBuf::new()),
+            scans: Scans::default(),
             open_folders: HashSet::new(),
             rows: Vec::new(),
             recent: crate::session::recent(paths.as_ref()),
@@ -366,21 +368,27 @@ impl Workspace {
     ) {
         self.index = FileIndex::empty(root.clone());
         self.root = Some(root.clone());
+        self.scans = Scans::default();
         self.trust_asked = false;
         self.trusted = self.paths.as_ref().and_then(|p| {
             let file = hefest_sys::trust::file(&p.data_dir);
             hefest_sys::trust::answer(&file, &root)
         });
         self.scan(cx);
-        let (path, send) = (root.clone(), self.send.clone());
+        let (path, of, send) = (root.clone(), root.clone(), self.send.clone());
         self.job(
             move || {
                 Watcher::start(&path, move |batch| {
                     let _ = send.unbounded_send(Msg::Fs(batch));
                 })
             },
-            |this, watcher, _, cx| match watcher {
-                Ok(w) => this.watcher = Some(w),
+            move |this, watcher, _, cx| match watcher {
+                _ if this.root.as_ref() != Some(&of) => {}
+                Ok(w) => {
+                    this.watcher = Some(w);
+                    // What came before it watched.
+                    this.scan(cx);
+                }
                 Err(e) => this.warn(format!("Changes on disk will not show: {e}"), cx),
             },
             cx,
@@ -401,10 +409,18 @@ impl Workspace {
 
     fn scan(&mut self, cx: &mut Context<Self>) {
         if let Some(root) = self.root.clone() {
+            self.scans.begin();
             self.job(
                 move || hefest_fs::scan(&root),
                 |this, index, _, cx| {
-                    this.index = index;
+                    // Another folder may be open by now.
+                    if this.root.as_deref() != Some(index.root()) {
+                        return;
+                    }
+                    this.index.replace_all(index);
+                    if !this.scans.end(&mut this.index).is_empty() {
+                        this.scan(cx);
+                    }
                     this.relist(cx);
                 },
                 cx,
@@ -418,7 +434,7 @@ impl Workspace {
     }
 
     pub fn on_fs(&mut self, batch: FsBatch, cx: &mut Context<Self>) {
-        let changes = match batch {
+        let mut changes = match batch {
             FsBatch::Rescan => {
                 self.scan(cx);
                 self.refresh_git(cx);
@@ -430,11 +446,13 @@ impl Workspace {
             }
             FsBatch::Changes(c) => c,
         };
+        let own = hefest_sys::files::TMP_SUFFIX;
+        changes.retain(|c| !matches!(c, FsChange::File(rel) if rel.ends_with(own)));
+        self.scans.changed(&changes);
         let before = self.index.version();
         let mut notes = false;
         for change in changes {
             match change {
-                FsChange::File(rel) if rel.ends_with(hefest_sys::files::TMP_SUFFIX) => {}
                 FsChange::File(rel) => {
                     notes |= rel.starts_with(".hefest/brain/");
                     self.reload(&self.index.abs(&rel), cx);
