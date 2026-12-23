@@ -30,7 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # GitHub is short of Macs with Apple silicon (jobs for macos-latest never start).
+        os: [windows-latest, macos-26-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -72,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -95,7 +96,13 @@ jobs:
       # As the release does it.
       - name: Build Hefest.app
         if: runner.os == 'macOS'
-        run: ./bundle.sh && target/Hefest.app/Contents/MacOS/Hefest --version
+        run: |
+          rustup target add aarch64-apple-darwin
+          ./bundle.sh --target aarch64-apple-darwin
+          lipo -archs target/Hefest.app/Contents/MacOS/Hefest | grep -qx arm64
+          codesign --verify --deep --strict target/Hefest.app
+          ./bundle.sh
+          target/Hefest.app/Contents/MacOS/Hefest --version
       - name: Build Hefest.exe
         if: runner.os == 'Windows'
         shell: pwsh

@@ -34,8 +34,10 @@ jobs:
           # Linux: static (musl), so one binary runs on every distribution.
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
+          # Both on Intel: GitHub is short of Macs with Apple silicon (jobs for macos-latest
+          # never start).
+          - { target: aarch64-apple-darwin, os: macos-26-intel }
+          - { target: x86_64-apple-darwin, os: macos-26-intel }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -97,10 +99,15 @@ jobs:
           done
 
       - name: Smoke test
-        if: "!contains(matrix.target, 'x86_64-apple')"
         shell: bash
         run: |
           bin=target/${{ matrix.target }}/release/hefest
+          if [[ ${{ matrix.target }} == aarch64-apple-darwin ]]; then
+            # An Intel Mac cannot run it.
+            lipo -archs "$bin" | grep -qx arm64
+            codesign --verify --strict "$bin"
+            exit
+          fi
           [[ -f $bin.exe ]] && bin=$bin.exe
           "$bin" --version
 
@@ -112,7 +119,7 @@ jobs:
 
   app:
     name: Hefest.app ${{ matrix.target }}
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     strategy:
       fail-fast: false
       matrix:
@@ -145,11 +152,15 @@ jobs:
           (cd dist && shasum -a 256 "$archive" > "$archive.sha256" && cat "$archive.sha256")
 
       - name: Smoke test
-        if: matrix.target == 'aarch64-apple-darwin'
         run: |
           mkdir unpacked && tar -xzf dist/*.tar.gz -C unpacked
           codesign --verify --deep --strict unpacked/Hefest.app
-          unpacked/Hefest.app/Contents/MacOS/Hefest --version
+          bin=unpacked/Hefest.app/Contents/MacOS/Hefest
+          if [[ ${{ matrix.target }} == x86_64-apple-darwin ]]; then
+            "$bin" --version
+          else
+            lipo -archs "$bin" | grep -qx arm64
+          fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
