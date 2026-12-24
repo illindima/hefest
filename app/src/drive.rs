@@ -1,6 +1,6 @@
 //! Drives the real window from a script and saves pictures of it (`--features drive`).
 //!
-//! One step a line: `key cmd-p`, `type text`, `click x y [count]`, `menu x y`
+//! One step a line: `key cmd-p`, `type text`, `click x y [count]`, `jump x y` (⌘ held), `menu x y`
 //! (right click), `hover x y`, `drag x y x y`, `hold x y x y` (a drag not let go),
 //! `shift` (twice), `scroll x y dy`, `wait ms`, `shot file.png`, `frames n` (redraw n times and print how
 //! long each took), `expect text` (in the terminal), `open folder` (in a new window),
@@ -115,6 +115,18 @@ async fn step(line: &str, cx: &mut AsyncApp) -> Result<(), String> {
         "click" => {
             let clicks = nums.get(2).map_or(1, |n| *n as usize);
             events = vec![to(0, false), down(0, clicks), up(0, clicks)];
+        }
+        "jump" => {
+            events = vec![to(0, false), down(0, 1), up(0, 1)];
+            let m = on_window(cx, |_, cx| Modifiers::secondary_key(cx))?;
+            for e in &mut events {
+                match e {
+                    PlatformInput::MouseMove(e) => e.modifiers = m,
+                    PlatformInput::MouseDown(e) => e.modifiers = m,
+                    PlatformInput::MouseUp(e) => e.modifiers = m,
+                    _ => {}
+                }
+            }
         }
         "menu" => {
             let mut e = down(0, 1);

@@ -370,9 +370,16 @@ fn branches_stash_log_show_blame() {
     assert_eq!(texts(Side::Unstaged), "one\nthree\nuncommitted\n");
     assert_eq!(texts(Side::Staged), "one\nthree\n");
     let blame = r.blame("f.txt").unwrap();
-    assert_eq!(blame.len(), 3);
-    assert_eq!(blame[0].summary, "one");
-    assert!(blame[2].uncommitted);
+    assert_eq!(blame.commit, r.head_commit());
+    let lines = blame.of(&t.read("f.txt"));
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0].summary, "one");
+    assert!(lines[2].uncommitted);
+    // It follows what is typed, and a file to its new name.
+    let lines = blame.of("typed\r\none\r\n");
+    assert!(lines[0].uncommitted && lines[1].summary == "one");
+    t.git(&["mv", "-f", "f.txt", "g.txt"]);
+    assert_eq!(r.blame("g.txt").unwrap(), blame);
     assert_eq!(r.worktrees().unwrap().len(), 1);
 }
 
@@ -532,6 +539,9 @@ fn nothing_a_repository_names_runs_before_it_is_trusted() {
     repo.branches().unwrap();
     repo.stashes().unwrap();
     repo.worktrees().unwrap();
+    let blame = repo.blame("a.txt").unwrap();
+    assert_eq!((blame.text.as_str(), blame.lines.len()), ("one\n", 1));
+    assert!(blame.of("changed\n")[0].uncommitted);
     assert!(!repo.cli().refused());
     // What cannot be done without them is refused, and leaves everything as it was.
     r.write("new", "");
@@ -539,7 +549,6 @@ fn nothing_a_repository_names_runs_before_it_is_trusted() {
     assert_eq!(repo.stage(&["a.txt"]).unwrap_err(), refused);
     assert_eq!(repo.discard(&["new", "a.txt"]).unwrap_err(), refused);
     assert_eq!(repo.commit("x", false).unwrap_err(), refused);
-    assert_eq!(repo.blame("a.txt").unwrap_err(), refused);
     let never = AtomicBool::new(false);
     assert_eq!(repo.fetch(&never, |_| {}).unwrap_err(), refused);
     assert_eq!(repo.status_cli().unwrap_err(), refused);
@@ -551,6 +560,25 @@ fn nothing_a_repository_names_runs_before_it_is_trusted() {
     let repo = r.repo();
     repo.stage(&["a.txt"]).unwrap();
     assert!(ran.exists());
+}
+
+#[test]
+fn files_that_were_never_committed_have_lines_of_nobody() {
+    let r = TestRepo::new();
+    let repo = r.repo();
+    r.write("a.txt", "one\ntwo\n");
+    for commit in [false, true] {
+        if commit {
+            r.write("b.txt", "b\n");
+            r.git(&["add", "b.txt"]);
+            r.git(&["commit", "-q", "-m", "b"]);
+        }
+        let blame = repo.blame("a.txt").unwrap();
+        assert_eq!(blame.commit.is_some(), commit);
+        let lines = blame.of(&r.read("a.txt"));
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.uncommitted));
+    }
 }
 
 /// As with Git for Windows: CRLF in the folder, LF in the repository.

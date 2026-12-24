@@ -18,7 +18,7 @@ use gpui::{
 use hefest_core::DiffTarget;
 use hefest_core::config::DiffConfig;
 use hefest_core::model::agent::ago;
-use hefest_core::model::git::{Change, Side, Status};
+use hefest_core::model::git::{Blame, Change, Side, Status};
 use hefest_editor::DocId;
 use hefest_editor::review::ReviewFile;
 use hefest_git::{GitError, Repo, Version};
@@ -47,7 +47,9 @@ struct Marks {
     running: bool,
     /// The version of the document the marks are for.
     done: Option<u64>,
+    /// Whether the editor shows who wrote its lines, and who wrote the committed ones.
     blame: bool,
+    blamed: Option<Arc<Blame>>,
 }
 
 pub struct Git {
@@ -1010,7 +1012,9 @@ impl Workspace {
             e.path == rel && e.unstaged == Some(Change::Untracked)
         };
         let new = status.entries.iter().find(new).is_some();
-        let blame = self.git.marks.get(&id).is_some_and(|m| m.blame);
+        let marks = self.git.marks.get(&id).filter(|m| m.blame);
+        // Asked again only when there is a new commit.
+        let blame = marks.map(|m| m.blamed.clone());
         self.git_job(
             move |r| {
                 let base = if new {
@@ -1022,7 +1026,10 @@ impl Workspace {
                 };
                 // Line ends are git's business.
                 let base = base.map(|b| Arc::new(b.replace("\r\n", "\n")));
-                let blame = blame.then(|| r.blame(&rel).ok()).flatten();
+                let news = |known: &Option<Arc<Blame>>| {
+                    known.as_ref().is_none_or(|b| b.commit != r.head_commit())
+                };
+                let blame = blame.filter(news).map(|_| r.blame(&rel));
                 (base, blame)
             },
             move |this, (base, blame), _, cx| {
@@ -1036,13 +1043,22 @@ impl Workspace {
                     m.base = base;
                     m.done = None;
                 }
-                if let Some(blame) = blame {
-                    let blame = Arc::new(blame);
-                    for e in &views {
-                        e.update(cx, |e, _| e.blame = Some(blame.clone()));
+                let mut failed = None;
+                match blame {
+                    Some(Ok(blame)) if m.blame => {
+                        m.blamed = Some(Arc::new(blame));
+                        m.done = None;
                     }
+                    Some(Err(e)) if m.blamed.is_none() => {
+                        m.blame = false;
+                        failed = Some(format!("Git cannot say who wrote this: {e}"));
+                    }
+                    _ => {}
                 }
                 this.mark_changes(editor, cx);
+                if let Some(failed) = failed {
+                    this.warn(failed, cx);
+                }
             },
             cx,
         );
@@ -1063,27 +1079,33 @@ impl Workspace {
         if m.running || m.done == Some(version) || text.len_bytes() > MARKED {
             return;
         }
-        let Some(base) = m.base.clone() else {
+        let (base, blame) = (m.base.clone(), m.blamed.clone());
+        if base.is_none() && blame.is_none() {
             for e in views {
                 e.update(cx, |e, _| e.marks = Arc::default());
             }
             return;
-        };
+        }
         m.running = true;
         self.job(
             move || {
                 let text = text.to_string().replace("\r\n", "\n");
-                hefest_diff::line_marks(&base, &text)
+                let marks = base.map(|b| hefest_diff::line_marks(&b, &text));
+                let blame = blame.map(|b| Arc::new(b.of(&text)));
+                (marks.unwrap_or_default(), blame)
             },
-            move |this, marks, _, cx| {
+            move |this, (marks, blame), _, cx| {
                 if let Some(m) = this.git.marks.get_mut(&id) {
                     m.running = false;
                     m.done = Some(version);
+                    // It may have been turned off meanwhile.
+                    let blame = blame.filter(|_| m.blame);
                     let marks = Arc::new(marks);
                     let views = this.views(id, cx);
                     for e in &views {
                         e.update(cx, |e, cx| {
                             e.marks = marks.clone();
+                            e.blame = blame.clone();
                             cx.notify();
                         });
                     }
@@ -1097,7 +1119,17 @@ impl Workspace {
         );
     }
 
-    /// Who wrote the cursor's line, and when.
+    /// As if git had said who wrote the file in front.
+    #[cfg(test)]
+    pub fn set_blame(&mut self, blame: Blame, cx: &mut Context<Self>) {
+        let editor = self.editor().cloned().unwrap();
+        let id = editor.read(cx).doc().id;
+        let m = self.git.marks.entry(id).or_default();
+        (m.blame, m.blamed, m.done) = (true, Some(Arc::new(blame)), None);
+        self.mark_changes(&editor, cx);
+    }
+
+    /// Shows who wrote each line, and when, or stops showing it.
     pub fn toggle_blame(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor().cloned() else {
             return;
@@ -1107,12 +1139,17 @@ impl Workspace {
             self.say("This file is not in a git repository".into(), cx);
             return;
         }
+        if editor.read(cx).doc().text().len_bytes() > MARKED {
+            self.say("This file is too large to show who wrote it".into(), cx);
+            return;
+        }
         let id = editor.read(cx).doc().id;
         let m = self.git.marks.entry(id).or_default();
         m.blame = !m.blame;
         if m.blame {
             self.load_base(&editor, cx);
         } else {
+            m.blamed = None;
             for e in self.views(id, cx) {
                 e.update(cx, |e, cx| {
                     e.blame = None;

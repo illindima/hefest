@@ -34,6 +34,8 @@ use crate::theme::Theme;
 /// Longer lines are cut on screen (the file keeps them whole).
 const MAX_LINE_CHARS: usize = 4000;
 const BAR: f32 = 12.;
+/// Characters of the column that says who wrote the lines, and when.
+const WHO: usize = 20;
 
 pub enum EditorEvent {
     Changed,
@@ -725,7 +727,9 @@ impl EditorView {
         let rope = self.rope();
         let total = rope.len_lines();
         let digits = total.to_string().len().max(3);
-        let gutter = (digits + 3) as f32 * self.cell;
+        let blame = self.blame.clone();
+        let who = blame.as_ref().map_or(0, |_| WHO + 3);
+        let gutter = (who + digits + 3) as f32 * self.cell;
         self.bounds = bounds;
         self.text = Bounds::from_corners(
             point(bounds.left() + px(gutter), bounds.top()),
@@ -881,6 +885,16 @@ impl EditorView {
                 point(self.text.left() - px(1.8 * self.cell) - number.width(), y),
                 number,
             ));
+            let by = blame.as_ref().and_then(|b| b.get(index));
+            // Once for lines that came together.
+            let above = blame.as_ref().and_then(|b| b.get(index.checked_sub(1)?));
+            if let Some(b) = by
+                && (index == first || above.is_none_or(|a| a.short != b.short))
+            {
+                let who = plain_line(who_and_when(b).into(), &mono, t.size.code, t.faint, window);
+                let x = bounds.left() + px(1.5 * self.cell);
+                frame.numbers.push((point(x, y), who));
+            }
             frame.lines.push((point(left, y), line.shaped.clone()));
             lines.push(line);
         }
@@ -1040,6 +1054,21 @@ impl EditorView {
 
 pub fn caret(color: Hsla) -> impl IntoElement {
     div().w(px(2.)).h(px(14.)).flex_none().bg(color)
+}
+
+/// `Ada Lovelace     3 d`, as wide as its column.
+fn who_and_when(b: &BlameLine) -> String {
+    if b.uncommitted {
+        return "Not committed yet".into();
+    }
+    let when = ago(u64::try_from(b.time).unwrap_or(0), crate::agents::now());
+    let room = WHO.saturating_sub(when.chars().count() + 1);
+    let mut name: String = b.author.chars().take(room).collect();
+    if b.author.chars().count() > room {
+        name.pop();
+        name.push('…');
+    }
+    format!("{name:<room$} {when}")
 }
 
 fn plain_line(

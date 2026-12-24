@@ -96,7 +96,8 @@ file.
   file is staged once every conflict is decided
 - [x] History pane (`ctrl+shift+g`): graph, refs, paged loading, `enter` shows the commit
 - [x] Editor: gutter marks against the index (added / modified / deleted, computed off the
-  UI thread on every edit) and a blame column (palette: "Git: blame")
+  UI thread on every edit) and a blame column (palette: "Git: blame") that follows what is
+  typed, in the app too
 - [x] Clone (palette: "Git: clone repository…"): URL, then destination prefilled from the
   URL, progress in the status bar, opens the clone; "Open folder…" (`ctrl+shift+o`);
   recent folders on the welcome screen (`1`–`9`)
@@ -333,7 +334,8 @@ is delete-word in shells and Claude Code). One leader replaces them.
 - Plugins (`docs/PLUGINS.md`): every language is one, and `hefest plugin add` installs others.
 
 ## M8: Polish
-- [x] LSP client: diagnostics, go-to-definition, hover
+- [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
+  packages open as source
 - Themes, full keymap customization UI
 - [x] Releases from a tag (`.github/workflows/release.yml`): static Linux (x86_64, arm64),
   macOS (arm64, x86_64), Windows x64 archives with checksums; `install.sh` / `install.ps1`

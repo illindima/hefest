@@ -12,6 +12,7 @@ pub mod edits;
 pub mod fake;
 pub mod position;
 pub mod servers;
+mod sources;
 pub mod suggest;
 pub mod transport;
 pub mod uri;

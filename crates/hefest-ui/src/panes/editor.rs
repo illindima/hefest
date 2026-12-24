@@ -535,10 +535,10 @@ impl EditorPane {
                 .as_ref()
                 .and_then(|all| all.get(line - 1))
                 .is_some_and(|p| p.short == b.short);
-        let text = if b.uncommitted {
-            "not committed yet".to_string()
-        } else if same {
+        let text = if same {
             String::new()
+        } else if b.uncommitted {
+            "not committed yet".to_string()
         } else {
             let author: String = b.author.chars().take(9).collect();
             format!(
@@ -1015,6 +1015,10 @@ impl Pane for EditorPane {
                     self.count_cache = None;
                     self.diags = Arc::default();
                     self.assist.close();
+                    // What git said was about the file before.
+                    self.marks = None;
+                    self.blame = None;
+                    self.blame_on = false;
                 }
                 if let Some(line) = line {
                     self.ed.goto_line(&doc.borrow(), line, col);
@@ -1285,6 +1289,25 @@ mod tests {
         let text_at = |r: &str| r[..r.find("one").unwrap()].chars().count();
         assert_eq!(text_at(&before), text_at(&after), "{before:?} → {after:?}");
         assert_ne!(before, after, "the mark is drawn");
+    }
+
+    #[test]
+    fn what_git_said_goes_with_the_file() {
+        let mut p = pane("one\n", "a.txt");
+        let clean = row(&draw(&mut p, 60, 4), 0);
+        let marks: LineMarks = std::sync::Arc::new(vec![(0..1, hefest_diff::Mark::Added)]);
+        p.on_message(PaneMsg::Marks { version: 0, marks });
+        p.command(PaneCommand::Blame);
+        let who = std::sync::Arc::new(vec![BlameLine::uncommitted()]);
+        p.on_message(PaneMsg::Blame(Some(who)));
+        assert!(row(&draw(&mut p, 60, 4), 0).contains("not committed yet"));
+        let other = Document::from_bytes(DocId(2), Some("b.txt".into()), b"one\n").unwrap();
+        p.on_message(PaneMsg::Doc {
+            doc: Rc::new(RefCell::new(other)),
+            line: None,
+            col: 0,
+        });
+        assert_eq!(row(&draw(&mut p, 60, 4), 0), clean);
     }
 
     #[test]

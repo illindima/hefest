@@ -34,7 +34,7 @@ mod status;
 
 pub use diff::{CommitInfo, FileDiffView, PickedLine, Side};
 pub use log::{Commit, GraphBuilder};
-pub use refs::{BlameLine, Branch, Stash, Worktree};
+pub use refs::{Blame, BlameLine, Branch, Stash, Worktree};
 pub use status::{Change, Entry, Head, Operation, Status};
 
 /// Short form of an object id.

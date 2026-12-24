@@ -184,6 +184,7 @@ impl App {
         };
         if let Some(doc) = self.docs.get(&path) {
             self.send_to(pane, PaneMsg::Doc { doc, line, col });
+            self.track_doc(path);
             return;
         }
         let waiters = self.docs.loading.entry(path.clone()).or_default();

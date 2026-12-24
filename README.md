@@ -281,7 +281,8 @@ virtual environment (`.venv` or `venv`, whose Python and packages are then the o
 know), then what is on `PATH`.
 
 A server also answers **go to definition**, from a template to its component too. Without one, or
-when it does not know, Hefest searches as before.
+when it does not know, Hefest searches as before. In C#, what comes from .NET itself or a package
+opens as source too: the server decompiles it, and Hefest keeps the text in its state folder.
 
 **Suggestions** come while you type a name or after a `.`, with the documentation of the
 selected one beside the list. `enter` or `tab` takes it, and the import it needs is added; `esc`
@@ -534,8 +535,9 @@ git on `PATH`; your credential helper and SSH agent work as usual.
   conflict is decided.
 - **History** (`ctrl+shift+g`): `enter` shows a commit, `a` all branches, `y` copies the
   hash.
-- **Editor**: changed lines are marked in the gutter; "Git: blame" in the palette
-  shows who last changed each line.
+- **Editor**: changed lines are marked in the gutter; "Git: blame" in the palette ("Git: Who
+  wrote this line" in the app) shows who last changed each line, and when. It follows what you
+  type, and lines that are in no commit say so.
 - **Closing views**: `esc` closes the diff, commit, history, help and search views (in
   Source Control it first leaves the message box). Every pane also has a `×` in its title
   bar.

@@ -37,7 +37,7 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
 | `hefest-term` | adapter | core, sys | PTYs (ConPTY on Windows), VT emulation, input encoding |
 | `hefest-store` | adapter | — | SQLite: each folder's last layout |
 | `hefest-brain` | adapter | core, sys | Markdown notes, retrieval, context packs, the MCP server |
-| `hefest-lsp` | adapter | core, sys | language server client: chooses the servers for a file, syncs documents, reports problems, formats, finds definitions, suggests and explains |
+| `hefest-lsp` | adapter | core, sys | language server client: chooses the servers for a file, syncs documents, reports problems, formats, finds definitions (and keeps source that only a server has, `sources.rs`), suggests and explains |
 | `hefest-plugins` | adapter | core, sys | installed plugins: fetching with git, keeping and reading them |
 | `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them |
 | `hefest-ui` | ui | core, editor, diff, term | ratatui rendering, the `Pane` trait and every pane, theme |
@@ -276,6 +276,9 @@ A worked example, `ctrl+] v`:
   (`Action::ToggleGit`, `OpenDiff`, `OpenLog`) and owns the one-line prompt overlay
   (`Mode::Prompt`) used for clone URL and destination, branch names, stash messages and
   folders.
+- **Blame** is of the file in `HEAD`, never of the one in the folder: git would run that through
+  the filters the repository's settings name, so it works before a folder is trusted. Its lines
+  are matched to the text in the editor (`Blame::of`), in the same job as the gutter marks.
 - **Gutter marks** compare each open document with its index version. The base text is
   re-read when the status changes; marks are recomputed off the UI thread whenever the
   document version changes (one job per file in flight).

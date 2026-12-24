@@ -232,6 +232,22 @@ pub fn line_marks(old: &str, new: &str) -> Vec<(Range<u32>, Mark)> {
         .collect()
 }
 
+/// For each line of `new`: which line of `old` it is, 0-based, unless it is new or changed.
+pub fn kept_lines(old: &str, new: &str) -> Vec<Option<usize>> {
+    let (_input, raw) = changes(old, new);
+    let mut kept = Vec::new();
+    let mut from = 0;
+    for h in raw {
+        let same = h.after.start as usize - kept.len();
+        kept.extend((from..from + same).map(Some));
+        kept.extend(h.after.clone().map(|_| None));
+        from = h.before.end as usize;
+    }
+    let same = split_lines(new).len().saturating_sub(kept.len());
+    kept.extend((from..from + same).map(Some));
+    kept
+}
+
 /// Whether bytes look binary (a NUL in the first 8000 bytes, as git decides).
 pub fn is_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8000).any(|&b| b == 0)
@@ -331,6 +347,18 @@ mod tests {
             vec![(1..2, Mark::Deleted)]
         );
         assert_eq!(line_marks("a\nb\n", "a\n"), vec![(0..1, Mark::Deleted)]);
+    }
+
+    #[test]
+    fn lines_are_followed_through_edits() {
+        let kept = |a, b| kept_lines(a, b);
+        assert_eq!(
+            kept("a\nb\nc\nd\n", "new\na\nB\nd\n"),
+            [None, Some(0), None, Some(3)]
+        );
+        assert_eq!(kept("a\nb\n", "a\nb\n"), [Some(0), Some(1)]);
+        assert_eq!(kept("", "a\n"), [None]);
+        assert!(kept("a\n", "").is_empty());
     }
 
     #[test]

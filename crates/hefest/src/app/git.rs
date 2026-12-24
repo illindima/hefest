@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use hefest_core::model::git::{
-    BlameLine, Branch, Change, Commit, CommitInfo, Side, Stash, Status, Worktree,
+    Blame, BlameLine, Branch, Change, Commit, CommitInfo, Side, Stash, Status, Worktree,
 };
 use hefest_core::{
     Action, DiffTarget, GitCommand, GitSummary, PaneCommand, PaneId, PaneKind, PromptKind,
@@ -61,7 +61,8 @@ pub enum GitReply {
     },
     Blame {
         pane: PaneId,
-        result: Result<Vec<BlameLine>, String>,
+        path: PathBuf,
+        result: Result<Blame, String>,
     },
     Diff {
         pane: PaneId,
@@ -71,11 +72,14 @@ pub enum GitReply {
     Base {
         path: PathBuf,
         base: Option<Arc<String>>,
+        /// Who wrote it, when that was asked before and there is a new commit.
+        blame: Option<Blame>,
     },
     Marks {
         path: PathBuf,
         version: u64,
         marks: LineMarks,
+        blame: Option<Arc<Vec<BlameLine>>>,
     },
     /// Latest progress line of a network operation.
     Progress(String),
@@ -117,6 +121,8 @@ struct MarkState {
     in_flight: bool,
     /// Document version the current marks were computed for.
     done: Option<u64>,
+    /// Who wrote the committed lines, once someone asked.
+    blame: Option<Arc<Blame>>,
 }
 
 #[derive(Debug, Default)]
@@ -349,8 +355,13 @@ impl App {
                 Ok(None) => self.set_status("Nothing to amend: no commits yet", StatusLevel::Info),
                 Err(e) => self.set_status(e, StatusLevel::Error),
             },
-            GitReply::Blame { pane, result } => match result {
-                Ok(lines) => self.send_to(pane, PaneMsg::Blame(Some(Arc::new(lines)))),
+            GitReply::Blame { pane, path, result } => match result {
+                Ok(blame) => {
+                    let m = self.git.marks.entry(path).or_default();
+                    m.blame = Some(Arc::new(blame));
+                    m.done = None;
+                    self.update_marks();
+                }
                 Err(e) => {
                     self.send_to(pane, PaneMsg::Blame(None));
                     self.set_status(format!("Blame: {e}"), StatusLevel::Warn);
@@ -373,9 +384,12 @@ impl App {
                     );
                 }
             }
-            GitReply::Base { path, base } => {
+            GitReply::Base { path, base, blame } => {
                 let m = self.git.marks.entry(path.clone()).or_default();
                 m.base = base;
+                if let Some(blame) = blame {
+                    m.blame = Some(Arc::new(blame));
+                }
                 m.done = None;
                 if m.base.is_none() {
                     self.send_marks(&path, 0, Arc::new(Vec::new()));
@@ -386,12 +400,18 @@ impl App {
                 path,
                 version,
                 marks,
+                blame,
             } => {
                 if let Some(m) = self.git.marks.get_mut(&path) {
                     m.in_flight = false;
                     m.done = Some(version);
                 }
                 self.send_marks(&path, version, marks);
+                if blame.is_some() {
+                    for pane in self.panes_of(&path) {
+                        self.send_to(pane, PaneMsg::Blame(blame.clone()));
+                    }
+                }
                 self.update_marks();
             }
             GitReply::Progress(line) => {
@@ -676,9 +696,14 @@ impl App {
                 }
             }
             GitRequest::Blame(abs) => match self.rel(&abs) {
+                Some(_) if self.is_too_large(&abs) => {
+                    self.send_to(pane, PaneMsg::Blame(None));
+                    self.set_status("This file is too large for blame", StatusLevel::Info);
+                }
                 Some(rel) => self.on_worker(move |r| GitReply::Blame {
                     pane,
                     result: r.blame(&rel).map_err(err),
+                    path: abs,
                 }),
                 None => {
                     self.send_to(pane, PaneMsg::Blame(None));
@@ -790,7 +815,13 @@ impl App {
 
     fn load_base(&mut self, path: PathBuf, status: &Status) {
         let Some(rel) = self.rel(&path) else { return };
-        self.git.marks.entry(path.clone()).or_default();
+        let known = self
+            .git
+            .marks
+            .entry(path.clone())
+            .or_default()
+            .blame
+            .clone();
         let untracked = status
             .entries
             .iter()
@@ -806,7 +837,9 @@ impl App {
                     _ => None,
                 }
             };
-            GitReply::Base { path, base }
+            let news = known.filter(|b| b.commit != r.head_commit());
+            let blame = news.and_then(|_| r.blame(&rel).ok());
+            GitReply::Base { path, base, blame }
         });
     }
 
@@ -820,7 +853,10 @@ impl App {
             let Some(m) = self.git.marks.get_mut(&path) else {
                 continue;
             };
-            let Some(base) = m.base.clone() else { continue };
+            let (base, blame) = (m.base.clone(), m.blame.clone());
+            if base.is_none() && blame.is_none() {
+                continue;
+            }
             let version = d.version();
             if m.in_flight || m.done == Some(version) {
                 continue;
@@ -830,36 +866,46 @@ impl App {
                 continue;
             }
             m.in_flight = true;
-            jobs.push((path, version, base, text.to_string()));
+            jobs.push((path, version, base, blame, text.to_string()));
         }
-        for (path, version, base, text) in jobs {
+        for (path, version, base, blame, text) in jobs {
             let tx = self.msg_tx.clone();
             tokio::task::spawn_blocking(move || {
                 // Compare without CRs so CRLF files diff cleanly against an LF index.
-                let base = base.replace("\r\n", "\n");
+                let base = base.map(|b| b.replace("\r\n", "\n"));
                 let text = text.replace("\r\n", "\n");
-                let marks = Arc::new(hefest_diff::line_marks(&base, &text));
+                let marks = base.map(|b| hefest_diff::line_marks(&b, &text));
+                let marks = Arc::new(marks.unwrap_or_default());
+                let blame = blame.map(|b| Arc::new(b.of(&text)));
                 send(
                     &tx,
                     GitReply::Marks {
                         path,
                         version,
                         marks,
+                        blame,
                     },
                 );
             });
         }
     }
 
+    /// The panes a file is open in.
+    fn panes_of(&self, path: &Path) -> Vec<PaneId> {
+        let paths = self.state.paths.iter();
+        let of = paths.filter(|(_, p)| p.as_path() == path);
+        of.map(|(id, _)| *id).collect()
+    }
+
+    fn is_too_large(&self, path: &Path) -> bool {
+        self.docs.all().any(|d| {
+            let d = d.borrow();
+            d.path.as_deref() == Some(path) && d.text().len_bytes() > MARKS_MAX_BYTES
+        })
+    }
+
     fn send_marks(&mut self, path: &Path, version: u64, marks: LineMarks) {
-        let panes: Vec<PaneId> = self
-            .state
-            .paths
-            .iter()
-            .filter(|(_, p)| p.as_path() == path)
-            .map(|(id, _)| *id)
-            .collect();
-        for pane in panes {
+        for pane in self.panes_of(path) {
             self.send_to(
                 pane,
                 PaneMsg::Marks {

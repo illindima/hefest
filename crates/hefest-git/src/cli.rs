@@ -18,9 +18,14 @@ pub struct Cli {
     refused: Arc<AtomicBool>,
 }
 
+/// Who wrote the lines of a committed file, whose path comes last. Without `HEAD` it would be
+/// about the file in the folder, which goes through the filters the repository names.
+pub(crate) const BLAME: &[&str] = &["blame", "--no-textconv", "--porcelain", "HEAD", "--"];
+
 /// What git may do in a repository the user has not trusted: only look, and only where
 /// [`Cli::command`] can keep it from running what the repository's own settings name.
 const READS: &[&[&str]] = &[
+    BLAME,
     &["log"],
     &["show"],
     &["for-each-ref"],

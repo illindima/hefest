@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::position::{Encoding, Pos};
 use crate::servers::{Fix, Launch};
+use crate::sources;
 use crate::suggest::{self, RawSuggestion};
 use crate::transport::{read_line, read_message, write_message};
 use crate::uri;
@@ -83,6 +84,8 @@ enum Asked {
     Suggestions(u64),
     More(u64),
     Hover(u64),
+    /// The text of a place that is in no file (`sources.rs`).
+    Source(u64, sources::Virtual),
     /// The problems of the document with this URI.
     Problems(String),
 }
@@ -95,7 +98,8 @@ impl Asked {
             | Asked::Places(t)
             | Asked::Suggestions(t)
             | Asked::More(t)
-            | Asked::Hover(t) => Some(*t),
+            | Asked::Hover(t)
+            | Asked::Source(t, _) => Some(*t),
             Asked::Problems(_) => None,
         }
     }
@@ -130,6 +134,9 @@ struct Shared {
     encoding: Encoding,
     /// The URIs this client sent, by URI: diagnostics name files by the same URI.
     paths: HashMap<String, PathBuf>,
+    /// Where texts that are in no file are kept, and which ones are there, by URI.
+    sources: Option<PathBuf>,
+    virtuals: HashMap<PathBuf, String>,
     /// The server's last line on stderr (why it stopped, often), and whether stderr is
     /// still being read.
     last_stderr: Option<String>,
@@ -289,7 +296,8 @@ impl Client {
                         "configuration": true, "workspaceFolders": true,
                         "diagnostics": {"refreshSupport": true}
                     },
-                    "window": {"workDoneProgress": false}
+                    "window": {"workDoneProgress": false},
+                    "experimental": {"csharp": {"metadataUris": true}}
                 }
             }
         });
@@ -398,6 +406,18 @@ impl Client {
         lock(&self.shared).can.tells
     }
 
+    /// Where to keep the source a server has of things that are in no file, such as .NET's own
+    /// classes. Without it, such definitions are not found.
+    pub fn keep_sources(&self, dir: PathBuf) {
+        lock(&self.shared).sources = Some(dir);
+    }
+
+    /// The server's name for a file.
+    fn uri_of(&self, path: &Path) -> String {
+        let known = lock(&self.shared).virtuals.get(path).cloned();
+        known.unwrap_or_else(|| uri::from_path(path))
+    }
+
     /// Asks for the edits that format an open file. The answer comes with `token`.
     pub fn format(&self, token: u64, path: &Path, tab_size: usize, spaces: bool) {
         let params = json!({
@@ -427,7 +447,7 @@ impl Client {
     /// Asks where the name at a place in an open file is defined.
     pub fn define(&self, token: u64, path: &Path, at: Pos) {
         let params = json!({
-            "textDocument": {"uri": uri::from_path(path)},
+            "textDocument": {"uri": self.uri_of(path)},
             "position": {"line": at.line, "character": at.character}
         });
         self.ask("textDocument/definition", params, Asked::Places(token));
@@ -456,7 +476,7 @@ impl Client {
     /// Asks what the name at a place in an open file is.
     pub fn hover(&self, token: u64, path: &Path, at: Pos) {
         let params = json!({
-            "textDocument": {"uri": uri::from_path(path)},
+            "textDocument": {"uri": self.uri_of(path)},
             "position": {"line": at.line, "character": at.character}
         });
         self.ask("textDocument/hover", params, Asked::Hover(token));
@@ -659,12 +679,36 @@ fn answered(id: i64, msg: &Value, tx: &Sender<Value>, s: &mut Shared) -> Option<
             Some(Event::Answered { token, answer })
         }
         Asked::Places(token) => {
+            let one = result.is_object().then_some(result);
+            let all = one
+                .into_iter()
+                .chain(result.as_array().into_iter().flatten());
+            let places: Vec<_> = all.clone().filter_map(|p| parse_place(p, s)).collect();
+            if failed.is_none()
+                && places.is_empty()
+                && s.sources.is_some()
+                && let Some(v) = all.clone().find_map(sources::Virtual::parse)
+            {
+                // Only its text is missing.
+                let (method, params) = v.question();
+                s.ask(tx, method, params, Asked::Source(token, v));
+                return None;
+            }
+            let answer = failed.unwrap_or(Answer::Places(encoding, places));
+            Some(Event::Answered { token, answer })
+        }
+        Asked::Source(token, v) => {
+            let kept = s.sources.as_deref().and_then(|dir| {
+                let kept = v.keep(dir, result, encoding);
+                kept.map_err(|e| tracing::warn!("a server's source: {e}"))
+                    .ok()
+            });
             let answer = failed.unwrap_or_else(|| {
-                let one = result.is_object().then_some(result);
-                let all = one
-                    .into_iter()
-                    .chain(result.as_array().into_iter().flatten());
-                Answer::Places(encoding, all.filter_map(|p| parse_place(p, s)).collect())
+                let places = kept.map(|(path, at)| {
+                    s.virtuals.insert(path.clone(), v.uri);
+                    (path, at)
+                });
+                Answer::Places(encoding, places.into_iter().collect())
             });
             Some(Event::Answered { token, answer })
         }
@@ -718,7 +762,7 @@ fn stopped(shared: &Mutex<Shared>, error: Option<String>) -> String {
     }
 }
 
-fn pos(v: &Value) -> Option<Pos> {
+pub(crate) fn pos(v: &Value) -> Option<Pos> {
     Some(Pos {
         line: u32::try_from(v["line"].as_u64()?).ok()?,
         character: u32::try_from(v["character"].as_u64()?).ok()?,
@@ -756,9 +800,14 @@ fn parse_edits(result: &Value) -> Option<Vec<RawEdit>> {
 }
 
 /// A `Location` or a `LocationLink`.
-fn parse_place(p: &Value, s: &Shared) -> Option<(PathBuf, Pos)> {
+/// The URI and the range of a `Location` or a `LocationLink`.
+pub(crate) fn place_parts(p: &Value) -> Option<(&str, &Value)> {
     let uri = p["uri"].as_str().or_else(|| p["targetUri"].as_str())?;
-    let range = p.get("range").unwrap_or(&p["targetSelectionRange"]);
+    Some((uri, p.get("range").unwrap_or(&p["targetSelectionRange"])))
+}
+
+fn parse_place(p: &Value, s: &Shared) -> Option<(PathBuf, Pos)> {
+    let (uri, range) = place_parts(p)?;
     let path = s.paths.get(uri).cloned().or_else(|| uri::to_path(uri))?;
     Some((path, pos(&range["start"])?))
 }
@@ -944,6 +993,65 @@ mod tests {
             } => assert_eq!(edits[0].text, "fixed"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn source_that_is_in_no_file_is_fetched_and_kept() {
+        let (events_tx, events) = mpsc::channel();
+        let uri = "csharp:/w/a.csproj/decompiled/System.Collections.List%601.cs";
+        let (asked_tx, asked) = mpsc::channel();
+        let can = json!({"definitionProvider": true});
+        let server =
+            fake::Server::start(|_, _| Vec::new()).answering(can, move |method, params| {
+                let of = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                let zero = json!({"line": 0, "character": 0});
+                Some(match method {
+                    "textDocument/definition" => {
+                        let _ = asked_tx.send(of.to_string());
+                        json!([{"uri": uri, "range": {"start": zero, "end": zero}}])
+                    }
+                    "csharp/metadata" => {
+                        assert_eq!(of, uri);
+                        json!({"symbolName": "System.Collections.List`1",
+                        "source": "// a class List\npublic class List<T>\n{\n}\n"})
+                    }
+                    _ => return None,
+                })
+            });
+        let client = server.connect(
+            Path::new("/w"),
+            Box::new(move |e| {
+                let _ = events_tx.send(e);
+            }),
+        );
+        let next = || match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Event::Answered {
+                answer: Answer::Places(_, places),
+                ..
+            } => places,
+            other => panic!("{other:?}"),
+        };
+        let at = Pos {
+            line: 0,
+            character: 0,
+        };
+        let a = Path::new("/w/a.cs");
+        client.open(a, "csharp", 1, "List");
+        events.recv_timeout(Duration::from_secs(5)).unwrap(); // its problems
+        client.define(1, a, at);
+        assert!(next().is_empty(), "nowhere to keep it");
+        let dir = tempfile::tempdir().unwrap();
+        client.keep_sources(dir.path().to_path_buf());
+        client.define(2, a, at);
+        let (path, at) = next().remove(0);
+        assert!(path.starts_with(dir.path()));
+        assert_eq!(path.file_name().unwrap(), "System.Collections.List_1.cs");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("List<T>"));
+        assert_eq!((at.line, at.character), (1, 13), "where it is declared");
+        // From there on, the server knows it by its own name.
+        client.define(3, &path, at);
+        next();
+        assert_eq!(asked.iter().take(3).last().unwrap(), uri);
     }
 
     #[test]

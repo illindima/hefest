@@ -2088,6 +2088,42 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn who_wrote_the_lines_shows_and_follows_what_is_typed(cx: &mut TestAppContext) {
+        use hefest_core::model::git::{Blame, BlameLine};
+        let (view, _) = edited("blame", cx);
+        let mut cx = window(cx);
+        let cx = &mut cx;
+        let who = |cx: &mut VisualTestContext| -> Vec<String> {
+            cx.run_until_parked();
+            view.read_with(cx, |w, cx| {
+                let lines = w.editor().unwrap().read(cx).blame.clone();
+                let lines = lines.iter().flat_map(|b| b.iter());
+                lines.map(|b| b.author.clone()).collect()
+            })
+        };
+        // Nobody has committed it yet.
+        view.update(cx, |w, cx| w.set_blame(Blame::default(), cx));
+        assert_eq!(who(cx), ["You"]);
+        let ada = BlameLine {
+            author: "Ada".into(),
+            uncommitted: false,
+            ..BlameLine::uncommitted()
+        };
+        let blame = Blame {
+            commit: None,
+            text: "one\n".into(),
+            lines: vec![ada],
+        };
+        // It is `one` there, and `xone` here.
+        view.update(cx, |w, cx| w.set_blame(blame, cx));
+        assert_eq!(who(cx), ["You"]);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(who(cx), ["Ada"]);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(who(cx), ["You", "Ada"]);
+    }
+
     /// Until a fake server, which answers on a thread of its own, has said what it takes.
     fn wait_for(
         view: &Entity<Workspace>,

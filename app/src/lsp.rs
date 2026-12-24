@@ -32,7 +32,7 @@ use crate::workspace::{Msg, Workspace};
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// How long a server has to say where a name is defined before the files are searched.
-const DEFINITION_TIME: Duration = Duration::from_secs(2);
+const DEFINITION_TIME: Duration = Duration::from_secs(5);
 /// How long formatting may hold up a save, and how long it may take when asked for.
 const SAVE_TIME: Duration = Duration::from_secs(3);
 const REWRITE_TIME: Duration = Duration::from_secs(20);
@@ -309,6 +309,9 @@ impl Workspace {
         });
         match self.lsp.start(server, root, on_event) {
             Ok(client) => {
+                if let Some(p) = &self.paths {
+                    client.keep_sources(p.state_dir.join("sources"));
+                }
                 let known = (server.name.clone(), client);
                 self.lsp.servers.insert(server.id.clone(), known);
                 true

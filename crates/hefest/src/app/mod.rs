@@ -307,6 +307,11 @@ impl App {
         }
     }
 
+    /// Keeps source that only a language server has, such as .NET's own, in this folder.
+    pub fn set_sources_dir(&mut self, dir: PathBuf) {
+        self.lsp.sources = Some(dir);
+    }
+
     /// Reads the recent-workspaces list from `path` (in the background) and keeps it there.
     pub fn set_recent_file(&mut self, path: PathBuf) {
         self.recent_file = Some(path.clone());

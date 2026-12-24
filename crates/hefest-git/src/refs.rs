@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use crate::{Cli, GitError, Repo, Result};
-use hefest_core::model::git::{BlameLine, Branch, Stash, Worktree};
+use crate::cli::BLAME;
+use crate::{Cli, GitError, Repo, Result, Version};
+use hefest_core::model::git::{Blame, BlameLine, Branch, Change, Stash, Worktree};
 
 const BRANCH_FORMAT: &str = "--format=%(HEAD)%00%(refname)%00%(refname:short)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(contents:subject)";
 
@@ -72,8 +73,8 @@ pub fn parse_worktrees(out: &str) -> Vec<Worktree> {
     all
 }
 
-/// Parses `git blame --porcelain` into one entry per line.
-pub fn parse_blame(out: &str) -> Vec<BlameLine> {
+/// Parses `git blame --porcelain`: the text, and who wrote each line.
+pub fn parse_blame(out: &str) -> Blame {
     use std::collections::HashMap;
     #[derive(Default, Clone)]
     struct Info {
@@ -82,11 +83,12 @@ pub fn parse_blame(out: &str) -> Vec<BlameLine> {
         summary: String,
     }
     let mut infos: HashMap<String, Info> = HashMap::new();
-    let mut lines = Vec::new();
+    let (mut lines, mut text) = (Vec::new(), String::new());
     let mut current: Option<String> = None;
     for line in out.lines() {
         if let Some(content) = line.strip_prefix('\t') {
-            let _ = content;
+            text.push_str(content.strip_suffix('\r').unwrap_or(content));
+            text.push('\n');
             if let Some(oid) = current.take() {
                 let info = infos.get(&oid).cloned().unwrap_or_default();
                 let uncommitted = oid.bytes().all(|b| b == b'0');
@@ -105,7 +107,7 @@ pub fn parse_blame(out: &str) -> Vec<BlameLine> {
             continue;
         }
         let first = line.split(' ').next().unwrap_or("");
-        if first.len() == 40 && first.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if matches!(first.len(), 40 | 64) && first.bytes().all(|b| b.is_ascii_hexdigit()) {
             current = Some(first.to_string());
             infos.entry(first.to_string()).or_default();
             continue;
@@ -120,7 +122,11 @@ pub fn parse_blame(out: &str) -> Vec<BlameLine> {
             info.summary = s.to_string();
         }
     }
-    lines
+    Blame {
+        commit: None,
+        text,
+        lines,
+    }
 }
 
 impl Repo {
@@ -213,14 +219,36 @@ impl Repo {
     }
 
     /// Who last changed each line of the work-tree file.
-    pub fn blame(&self, rel: &str) -> Result<Vec<BlameLine>> {
-        Ok(parse_blame(&self.cli().run([
-            "blame",
-            "--no-textconv",
-            "--porcelain",
-            "--",
-            rel,
-        ])?))
+    /// Who wrote each line of a file, as of the last commit.
+    ///
+    /// Not of the file in the folder: git would run it through the filters that the
+    /// repository's settings name, and could tell nothing about a new file.
+    pub fn blame(&self, rel: &str) -> Result<Blame> {
+        let commit = self.head_commit();
+        let mut path = rel.to_string();
+        if self.read(rel, Version::Head)?.is_none() {
+            let status = self.status()?;
+            let moved = status.entries.into_iter().find(|e| e.path == rel);
+            match moved.and_then(|e| e.staged) {
+                Some(Change::Renamed { from }) => path = from,
+                _ => {
+                    return Ok(Blame {
+                        commit,
+                        ..Blame::default()
+                    });
+                }
+            }
+        }
+        let args = [BLAME, &[&path]].concat();
+        Ok(Blame {
+            commit,
+            ..parse_blame(&self.cli().run(args)?)
+        })
+    }
+
+    /// The commit the work is based on, if there is one yet.
+    pub fn head_commit(&self) -> Option<String> {
+        self.local().head_id().ok().map(|id| id.to_string())
     }
 
     pub fn remotes(&self) -> Result<Vec<String>> {
@@ -335,7 +363,9 @@ mod tests {
         let out = format!(
             "{a} 1 1 2\nauthor Ada\nauthor-time 100\nsummary First\nfilename f\n\tline one\n{a} 2 2\n\tline two\n{z} 3 3 1\nauthor Not Committed Yet\nauthor-time 200\nsummary Version of f from f\nfilename f\n\tnew\n"
         );
-        let b = parse_blame(&out);
+        let blame = parse_blame(&out);
+        assert_eq!(blame.text, "line one\nline two\nnew\n");
+        let b = blame.lines;
         assert_eq!(b.len(), 3);
         assert_eq!(
             (b[1].author.as_str(), b[1].summary.as_str()),

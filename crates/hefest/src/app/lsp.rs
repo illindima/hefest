@@ -33,7 +33,7 @@ use crate::services::AppMsg;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// How long a server has to say where a name is defined before the files are searched.
-const DEFINITION_TIME: Duration = Duration::from_secs(2);
+const DEFINITION_TIME: Duration = Duration::from_secs(5);
 /// How long formatting may hold up a save, and how long it may take when asked for.
 const SAVE_TIME: Duration = Duration::from_secs(3);
 const REWRITE_TIME: Duration = Duration::from_secs(20);
@@ -130,6 +130,8 @@ pub struct Lsp {
     /// Counts the resets: what servers from before one still say is dropped.
     run: u64,
     connect: Option<Connect>,
+    /// Where the source is kept that only a server has.
+    pub(super) sources: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Lsp {
@@ -177,8 +179,10 @@ impl Lsp {
     /// Forgets everything (a new workspace); servers stop as their clients drop.
     pub fn reset(&mut self) {
         let connect = self.connect.take();
+        let sources = self.sources.take();
         *self = Lsp {
             connect,
+            sources,
             // Late answers must not be taken for new ones.
             token: self.token,
             run: self.run + 1,
@@ -352,6 +356,9 @@ impl App {
         };
         match started {
             Ok(client) => {
+                if let Some(dir) = &self.lsp.sources {
+                    client.keep_sources(dir.clone());
+                }
                 let name = launch.name.clone();
                 self.lsp
                     .servers
