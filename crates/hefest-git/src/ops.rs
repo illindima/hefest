@@ -114,6 +114,9 @@ impl Repo {
         // First what git may refuse.
         self.pathspec_cmd(&["restore", "--worktree"], &tracked)?;
         for p in new {
+            if self.beyond_link(p) {
+                return Err(GitError::Failed(format!("{p} is behind a link")));
+            }
             match std::fs::remove_file(self.abs(p)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -186,6 +189,14 @@ impl Repo {
         let mut text = hefest_diff::apply_selected(&p.old, &diff, |h, i| !sel.contains(&(h, i)));
         if p.crlf_worktree {
             text = text.replace('\n', "\r\n");
+        }
+        self.write_file(rel, &text)
+    }
+
+    /// Writes a file of the work tree, but nothing a link leads to.
+    pub fn write_file(&self, rel: &str, text: &str) -> Result<()> {
+        if self.beyond_link(rel) || self.link(rel).is_some() {
+            return Err(GitError::Failed(format!("{rel} is a link or behind one")));
         }
         write_atomic(&self.abs(rel), text.as_bytes())
     }

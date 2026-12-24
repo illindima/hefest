@@ -151,6 +151,21 @@ impl Repo {
         self.inner.to_thread_local()
     }
 
+    /// A folder above `rel` is a link. For git the file is not there then, and what is there
+    /// may be outside the repository: it is neither read nor written.
+    fn beyond_link(&self, rel: &str) -> bool {
+        let mut at = self.workdir.clone();
+        let mut parts = rel.split('/').peekable();
+        while let Some(part) = parts.next() {
+            at.push(part);
+            let folder = parts.peek().is_some();
+            if folder && std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink()) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Where a link in the work tree points, the way git keeps it.
     fn link(&self, rel: &str) -> Option<String> {
         let to = std::fs::read_link(self.abs(rel)).ok()?;
@@ -160,10 +175,13 @@ impl Repo {
     /// The bytes of `rel` in the given version; `None` when it does not exist there. Of a link,
     /// where it points: never the file there, which may be outside the repository.
     pub fn read(&self, rel: &str, version: Version) -> Result<Option<Vec<u8>>> {
-        if version == Version::Worktree
-            && let Some(to) = self.link(rel)
-        {
-            return Ok(Some(to.into_bytes()));
+        if version == Version::Worktree {
+            if self.beyond_link(rel) {
+                return Ok(None);
+            }
+            if let Some(to) = self.link(rel) {
+                return Ok(Some(to.into_bytes()));
+            }
         }
         let repo = self.local();
         match version {

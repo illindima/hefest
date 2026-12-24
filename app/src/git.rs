@@ -22,7 +22,6 @@ use hefest_core::model::git::{Blame, Change, Side, Status};
 use hefest_editor::DocId;
 use hefest_editor::review::ReviewFile;
 use hefest_git::{GitError, Repo, Version, Writer};
-use hefest_sys::files::{LARGE, read};
 
 use crate::actions::{Fetch, Pull, Push};
 use crate::diff_view::{Content, DiffEvent, DiffView, Land};
@@ -912,8 +911,9 @@ impl Workspace {
                     },
                     Err(e) => Content::Error(e.to_string()),
                 },
-                DiffTarget::Conflicts(path) => match read(&r.abs(&path), LARGE) {
-                    Ok(b) => Content::Conflicts(String::from_utf8_lossy(&b).into_owned()),
+                DiffTarget::Conflicts(path) => match r.read(&path, Version::Worktree) {
+                    Ok(Some(b)) => Content::Conflicts(String::from_utf8_lossy(&b).into_owned()),
+                    Ok(None) => Content::Error(format!("{path} is not there")),
                     Err(e) => Content::Error(e.to_string()),
                 },
             },
@@ -984,8 +984,7 @@ impl Workspace {
                 let view = view.clone();
                 self.git_job(
                     move |r| -> Result<(), String> {
-                        crate::files::write(&r.abs(&path), text.as_bytes())
-                            .map_err(|e| e.to_string())?;
+                        r.write_file(&path, &text).map_err(|e| e.to_string())?;
                         if done {
                             r.mark_resolved(&[&path]).map_err(|e| e.to_string())?;
                         }

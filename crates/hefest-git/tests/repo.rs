@@ -701,6 +701,45 @@ fn a_link_is_where_it_points_and_not_the_file_there() {
     assert!(e.to_string().contains("symlink"), "{e}");
 }
 
+#[cfg(unix)]
+#[test]
+fn nothing_behind_a_linked_folder_is_read_or_written() {
+    let t = TestRepo::new();
+    std::fs::create_dir(t.root.join("d")).unwrap();
+    std::fs::write(t.root.join("d/a.txt"), "one\ntwo\n").unwrap();
+    t.git(&["add", "d/a.txt"]);
+    t.git(&["commit", "-qm", "init"]);
+    // The folder becomes a link to one outside, with a file of that name.
+    let other = tempfile::tempdir().unwrap();
+    let outside = other.path().join("a.txt");
+    std::fs::write(&outside, "hidden words\ntwo\nmore\n").unwrap();
+    std::fs::remove_dir_all(t.root.join("d")).unwrap();
+    std::os::unix::fs::symlink(other.path(), t.root.join("d")).unwrap();
+    let repo = Repo::discover(&t.root).unwrap().unwrap();
+    // Like for git, it is gone.
+    let text = repo.changes_to_describe(false, "").unwrap().unwrap();
+    assert!(text.contains("deleted d/a.txt (+0 -2)"), "{text}");
+    assert!(!text.contains("hidden words"), "{text}");
+    let line = PickedLine {
+        added: true,
+        line: 3,
+        text: "more".into(),
+    };
+    assert!(repo.discard_lines("d/a.txt", &[line]).is_err());
+    assert!(repo.write_file("d/a.txt", "x").is_err());
+    assert!(repo.write_file("d", "x").is_err());
+    assert!(repo.discard(&["d/other"]).is_err());
+    let kept = std::fs::read_to_string(&outside).unwrap();
+    assert_eq!(kept, "hidden words\ntwo\nmore\n");
+    // Files that are really in it are.
+    std::fs::write(t.root.join("b.txt"), "b\n").unwrap();
+    repo.write_file("b.txt", "c\n").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(t.root.join("b.txt")).unwrap(),
+        "c\n"
+    );
+}
+
 #[test]
 fn nothing_changed_is_nothing_to_describe() {
     let t = TestRepo::new();

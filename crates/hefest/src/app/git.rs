@@ -22,7 +22,6 @@ use hefest_core::{
 };
 use hefest_editor::review::ReviewFile;
 use hefest_git::{Repo, Version, Writer};
-use hefest_sys::files::{LARGE, read};
 use hefest_ui::{DiffContent, GitInfo, GitRequest, LineMarks, PaneMsg};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -771,17 +770,15 @@ impl App {
             }
             GitRequest::Resolve { path, text, done } => {
                 self.on_worker(move |r| {
-                    let result = std::fs::write(r.abs(&path), text.as_bytes())
-                        .map_err(|e| format!("{path}: {e}"))
-                        .and_then(|()| {
-                            if done {
-                                r.mark_resolved(&[path.as_str()])
-                                    .map(|()| Some(format!("Resolved {path}")))
-                                    .map_err(err)
-                            } else {
-                                Ok(Some(format!("Saved {path}; conflicts remain")))
-                            }
-                        });
+                    let result = r.write_file(&path, &text).map_err(err).and_then(|()| {
+                        if done {
+                            r.mark_resolved(&[path.as_str()])
+                                .map(|()| Some(format!("Resolved {path}")))
+                                .map_err(err)
+                        } else {
+                            Ok(Some(format!("Saved {path}; conflicts remain")))
+                        }
+                    });
                     GitReply::Done { result }
                 });
                 // Show the written file again.
@@ -851,11 +848,12 @@ impl App {
                     },
                     Err(e) => DiffContent::Error(e.to_string()),
                 },
-                DiffTarget::Conflicts(path) => match read(&r.abs(&path), LARGE) {
-                    Ok(bytes) => DiffContent::Conflicts {
+                DiffTarget::Conflicts(path) => match r.read(&path, Version::Worktree) {
+                    Ok(Some(bytes)) => DiffContent::Conflicts {
                         text: String::from_utf8_lossy(&bytes).into_owned(),
                         path,
                     },
+                    Ok(None) => DiffContent::Error(format!("{path} is not there")),
                     Err(e) => DiffContent::Error(format!("{path}: {e}")),
                 },
             };
