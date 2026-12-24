@@ -92,6 +92,10 @@ file.
 - [x] Reading a diff: side by side by itself where it fits, folds between the changes that
   open a piece at a time or all together (`f`: the whole file), syntax colors, where the
   changes are along the right edge, and on to the next file after the last change
+- [x] The app zooms code and diffs alone: the wheel with `cmd` or `ctrl`, or the same with plus,
+  minus and 0. What is under the pointer stays there.
+- [x] Commit messages by an agent (`w`): Claude Code or Copilot reads the changes as text,
+  without tools and outside the repository, and the message waits in the box
 - [x] Conflict view: per conflict keep ours / theirs / both / both reversed, then write; the
   file is staged once every conflict is decided
 - [x] History pane (`ctrl+shift+g`): graph, refs, paged loading, `enter` shows the commit

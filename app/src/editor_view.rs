@@ -29,6 +29,7 @@ use crate::actions::*;
 use crate::assist::Assist;
 use crate::files;
 use crate::keys::to_key;
+use crate::settings::Turns;
 use crate::theme::Theme;
 
 /// Longer lines are cut on screen (the file keeps them whole).
@@ -106,6 +107,9 @@ pub struct EditorView {
     /// How far the first visible line is scrolled out, in pixels.
     part: f32,
     scroll_x: f32,
+    turns: Turns,
+    /// Where the wheel zooms, below the top edge: the line there stays there.
+    zoom_at: Option<f32>,
     lines: Vec<Line>,
     text: Bounds<Pixels>,
     bounds: Bounds<Pixels>,
@@ -177,6 +181,8 @@ impl EditorView {
             theme,
             part: 0.,
             scroll_x: 0.,
+            turns: Turns::default(),
+            zoom_at: None,
             lines: Vec::new(),
             text: Bounds::default(),
             bounds: Bounds::default(),
@@ -211,6 +217,8 @@ impl EditorView {
             theme: self.theme,
             part: self.part,
             scroll_x: self.scroll_x,
+            turns: Turns::default(),
+            zoom_at: None,
             lines: Vec::new(),
             text: Bounds::default(),
             bounds: Bounds::default(),
@@ -262,7 +270,20 @@ impl EditorView {
     }
 
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        let (old, new) = (self.theme.size, theme.size);
         self.theme = theme;
+        let at = self.zoom_at.take();
+        if old.code_row != new.code_row {
+            let height = f32::from(self.text.size.height);
+            // The line at the pointer keeps its place, or else the cursor's, if it is seen.
+            let cursor = self.place().0 as f32 * old.code_row
+                - (self.ed.scroll_line as f32 * old.code_row + self.part);
+            let at = at.unwrap_or(cursor);
+            let at = if (0. ..height).contains(&at) { at } else { 0. };
+            let row = self.ed.scroll_line as f32 + (self.part + at) / old.code_row;
+            self.scroll_to(row * new.code_row - at);
+            self.scroll_x *= new.code / old.code;
+        }
         cx.notify();
     }
 
@@ -542,7 +563,28 @@ impl EditorView {
         self.part = y - self.ed.scroll_line as f32 * self.theme.size.code_row;
     }
 
-    fn on_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    #[cfg(test)]
+    pub fn middle(&self) -> Point<Pixels> {
+        self.text.center()
+    }
+
+    /// The line drawn there.
+    #[cfg(test)]
+    pub fn line_at(&self, p: Point<Pixels>) -> usize {
+        let y = f32::from(p.y - self.text.top()) + self.part;
+        self.ed.scroll_line + (y / self.theme.size.code_row) as usize
+    }
+
+    fn on_wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.modifiers.secondary(cx) {
+            cx.stop_propagation();
+            if let Some(up) = self.turns.turn(e.delta) {
+                self.assist.close();
+                self.zoom_at = Some(f32::from(e.position.y - self.text.top()));
+                window.dispatch_action(zoom_action(up), cx);
+            }
+            return;
+        }
         let d = e.delta.pixel_delta(px(self.theme.size.code_row));
         let (dx, dy) = (f32::from(d.x), f32::from(d.y));
         self.assist.close();
@@ -1265,6 +1307,15 @@ impl EditorView {
                 });
             }
         });
+    }
+}
+
+/// For code and diffs, a step.
+pub fn zoom_action(up: bool) -> Box<dyn gpui::Action> {
+    if up {
+        Box::new(EditorZoomIn)
+    } else {
+        Box::new(EditorZoomOut)
     }
 }
 

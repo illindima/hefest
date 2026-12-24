@@ -84,6 +84,13 @@ pub enum GitRequest {
         message: String,
         amend: bool,
     },
+    /// Has an agent write the message (answered with [`PaneMsg::GitWritten`]). `note`: what is
+    /// in the box already.
+    WriteMessage {
+        amend: bool,
+        note: String,
+    },
+    StopWriting,
     /// The `HEAD` message, for amending (answered with [`PaneMsg::GitCompose`]).
     LoadHeadMessage,
     Switch {
@@ -219,6 +226,10 @@ pub enum PaneMsg {
         message: String,
     },
     GitShowBranches,
+    /// Ask for a message by an agent, or stop the one that is asked for.
+    GitWrite,
+    /// The agent's message; `None`: there is none.
+    GitWritten(Option<String>),
     /// A git operation finished (successfully or not): clears "working" state.
     GitDone,
     /// A commit went through: the message box closes.

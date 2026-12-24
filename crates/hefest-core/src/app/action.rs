@@ -328,6 +328,8 @@ pub enum GitCommand {
     UnstageAll,
     /// Opens the commit message box in the source control pane.
     Commit,
+    /// Has an agent write the message into that box; again: stops it.
+    WriteMessage,
     /// Same, prefilled with the last message, amending it.
     Amend,
     Stash,

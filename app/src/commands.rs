@@ -88,6 +88,8 @@ fn all() -> Vec<Command> {
             "Changed files: read, stage and commit them.";
         "check" "Git: Commit" Commit
             "Commits what is staged, or everything if nothing is.";
+        "agent" "Git: Write the commit message" WriteMessage
+            "Claude or Copilot reads the changes and suggests one. You read it, then commit.";
         "edit" "Git: Change the last commit" Amend
             "Adds the changes to the last commit, or rewrites its message.";
         "plus" "Git: Stage all" StageAll
@@ -166,6 +168,12 @@ fn all() -> Vec<Command> {
             "Smaller text and rows. Kept in config.yaml.";
         "undo" "View: Actual size" ZoomReset
             "Back to 100 %.";
+        "plus" "Editor: Zoom in" EditorZoomIn
+            "Larger code and diffs, and nothing else. The wheel does it too, with ⌘ held.";
+        "minus" "Editor: Zoom out" EditorZoomOut
+            "Smaller code and diffs, and nothing else. The wheel does it too, with ⌘ held.";
+        "undo" "Editor: Actual size" EditorZoomReset
+            "Code and diffs as large as config.yaml says.";
         "zoom" "View: Full screen" ToggleFullScreen
             "The window fills the screen.";
         "up" "Edit: Move lines up" MoveLinesUp

@@ -21,7 +21,7 @@ use hefest_core::model::agent::ago;
 use hefest_core::model::git::{Blame, Change, Side, Status};
 use hefest_editor::DocId;
 use hefest_editor::review::ReviewFile;
-use hefest_git::{GitError, Repo, Version};
+use hefest_git::{GitError, Repo, Version, Writer};
 use hefest_sys::files::{LARGE, read};
 
 use crate::actions::{Fetch, Pull, Push};
@@ -67,6 +67,8 @@ pub struct Git {
     message: Entity<Input>,
     amend: bool,
     committing: bool,
+    /// An agent is writing the message: this stops it.
+    writing: Option<Arc<AtomicBool>>,
     marks: HashMap<DocId, Marks>,
     _events: Subscription,
 }
@@ -106,6 +108,7 @@ impl Git {
             message,
             amend: false,
             committing: false,
+            writing: None,
             marks: HashMap::new(),
             _events: events,
         }
@@ -388,6 +391,7 @@ impl Workspace {
                 this.git.committing = false;
                 match result {
                     Ok(c) => {
+                        this.stop_writing(cx);
                         this.git.amend = false;
                         this.git.message.update(cx, |i, cx| i.set("", cx));
                         this.say(format!("Committed {} {}", c.short, c.summary), cx);
@@ -399,6 +403,87 @@ impl Workspace {
             cx,
         );
         cx.notify();
+    }
+
+    /// Has an agent write the message into the box, to be read and committed. What is there
+    /// already is a note for it. Again: stops it.
+    pub fn write_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.git.writing.is_some() {
+            return self.stop_writing(cx);
+        }
+        self.show_section(crate::side::Section::Git, window, cx);
+        let state = self.paths.as_ref().map(|p| p.state_dir.clone());
+        let state = state.unwrap_or_else(std::env::temp_dir);
+        let writer = match Writer::find(&self.config.agents, &state) {
+            Ok(w) => w,
+            Err(e) => return self.warn(e, cx),
+        };
+        if self.git.repo.is_none() {
+            return self.say("This folder is not a git repository".into(), cx);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.git.writing = Some(cancel.clone());
+        let was = self.git.message.read(cx).text().to_string();
+        let (amend, note) = (self.git.amend, was.clone());
+        self.git_job(
+            move |repo| repo.changes_to_describe(amend, &note),
+            move |this, changes, _, cx| {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let changes = match changes {
+                    Ok(Some(changes)) => changes,
+                    other => {
+                        this.git.writing = None;
+                        return match other {
+                            Err(e) => this.warn(e.to_string(), cx),
+                            _ => this.say("Nothing has changed".into(), cx),
+                        };
+                    }
+                };
+                // Its own thread: this takes long, and other git work goes on.
+                let (send, answer) = oneshot::channel();
+                let stop = cancel.clone();
+                std::thread::spawn(move || {
+                    let _ = send.send(writer.write(&changes, &stop));
+                });
+                cx.spawn(async move |this, cx| {
+                    let Ok(answer) = answer.await else { return };
+                    let _ = this.update(cx, |this, cx| {
+                        if !cancel.load(Ordering::Relaxed) {
+                            this.written(answer, &was, cx);
+                        }
+                    });
+                })
+                .detach();
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// `was`: what was in the box when the agent began.
+    fn written(&mut self, answer: Result<String, GitError>, was: &str, cx: &mut Context<Self>) {
+        self.git.writing = None;
+        match answer {
+            Ok(_) if self.git.message.read(cx).text() != was => self.say(
+                "Kept what you wrote meanwhile; the agent's message is dropped".into(),
+                cx,
+            ),
+            Ok(message) => self.git.message.update(cx, |i, cx| {
+                i.set(message, cx);
+                i.select(0..0);
+            }),
+            Err(e) => self.warn(format!("No message: {e}"), cx),
+        }
+        cx.notify();
+    }
+
+    fn stop_writing(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.git.writing.take() {
+            cancel.store(true, Ordering::Relaxed);
+            cx.notify();
+        }
     }
 
     fn nothing_staged(&self) -> bool {
@@ -1416,8 +1501,10 @@ impl Workspace {
                 .on_click(move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx))
         };
         let clean = rows.is_empty();
+        let writing = g.writing.is_some();
         let label = match (g.committing, g.amend, self.nothing_staged()) {
             (true, ..) => "Committing…",
+            _ if writing => "An agent is writing…",
             (_, true, _) => "Change the last commit",
             (_, _, true) => "Commit all changes",
             _ => "Commit staged",
@@ -1467,11 +1554,26 @@ impl Workspace {
                                         this.commit(window, cx);
                                     })),
                             )
+                            .when(g.amend || !clean, |d| {
+                                let (image, what) = if writing {
+                                    ("close", "Stop writing")
+                                } else {
+                                    ("agent", "Have an agent write the message")
+                                };
+                                d.child(
+                                    icon_button("write-message", image, t)
+                                        .tooltip(tip(what, "", t))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.write_message(window, cx);
+                                        })),
+                                )
+                            })
                             .when(g.amend, |d| {
                                 d.child(
                                     icon_button("no-amend", "close", t)
                                         .tooltip(tip("Make a new commit instead", "", t))
                                         .on_click(cx.listener(|this, _, _, cx| {
+                                            this.stop_writing(cx);
                                             this.git.amend = false;
                                             this.git.message.update(cx, |i, cx| i.set("", cx));
                                         })),
@@ -1499,6 +1601,24 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_written_message_replaces_only_what_it_was_made_from(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| Workspace::new(None, window, cx));
+        view.update(cx, |w, cx| {
+            let text = |w: &Workspace, cx: &App| w.git.message.read(cx).text().to_string();
+            w.git.writing = Some(Arc::default());
+            w.written(Ok("Add a".into()), "", cx);
+            assert_eq!(text(w, cx), "Add a");
+            assert!(w.git.writing.is_none());
+            // Typed while the agent was at it.
+            w.git.message.update(cx, |i, cx| i.set("Mine", cx));
+            w.written(Ok("Other".into()), "Add a", cx);
+            assert_eq!(text(w, cx), "Mine");
+            w.written(Err(GitError::Failed("no".into())), "Mine", cx);
+            assert_eq!(text(w, cx), "Mine");
+        });
+    }
 
     #[test]
     fn the_home_folder_is_expanded_only_in_front() {

@@ -1,6 +1,6 @@
 //! Terminal capability detection from the environment.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
@@ -71,6 +71,54 @@ impl Capabilities {
     }
 }
 
+/// Variables that turn a program's colors off, or on. On Windows a terminal's programs also
+/// get what the registry says, so a terminal has to pass on Hefest's own.
+pub const COLOR_VARS: [&str; 2] = ["NO_COLOR", "FORCE_COLOR"];
+
+/// The variable that turns colors off in programs started from here (Claude Code follows it).
+fn colors_off() -> Option<&'static str> {
+    colors_off_in(|k| std::env::var_os(k))
+}
+
+fn colors_off_in(env: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
+    let get = |k: &str| env(k).filter(|v| !v.is_empty());
+    // The one that forces them is the stronger one.
+    match get("FORCE_COLOR") {
+        Some(v) => (v == "0" || v == "false").then_some("FORCE_COLOR"),
+        None => get("NO_COLOR").map(|_| "NO_COLOR"),
+    }
+}
+
+/// What to say of that when an agent starts: its bare look has a reason.
+pub fn no_colors_note() -> Option<String> {
+    colors_off().map(|name| format!("{name} is set on this computer: agents may show no colors"))
+}
+
+/// `WSLENV` with which `COLORTERM` gets into WSL too. Without it, programs there see a terminal
+/// of 256 colors. `now`: what it is already.
+pub fn wslenv(now: Option<&OsStr>) -> Option<OsString> {
+    cfg!(windows).then(|| wslenv_with_colors(now)).flatten()
+}
+
+fn wslenv_with_colors(now: Option<&OsStr>) -> Option<OsString> {
+    // `/u`: only on the way into WSL.
+    const COLORS: &str = "COLORTERM/u";
+    let Some(now) = now.filter(|n| !n.is_empty()) else {
+        return Some(COLORS.into());
+    };
+    let text = now.to_string_lossy();
+    let mut names = text.split(':').map(|v| v.split('/').next());
+    if names.any(|n| n == Some("COLORTERM")) {
+        return None;
+    }
+    let mut all = now.to_os_string();
+    if !text.ends_with(':') {
+        all.push(":");
+    }
+    all.push(COLORS);
+    Some(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +162,29 @@ mod tests {
         assert!(!caps(false, &[("HEFEST_ASCII", "1")]).unicode);
         assert!(caps(false, &[("HEFEST_ASCII", "0")]).unicode);
         assert!(caps(true, &[]).unicode);
+    }
+
+    #[test]
+    fn colors_are_off_when_a_variable_says_so() {
+        let off = |pairs: &[(&str, &str)]| {
+            let get = |k: &str| pairs.iter().find(|p| p.0 == k).map(|p| p.1.into());
+            colors_off_in(get)
+        };
+        assert_eq!(off(&[]), None);
+        assert_eq!(off(&[("NO_COLOR", "")]), None);
+        assert_eq!(off(&[("NO_COLOR", "1")]), Some("NO_COLOR"));
+        assert_eq!(off(&[("FORCE_COLOR", "0")]), Some("FORCE_COLOR"));
+        assert_eq!(off(&[("NO_COLOR", "1"), ("FORCE_COLOR", "3")]), None);
+    }
+
+    #[test]
+    fn wsl_learns_of_the_colors() {
+        let with = |now: Option<&str>| wslenv_with_colors(now.map(OsStr::new));
+        assert_eq!(with(None), Some("COLORTERM/u".into()));
+        assert_eq!(with(Some("")), Some("COLORTERM/u".into()));
+        let own = "WT_SESSION:WT_PROFILE_ID:";
+        let all = "WT_SESSION:WT_PROFILE_ID:COLORTERM/u";
+        assert_eq!(with(Some(own)), Some(all.into()));
+        assert_eq!(with(Some("GOPATH/l:COLORTERM")), None);
     }
 }

@@ -311,7 +311,10 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             GitCommand::Stash => {
                 state.mode = Mode::Prompt(Prompt::new(PromptKind::StashMessage, String::new()));
             }
-            GitCommand::Commit | GitCommand::Amend | GitCommand::Branches => {
+            GitCommand::Commit
+            | GitCommand::WriteMessage
+            | GitCommand::Amend
+            | GitCommand::Branches => {
                 show_git(state, &mut fx);
                 fx.push(Effect::Git(cmd));
             }

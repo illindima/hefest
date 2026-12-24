@@ -783,6 +783,54 @@ async fn missing_or_corrupt_layout_reports_status() {
     ));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_writes_the_commit_message() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root) = repo();
+    std::fs::write(root.join("a.txt"), "short\n").unwrap();
+    let own = tempfile::tempdir().unwrap();
+    let agent = own.path().join("writer");
+    let kept = own.path().join("input");
+    let script = format!("#!/bin/sh\ncat > '{}'\necho 'Shorten a'\n", kept.display());
+    std::fs::write(&agent, script).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut app = app(&root);
+    app.set_agent_dir(own.path().join("agents"), false);
+    app.state.config.agents.claude = agent.display().to_string();
+    app.open_workspace(root.clone());
+    pump(&mut app, "status", |a| {
+        a.state.git.as_ref().is_some_and(|g| g.changes == 1)
+    })
+    .await;
+    app.dispatch(Action::Git(hefest_core::GitCommand::StageAll));
+    pump(&mut app, "staged", |a| {
+        git_status(a).is_some_and(|s| s.staged().count() == 1)
+    })
+    .await;
+    app.dispatch(Action::Git(hefest_core::GitCommand::WriteMessage));
+    pump(&mut app, "written", |a| {
+        a.state
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("is written"))
+    })
+    .await;
+    let input = std::fs::read_to_string(&kept).unwrap();
+    assert!(input.contains("changed a.txt (+1 -20)"), "{input}");
+    // It is in the box, and only the user commits it.
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]).trim(), "init");
+    type_keys(&mut app, "ctrl+s");
+    pump(&mut app, "committed", |a| {
+        a.state.git.as_ref().is_some_and(|g| g.changes == 0)
+    })
+    .await;
+    assert_eq!(
+        git(&root, &["log", "-1", "--format=%s"]).trim(),
+        "Shorten a"
+    );
+}
+
 /// A fake interactive `claude`: shows its arguments, reports through the events file
 /// what Claude Code's hooks would (`hefest hook` writes those lines), and for each line
 /// typed works on it, then finishes or (for "perm") asks for permission.

@@ -597,3 +597,78 @@ fn line_endings_that_git_converts_are_not_changes() {
     repo.stage(&["a.txt"]).unwrap();
     assert_eq!(r.git(&["show", ":a.txt"]), "one\nTWO\nthree\n");
 }
+
+/// An agent that answers what `script` prints. Its input and arguments are kept beside it.
+#[cfg(unix)]
+fn writer(dir: &Path, script: &str) -> hefest_git::Writer {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("claude");
+    let kept = dir.display();
+    let text = format!(
+        "#!/bin/sh\ncat > {kept}/input\npwd > {kept}/pwd\necho \"$@\" >> {kept}/args\n{script}\n"
+    );
+    std::fs::write(&program, text).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = hefest_core::config::AgentsConfig {
+        claude: program.display().to_string(),
+        ..Default::default()
+    };
+    hefest_git::Writer::find(&config, &dir.join("state")).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_describes_what_would_be_committed() {
+    let t = TestRepo::new();
+    let agent = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(t.root.join(name), text).unwrap();
+    write("a.txt", "one\n");
+    write(".env", "TOKEN=secret\n");
+    let repo = Repo::discover(&t.root).unwrap().unwrap();
+    // Before the first commit, with nothing staged: everything.
+    let text = repo.changes_to_describe(false, "").unwrap().unwrap();
+    assert!(text.contains("added a.txt (+1 -0)"), "{text}");
+    assert!(text.contains("\n+one\n") && text.contains("added .env"));
+    assert!(!text.contains("secret") && !text.contains("# Recent commits"));
+    t.git(&["add", "a.txt"]);
+    t.git(&["commit", "-qm", "Start it"]);
+    write("a.txt", "two\n");
+    t.git(&["add", "a.txt"]);
+    write("b.txt", "not staged\n");
+    let text = repo
+        .changes_to_describe(false, " for speed ")
+        .unwrap()
+        .unwrap();
+    assert!(text.contains("# Recent commits\nStart it\n"), "{text}");
+    assert!(text.contains("# What the author noted\nfor speed\n"));
+    assert!(text.contains("\n-one\n+two\n") && !text.contains("b.txt"));
+    // The last commit and what is staged, but not the rest.
+    let text = repo.changes_to_describe(true, "").unwrap().unwrap();
+    assert!(text.contains("added a.txt (+1 -0)\nchanged a.txt (+1 -1)\n"));
+    assert!(!text.contains("b.txt"));
+
+    let go = AtomicBool::new(false);
+    let claude = writer(agent.path(), "printf '```\\nCount in twos\\n```\\n'");
+    assert_eq!(claude.write(&text, &go).unwrap(), "Count in twos");
+    let kept = |name: &str| std::fs::read_to_string(agent.path().join(name)).unwrap();
+    assert_eq!(kept("input"), text);
+    // Not in the repository, whose settings it would follow, and without tools.
+    assert!(kept("pwd").trim_end().ends_with("state/commit-message"));
+    assert!(kept("args").contains("--tools  --safe-mode"));
+    // An older version is asked without what it does not know.
+    let old = "case \"$*\" in *--safe-mode*) echo \"error: unknown option '--safe-mode'\" >&2; exit 1;; esac; echo Old";
+    assert_eq!(writer(agent.path(), old).write("x", &go).unwrap(), "Old");
+    let out = writer(agent.path(), "echo 'Please run /login'; exit 1");
+    let e = out.write("x", &go).unwrap_err().to_string();
+    assert_eq!(e, "Claude Code: Please run /login");
+    let slow = writer(agent.path(), "sleep 30");
+    let e = slow.write("x", &AtomicBool::new(true)).unwrap_err();
+    assert_eq!(e, hefest_git::GitError::Cancelled);
+}
+
+#[test]
+fn nothing_changed_is_nothing_to_describe() {
+    let t = TestRepo::new();
+    let repo = Repo::discover(&t.root).unwrap().unwrap();
+    assert_eq!(repo.changes_to_describe(false, "").unwrap(), None);
+}

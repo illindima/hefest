@@ -7,12 +7,14 @@
 //! them from its blocking pool, never from the UI thread.
 
 pub mod cli;
+mod describe;
 mod log;
 mod ops;
 mod refs;
 mod status;
 
 pub use cli::Cli;
+pub use describe::Writer;
 pub use log::parse_log;
 pub use refs::{clone, clone_dir_name, parse_blame, parse_branches, parse_worktrees};
 pub use status::parse_porcelain_v2;

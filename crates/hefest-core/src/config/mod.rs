@@ -124,6 +124,11 @@ pub struct AgentsConfig {
     /// Alert when an agent you are not looking at needs you or finishes: a bell and a
     /// desktop notification through the terminal (where it supports them).
     pub notify: bool,
+    /// Who writes commit messages when asked: `claude`, `copilot`, or empty for the first of
+    /// them that is installed.
+    pub commit: String,
+    /// The model Claude Code writes them with; empty: its default.
+    pub commit_model: String,
     /// More agents: any interactive CLI, run in a pane like Claude Code.
     pub custom: BTreeMap<String, CustomAgent>,
 }
@@ -136,6 +141,8 @@ impl Default for AgentsConfig {
             model: String::new(),
             permission_mode: String::new(),
             notify: true,
+            commit: String::new(),
+            commit_model: "haiku".into(),
             custom: BTreeMap::new(),
         }
     }
@@ -352,6 +359,7 @@ ui:
 app:                   # the app with its own window; a saved change shows at once
   theme: auto          # auto (follows the system) | dark | light
   zoom: 100            # percent, 70 to 200: all text and rows; cmd or ctrl with plus, minus, 0
+  editor_zoom: 100     # percent, 50 to 400: code and diffs; the same keys there, or the wheel
   text_size: 12        # menus, tabs, panels
   explorer_size: 15    # the file explorer
   editor_size: 12      # code and diffs
@@ -388,6 +396,8 @@ agents:
   model: ""            # e.g. opus; empty: Claude Code's default
   permission_mode: ""  # default (ask) | acceptEdits | plan | bypassPermissions
   notify: true         # bell + desktop notification when an agent out of sight needs you
+  commit: ""           # who writes commit messages: claude | copilot; empty: the first one found
+  commit_model: haiku  # the model Claude Code writes them with; empty: its default
   custom: {}
   # custom:            # any other agent CLI, run in a pane like Claude Code
   #   gemini:

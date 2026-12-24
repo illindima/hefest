@@ -303,6 +303,11 @@ impl Workspace {
                 return;
             }
         };
+        if self.agents.list.is_empty()
+            && let Some(note) = hefest_sys::caps::no_colors_note()
+        {
+            self.say(note, cx);
+        }
         let view = self.add_terminal(spawn, pane, window, cx);
         self.agents.last = Some(id);
         self.agents.list.push(Agent {

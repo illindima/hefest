@@ -6,9 +6,9 @@ use std::ops::Range;
 
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
-    HighlightStyle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    ScrollEvent, ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window, canvas,
-    div, fill, point, prelude::*, px, size, uniform_list,
+    HighlightStyle, HitboxBehavior, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, ScrollEvent, ScrollStrategy, SharedString, StyledText,
+    UniformListScrollHandle, Window, canvas, div, fill, point, prelude::*, px, size, uniform_list,
 };
 use hefest_core::DiffTarget;
 use hefest_core::config::{DiffConfig, DiffLayout};
@@ -19,6 +19,8 @@ use hefest_editor::review::{Review, ReviewFile, ReviewRow, Show};
 
 use crate::actions::Copy as CopyText;
 use crate::chrome::lines_label;
+use crate::editor_view::zoom_action;
+use crate::settings::Turns;
 use crate::theme::Theme;
 use crate::ui::{button, chip, icon, icon_button, tip};
 
@@ -125,6 +127,9 @@ pub struct DiffView {
     /// The strip on the right is being dragged.
     sliding: bool,
     left: f32,
+    turns: Turns,
+    /// Where the wheel zooms, below the top edge: the row there stays there.
+    zoom_at: Option<f32>,
     scroll: UniformListScrollHandle,
     strip_at: Bounds<Pixels>,
     focus: FocusHandle,
@@ -167,6 +172,8 @@ impl DiffView {
             dragging: false,
             sliding: false,
             left: 0.,
+            turns: Turns::default(),
+            zoom_at: None,
             scroll: UniformListScrollHandle::new(),
             strip_at: Bounds::default(),
             focus: cx.focus_handle(),
@@ -175,8 +182,26 @@ impl DiffView {
     }
 
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        let (old, new) = (self.theme.size, theme.size);
         self.theme = theme;
         self.lay_out();
+        let at = self.zoom_at.take();
+        if old.code_row != new.code_row {
+            let offset = f32::from(self.scroll.0.borrow().base_handle.offset().y);
+            // The row at the pointer keeps its place, or else the selected one, if it is seen.
+            let picked = self.picked.map(|p| p.1 as f32 * old.code_row + offset);
+            let height = f32::from(self.scroll.0.borrow().base_handle.bounds().size.height);
+            let at = at.or(picked).filter(|at| (0. ..height).contains(at));
+            let at = at.unwrap_or(0.);
+            let row = (at - offset) / old.code_row;
+            self.scroll_to(0, at - row * new.code_row);
+            self.left *= new.code / old.code;
+            // There may be room for both sides now, or no more.
+            let split = self.divides();
+            if split != self.split {
+                self.rearrange(|v| v.split = split);
+            }
+        }
         cx.notify();
     }
 
@@ -233,6 +258,14 @@ impl DiffView {
 
     fn divides(&self) -> bool {
         self.style.view.divides((self.width / self.char()) as usize)
+    }
+
+    /// The wheel with `⌘` held.
+    fn zoom(&mut self, e: &ScrollEvent, top: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(up) = self.turns.turn(e.delta) {
+            self.zoom_at = Some(f32::from(e.position.y - top));
+            window.dispatch_action(zoom_action(up), cx);
+        }
     }
 
     /// The view has become this wide.
@@ -1300,6 +1333,7 @@ impl Render for DiffView {
                 .child(label)
         };
         let view = cx.entity();
+        let zoomed = view.clone();
         div()
             .id("diff")
             .key_context("Diff")
@@ -1466,7 +1500,7 @@ impl Render for DiffView {
                     .min_h_0()
                     .child(
                         canvas(
-                            move |b: Bounds<Pixels>, _, cx| {
+                            move |b: Bounds<Pixels>, window, cx| {
                                 let width = f32::from(b.size.width) - STRIP;
                                 if view.read(cx).width != width {
                                     // The rows are being drawn: change them after that.
@@ -1475,8 +1509,20 @@ impl Render for DiffView {
                                         view.update(cx, |v, cx| v.set_width(width, cx));
                                     });
                                 }
+                                window.insert_hitbox(b, HitboxBehavior::Normal)
                             },
-                            |_, (), _, _| {},
+                            move |b, hitbox, window, _| {
+                                window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+                                    // Before the list, which would scroll.
+                                    if phase.capture()
+                                        && e.modifiers.secondary(cx)
+                                        && hitbox.should_handle_scroll(window)
+                                    {
+                                        cx.stop_propagation();
+                                        zoomed.update(cx, |v, cx| v.zoom(e, b.top(), window, cx));
+                                    }
+                                });
+                            },
                         )
                         .absolute()
                         .size_full(),
@@ -1555,6 +1601,51 @@ mod tests {
             .replace("let x20 = 20;", "let twenty = 20;")
             .replace("let x160 = 160;", "let more = 160;");
         (old, new)
+    }
+
+    #[gpui::test]
+    fn zoomed_rows_stay_in_place(cx: &mut gpui::TestAppContext) {
+        let style = DiffConfig {
+            whole_file: true,
+            ..Default::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| DiffView::new(target("a.rs"), style, Theme::dark(), cx));
+        cx.simulate_resize(size(px(1400.), px(600.)));
+        let (old, new) = long();
+        view.update(cx, |v, cx| v.show(file("a.rs", &old, &new), cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| v.step(true, cx));
+        cx.run_until_parked();
+        let top = view.read_with(cx, |v, _| {
+            assert!(v.split);
+            v.top()
+        });
+        assert!(top > 0);
+        // The wheel zooms, and the list below it does not scroll. The window makes the change.
+        cx.simulate_event(ScrollEvent {
+            position: point(px(300.), px(400.)),
+            delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+            modifiers: gpui::Modifiers::command(),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            assert_eq!(v.top(), top);
+            assert!(v.zoom_at.take().is_some());
+            let (row, mut t) = (v.picked.unwrap().1, v.theme);
+            let screen = v.screen_of(row);
+            t.size.code *= 1.5;
+            t.size.code_row *= 1.5;
+            v.set_theme(t, cx);
+            assert!(v.split);
+            assert!((v.screen_of(row) - screen).abs() < 0.1);
+            // Too large for two columns.
+            t.size.code *= 3.;
+            t.size.code_row *= 3.;
+            v.set_theme(t, cx);
+            assert!(!v.split);
+        });
     }
 
     #[gpui::test]

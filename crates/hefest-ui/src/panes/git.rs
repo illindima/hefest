@@ -143,6 +143,8 @@ pub struct GitPane {
     composer: Option<Composer>,
     /// Typing goes to the commit box.
     composing: bool,
+    /// An agent is writing the message: what was in the box when it began.
+    writing: Option<String>,
     branches: Vec<Branch>,
     stashes: Vec<Stash>,
     worktrees: Vec<Worktree>,
@@ -387,6 +389,7 @@ impl GitPane {
                 self.composing = true;
                 PaneOutcome::Consumed
             }
+            (KeyCode::Char('w'), _) => self.write_message(),
             (KeyCode::Char('C'), _) => {
                 PaneOutcome::Request(Request::Git(GitRequest::LoadHeadMessage))
             }
@@ -464,6 +467,7 @@ impl GitPane {
             // can tell it from enter.
             KeyCode::Char('s') if m.ctrl || m.cmd => return self.commit(),
             KeyCode::Enter if m.ctrl || m.cmd || m.alt => return self.commit(),
+            KeyCode::Char('w') if m.alt => return self.write_message(),
             KeyCode::Enter => c.insert("\n"),
             KeyCode::Backspace => c.backspace(),
             KeyCode::Left => c.left(),
@@ -492,6 +496,36 @@ impl GitPane {
             }
             _ => return PaneOutcome::Ignored,
         }
+        PaneOutcome::Consumed
+    }
+
+    /// Has an agent write the message into the box, or stops the one that does.
+    fn write_message(&mut self) -> PaneOutcome {
+        if self.writing.take().is_some() {
+            return PaneOutcome::Request(Request::Git(GitRequest::StopWriting));
+        }
+        self.view = Some(View::Changes);
+        self.composing = true;
+        let c = self.composer.get_or_insert_default();
+        let (amend, note) = (c.amend, c.text.clone());
+        self.writing = Some(note.clone());
+        PaneOutcome::Request(Request::Git(GitRequest::WriteMessage { amend, note }))
+    }
+
+    fn written(&mut self, message: Option<String>) -> PaneOutcome {
+        let was = self.writing.take();
+        let (Some(was), Some(text), Some(c)) = (was, message, self.composer.as_mut()) else {
+            return PaneOutcome::Consumed;
+        };
+        if c.text != was {
+            return PaneOutcome::Action(Action::SetStatus {
+                text: "Kept what you wrote meanwhile; the agent's message is dropped".into(),
+                level: hefest_core::StatusLevel::Info,
+            });
+        }
+        // At the start, where the summary is seen.
+        c.cursor = 0;
+        c.text = text;
         PaneOutcome::Consumed
     }
 
@@ -544,7 +578,12 @@ impl GitPane {
         Line::from(vec![
             Span::styled(title, style),
             Span::styled(
-                format!("  {key} commit {} esc leave", ctx.glyphs.dot),
+                if self.writing.is_some() {
+                    format!("  an agent is writing… {} alt+w stop", ctx.glyphs.dot)
+                } else {
+                    let dot = ctx.glyphs.dot;
+                    format!("  {key} commit {dot} alt+w write it for me {dot} esc leave")
+                },
                 t.dimmed(),
             ),
         ])
@@ -628,12 +667,14 @@ impl GitPane {
             (
                 View::Changes,
                 Some(Row::File(Section::Staged, _) | Row::Header(Section::Staged, _)),
-            ) => "u unstage · enter diff · o open · c commit · shift+p push · tab views",
+            ) => {
+                "u unstage · enter diff · o open · c commit · w write the message · shift+p push · tab views"
+            }
             (View::Changes, Some(Row::File(Section::Conflicts, _))) => {
                 "enter resolve · o open · s mark resolved · tab views"
             }
             (View::Changes, _) => {
-                "s stage · d discard · enter diff · a stage all · c commit · f fetch · p pull · shift+p push · l history · tab views"
+                "s stage · d discard · enter diff · a stage all · c commit · w write the message · f fetch · p pull · shift+p push · l history · tab views"
             }
             (View::Branches, _) => "enter switch · n new · d delete · shift+d force · tab views",
             (View::Stashes, _) => "enter pop · a apply · d drop · n new stash · tab views",
@@ -1012,11 +1053,16 @@ impl Pane for GitPane {
                 self.rebuild();
             }
             PaneMsg::GitShowBranches => return self.set_view(View::Branches),
+            PaneMsg::GitWrite => return self.write_message(),
+            PaneMsg::GitWritten(message) => return self.written(message),
             PaneMsg::GitDone => self.working = false,
             PaneMsg::GitCommitted => {
                 self.working = false;
                 self.composer = None;
                 self.composing = false;
+                if self.writing.take().is_some() {
+                    return PaneOutcome::Request(Request::Git(GitRequest::StopWriting));
+                }
             }
             _ => return PaneOutcome::Ignored,
         }
@@ -1107,6 +1153,33 @@ mod tests {
             key(&mut p, "s"),
             PaneOutcome::Request(Request::Git(GitRequest::Stage(vec!["new.txt".into()])))
         );
+    }
+
+    #[test]
+    fn an_agent_writes_into_the_box() {
+        let mut p = GitPane::new();
+        p.on_message(status(vec![e("a.rs", Some(Change::Added), None)]));
+        let ask = |note: &str| {
+            PaneOutcome::Request(Request::Git(GitRequest::WriteMessage {
+                amend: false,
+                note: note.into(),
+            }))
+        };
+        assert_eq!(p.handle_key(Key::char('w')), ask(""));
+        p.on_message(PaneMsg::GitWritten(Some("Add a".into())));
+        assert_eq!(p.composer.as_ref().unwrap().text, "Add a");
+        // What is there already is a note for the agent, and typing meanwhile wins.
+        let again = || Key::new(KeyCode::Char('w'), hefest_core::Mods::ALT);
+        assert_eq!(p.handle_key(again()), ask("Add a"));
+        p.handle_key(Key::char('!'));
+        p.on_message(PaneMsg::GitWritten(Some("Other".into())));
+        assert_eq!(p.composer.as_ref().unwrap().text, "!Add a");
+        // The same key stops it, and what still comes is not taken.
+        p.handle_key(again());
+        let stop = PaneOutcome::Request(Request::Git(GitRequest::StopWriting));
+        assert_eq!(p.handle_key(again()), stop);
+        p.on_message(PaneMsg::GitWritten(Some("Late".into())));
+        assert_eq!(p.composer.as_ref().unwrap().text, "!Add a");
     }
 
     #[test]

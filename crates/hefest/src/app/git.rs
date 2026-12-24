@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use hefest_core::model::git::{
     Blame, BlameLine, Branch, Change, Commit, CommitInfo, Side, Stash, Status, Worktree,
@@ -21,7 +21,7 @@ use hefest_core::{
     StatusLevel,
 };
 use hefest_editor::review::ReviewFile;
-use hefest_git::{Repo, Version};
+use hefest_git::{Repo, Version, Writer};
 use hefest_sys::files::{LARGE, read};
 use hefest_ui::{DiffContent, GitInfo, GitRequest, LineMarks, PaneMsg};
 use tokio::sync::mpsc::UnboundedSender;
@@ -58,6 +58,18 @@ pub enum GitReply {
     HeadMessage {
         pane: PaneId,
         result: Result<Option<String>, String>,
+    },
+    /// What an agent is to describe in a commit message (`None`: nothing changed).
+    ToDescribe {
+        writer: Writer,
+        cancel: Arc<AtomicBool>,
+        pane: PaneId,
+        result: Result<Option<String>, String>,
+    },
+    Written {
+        cancel: Arc<AtomicBool>,
+        pane: PaneId,
+        result: Result<String, String>,
     },
     Blame {
         pane: PaneId,
@@ -136,6 +148,8 @@ pub struct GitService {
     status_again: bool,
     /// A network operation is running.
     network: bool,
+    /// Stops the agent that is writing a commit message.
+    writing: Option<Arc<AtomicBool>>,
     diff_targets: HashMap<PaneId, DiffTarget>,
     marks: HashMap<PathBuf, MarkState>,
 }
@@ -192,6 +206,13 @@ impl App {
 
     /// Looks for a repository at or above `root` (in the background).
     pub(super) fn discover_repo(&mut self, root: PathBuf) {
+        if let Some(cancel) = self.git.writing.take() {
+            // A message for the folder before.
+            cancel.store(true, Ordering::Relaxed);
+            for id in self.git_panes(PaneKind::Git) {
+                self.send_to(id, PaneMsg::GitWritten(None));
+            }
+        }
         self.git = GitService::default();
         self.dispatch(Action::SetGitSummary(None));
         let (tx, trusted) = (self.msg_tx.clone(), self.trusted == Some(true));
@@ -355,6 +376,47 @@ impl App {
                 Ok(None) => self.set_status("Nothing to amend: no commits yet", StatusLevel::Info),
                 Err(e) => self.set_status(e, StatusLevel::Error),
             },
+            GitReply::ToDescribe {
+                writer,
+                cancel,
+                pane,
+                result,
+            } => match result {
+                _ if cancel.load(Ordering::Relaxed) => {}
+                Ok(Some(changes)) => {
+                    let tx = self.msg_tx.clone();
+                    // Its own thread: this takes long, and other git work goes on.
+                    std::thread::spawn(move || {
+                        let result = writer.write(&changes, &cancel).map_err(err);
+                        send(
+                            &tx,
+                            GitReply::Written {
+                                cancel,
+                                pane,
+                                result,
+                            },
+                        );
+                    });
+                }
+                Ok(None) => self.not_written(pane, "Nothing has changed", StatusLevel::Info),
+                Err(e) => self.not_written(pane, &e, StatusLevel::Error),
+            },
+            GitReply::Written {
+                cancel,
+                pane,
+                result,
+            } => match result {
+                _ if cancel.load(Ordering::Relaxed) => {}
+                Ok(message) => {
+                    self.git.writing = None;
+                    self.set_status(
+                        "The message is written: read it, then commit",
+                        StatusLevel::Info,
+                    );
+                    self.send_to(pane, PaneMsg::GitWritten(Some(message)));
+                }
+                Err(e) => self.not_written(pane, &e, StatusLevel::Error),
+            },
             GitReply::Blame { pane, path, result } => match result {
                 Ok(blame) => {
                     let m = self.git.marks.entry(path).or_default();
@@ -474,6 +536,37 @@ impl App {
     // ---- commands ---------------------------------------------------------------------
 
     /// A git command from the palette, a key binding or a pane.
+    /// Has an agent write a commit message for the box in `pane`.
+    fn write_message(&mut self, pane: PaneId, amend: bool, note: String) {
+        let own = self.agents.dir.clone();
+        let own = own.unwrap_or_else(std::env::temp_dir);
+        let writer = match Writer::find(&self.state.config.agents, &own) {
+            Ok(w) if self.git.repo.is_some() => w,
+            Ok(_) => return self.not_written(pane, "Not a git repository", StatusLevel::Info),
+            Err(e) => return self.not_written(pane, &e, StatusLevel::Error),
+        };
+        self.set_status(
+            format!("{} is writing the message…", writer.name()),
+            StatusLevel::Info,
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(old) = self.git.writing.replace(cancel.clone()) {
+            old.store(true, Ordering::Relaxed);
+        }
+        self.on_worker(move |r| GitReply::ToDescribe {
+            writer,
+            cancel,
+            pane,
+            result: r.changes_to_describe(amend, &note).map_err(err),
+        });
+    }
+
+    fn not_written(&mut self, pane: PaneId, why: &str, level: StatusLevel) {
+        self.git.writing = None;
+        self.set_status(why.to_string(), level);
+        self.send_to(pane, PaneMsg::GitWritten(None));
+    }
+
     pub(super) fn git_command(&mut self, cmd: GitCommand) {
         match cmd {
             GitCommand::Refresh => {
@@ -496,6 +589,11 @@ impl App {
                             message: String::new(),
                         },
                     );
+                }
+            }
+            GitCommand::WriteMessage => {
+                if let Some(pane) = self.git_panes(PaneKind::Git).first().copied() {
+                    self.send_to(pane, PaneMsg::GitWrite);
                 }
             }
             GitCommand::Amend => {
@@ -617,6 +715,13 @@ impl App {
                 self.on_worker(move |r| {
                     GitReply::Committed(r.commit(&message, amend).map_err(err))
                 });
+            }
+            GitRequest::WriteMessage { amend, note } => self.write_message(pane, amend, note),
+            GitRequest::StopWriting => {
+                if let Some(cancel) = self.git.writing.take() {
+                    cancel.store(true, Ordering::Relaxed);
+                    self.set_status("Stopped writing the message", StatusLevel::Info);
+                }
             }
             GitRequest::LoadHeadMessage => {
                 self.on_worker(move |r| GitReply::HeadMessage {

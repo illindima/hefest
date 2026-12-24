@@ -33,7 +33,7 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
 | `hefest-editor` | domain | core, diff | documents, selections, undo tree, search, vim, line moves and comments (`lines.rs`), closing brackets (`pairs.rs`), syntax highlighting, the test at the cursor (`test_at.rs`), a changed file as it is read: folds, rows, colors (`review.rs`) |
 | `hefest-sys` | adapter | core | OS paths, terminal setup, capabilities, shells, process trees; the only crate with `cfg(windows)` |
 | `hefest-fs` | adapter | core | file index scan, watcher, project search |
-| `hefest-git` | adapter | core, diff, sys | a repository: status, diffs, staging, commits, branches, log, remotes |
+| `hefest-git` | adapter | core, diff, sys | a repository: status, diffs, staging, commits, branches, log, remotes; messages by an agent |
 | `hefest-term` | adapter | core, sys | PTYs (ConPTY on Windows), VT emulation, input encoding |
 | `hefest-store` | adapter | — | SQLite: each folder's last layout |
 | `hefest-brain` | adapter | core, sys | Markdown notes, retrieval, context packs, the MCP server |
@@ -279,6 +279,11 @@ A worked example, `ctrl+] v`:
 - **Blame** is of the file in `HEAD`, never of the one in the folder: git would run that through
   the filters the repository's settings name, so it works before a folder is trusted. Its lines
   are matched to the text in the editor (`Blame::of`), in the same job as the gutter marks.
+- **Commit messages by an agent.** `Repo::changes_to_describe` makes a text of the changes (cut
+  to a budget, secrets and lock files only named) and `Writer` gives it to `claude -p` or
+  `copilot` on stdin. The changes may talk to the agent, so it has no tools and runs in an empty
+  folder, where no settings, hooks or `CLAUDE.md` of the repository are found. Only its text
+  comes back, without control characters, into the message box.
 - **Gutter marks** compare each open document with its index version. The base text is
   re-read when the status changes; marks are recomputed off the UI thread whenever the
   document version changes (one job per file in flight).
@@ -387,7 +392,7 @@ template). Every key has a default, so a missing or empty file is valid; unknown
 become a warning in the status bar, and a broken file falls back to the defaults with a
 warning. The schema is `hefest_core::config::Config`: `ui`, `keymap`, `terminal`, `agents`,
 `brain`, `lsp`, `setup` and `app`. `app` is only for the app with its own window, which reads the file again when it
-changes; `config::mac::with_zoom` changes its one line there and keeps the comments.
+changes; `MacConfig::with_zooms` changes the lines of the two zooms there and keeps the comments.
 
 ### Setup
 

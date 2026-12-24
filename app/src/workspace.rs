@@ -131,6 +131,8 @@ pub struct Workspace {
     pub focus: FocusHandle,
     pub theme: Theme,
     pub subscriptions: Vec<Subscription>,
+    /// The zoom has just changed, and is about to be written to `config.yaml`.
+    pub keeping_zoom: Option<Task<()>>,
 }
 
 impl Focusable for Workspace {
@@ -271,6 +273,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             theme,
             subscriptions: vec![look, activation],
+            keeping_zoom: None,
         };
         this.keep_keeping(cx);
         this.follow_settings(window, cx);
@@ -1408,6 +1411,9 @@ impl Render for Workspace {
             ZoomIn => |this, w, cx| this.zoom_by(Some(true), w, cx);
             ZoomOut => |this, w, cx| this.zoom_by(Some(false), w, cx);
             ZoomReset => |this, w, cx| this.zoom_by(None, w, cx);
+            EditorZoomIn => |this, w, cx| this.zoom_editor(Some(true), w, cx);
+            EditorZoomOut => |this, w, cx| this.zoom_editor(Some(false), w, cx);
+            EditorZoomReset => |this, w, cx| this.zoom_editor(None, w, cx);
             CheckForUpdates => |this, w, cx| this.check_for_updates(w, cx);
             ToggleSidebar => |this, w, cx| {
                 if this.sidebar {
@@ -1459,6 +1465,7 @@ impl Render for Workspace {
             NoteFromSelection => |this, w, cx| this.note_from_selection(w, cx);
             CopyBrainContext => |this, _w, cx| this.copy_context(cx);
             Commit => |this, w, cx| this.commit(w, cx);
+            WriteMessage => |this, w, cx| this.write_message(w, cx);
             Amend => |this, w, cx| this.start_amend(w, cx);
             StageAll => |this, _w, cx| this.stage_all(true, cx);
             UnstageAll => |this, _w, cx| this.stage_all(false, cx);
@@ -1559,7 +1566,10 @@ impl Render for Workspace {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{
+        ClipboardItem, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+        point,
+    };
 
     /// A window with one file open and a letter typed into it.
     fn edited(name: &str, cx: &mut TestAppContext) -> (Entity<Workspace>, PathBuf) {
@@ -1788,12 +1798,26 @@ mod tests {
     fn zoom_resizes_text_and_stops_at_its_ends(cx: &mut TestAppContext) {
         let (view, _) = edited("zoom", cx);
         let mut cx = window(cx);
-        let text = |cx: &mut VisualTestContext| view.read_with(cx, |w, _| w.theme.size.text);
-        let normal = text(&mut cx);
+        let sizes = |cx: &mut VisualTestContext| view.read_with(cx, |w, _| w.theme.size);
+        let normal = sizes(&mut cx);
+        // In the editor: its code alone.
         cx.simulate_keystrokes("cmd-= cmd-=");
-        assert!(text(&mut cx) > normal);
+        let zoomed = sizes(&mut cx);
+        assert!(zoomed.code > normal.code);
+        assert_eq!(zoomed.text, normal.text);
+        cx.simulate_keystrokes("cmd-- cmd-- cmd--");
+        assert!(sizes(&mut cx).code < normal.code);
         cx.simulate_keystrokes("cmd-0");
-        assert_eq!(text(&mut cx), normal);
+        assert_eq!(sizes(&mut cx), normal);
+        // Anywhere else: all of the window.
+        cx.update(|window, cx| {
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes("cmd-= cmd-=");
+        assert!(sizes(&mut cx).text > normal.text);
+        cx.simulate_keystrokes("cmd-0");
+        assert_eq!(sizes(&mut cx), normal);
         for _ in 0..20 {
             cx.simulate_keystrokes("cmd--");
         }
@@ -1804,6 +1828,46 @@ mod tests {
             let editor = w.editors().next().unwrap();
             assert_eq!(editor.read(cx).size(), w.theme.size);
         });
+    }
+
+    #[gpui::test]
+    fn the_wheel_zooms_where_the_pointer_is(cx: &mut TestAppContext) {
+        let (view, _) = edited("wheel", cx);
+        let mut cx = window(cx);
+        let editor = view.read_with(&cx, |w, _| w.editor().unwrap().clone());
+        let text = "some line\n".repeat(400);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.simulate_keystrokes("cmd-v");
+        editor.update(&mut cx, |e, cx| {
+            e.go(200, 0, cx);
+        });
+        cx.run_until_parked();
+        let at = editor.read_with(&cx, |e, _| e.middle());
+        let line = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.line_at(at));
+        let size = |cx: &mut VisualTestContext| view.read_with(cx, |w, _| w.theme.size.code);
+        let (was, normal) = (line(&mut cx), size(&mut cx));
+        assert!(was > 100);
+        let mut wheel = |y: f32, modifiers: Modifiers| {
+            cx.simulate_event(ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Lines(point(0., y)),
+                modifiers,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            (line(&mut cx), size(&mut cx))
+        };
+        for _ in 0..4 {
+            wheel(3., Modifiers::command());
+        }
+        let (now, large) = wheel(3., Modifiers::command());
+        assert_eq!((now, large), (was, normal * 1.5));
+        for _ in 0..4 {
+            wheel(-3., Modifiers::command());
+        }
+        assert_eq!(wheel(-3., Modifiers::command()), (was, normal));
+        // Without the key it scrolls.
+        assert_eq!(wheel(-3., Modifiers::none()), (was + 3, normal));
     }
 
     #[gpui::test]

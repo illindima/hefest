@@ -10,6 +10,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
+use hefest_sys::caps;
 use hefest_sys::process::ProcessTree;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -191,6 +192,15 @@ impl Terminal {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "hefest");
+        for name in caps::COLOR_VARS {
+            match std::env::var_os(name) {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            }
+        }
+        if let Some(shared) = caps::wslenv(cmd.get_env("WSLENV")) {
+            cmd.env("WSLENV", shared);
+        }
         for (k, v) in &spawn.env {
             cmd.env(k, v);
         }

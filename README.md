@@ -96,6 +96,11 @@ of the same release: `Hefest.app` to `~/Applications` (one in `/Applications` is
 there), `Hefest.exe` to `%LOCALAPPDATA%\Programs\hefest\app`. `hefest update` updates both, and so does **Check for Updates…** in the app. Releases
 up to 0.3.0 have no app yet; [build it](app/README.md) instead.
 
+In the app, `cmd` (on Windows `ctrl`) with the mouse wheel, or with `+` and `-`, zooms code and
+diffs, and `cmd+0` puts them back. With the focus outside the code, the same keys zoom the whole
+window. Both are kept in `config.yaml` (`app.editor_zoom`, `app.zoom`). In a terminal, the text
+size belongs to the terminal.
+
 **Uninstall:** delete the `hefest` binary and the app; settings are in the folders `hefest --print-paths`
 lists, and the global brain in `~/.hefest`.
 
@@ -115,7 +120,7 @@ steps. The first five minutes:
 2. Start another one (`ctrl+] a` again), give each a task, and switch with `ctrl+] 1`…`9`.
    Their status shows on the tabs and pane titles; `ctrl+shift+a` lists them all.
 3. **`ctrl+g`** opens source control: `enter` on a file shows what the agent changed,
-   `s` stages, `c` writes the commit message (`ctrl+s` commits).
+   `s` stages, `c` opens the commit message (`ctrl+s` commits), `w` has an agent write it.
 4. **"Create a brain"** on the welcome screen (or in the palette, `ctrl+p`) gives this
    folder notes your agents use.
 5. **"Write a setup"** saves the tabs this folder should open with in `.hefest.yaml`.
@@ -523,6 +528,13 @@ git on `PATH`; your credential helper and SSH agent work as usual.
   `shift+c` amends. `f` fetch, `p` pull, `shift+p` push, `l` history, `tab` switches to
   branches (`enter` switches, `n` new, `d` delete) and stashes (`enter` pops, `a` applies,
   `d` drops, `n` stashes).
+- **A commit message by an agent**: `w` (`alt+w` in the message box; in the app, the star beside
+  the commit button) has Claude Code or Copilot CLI read what is staged, or everything if
+  nothing is, and write the message into the box. You read it, change it and commit. What is in
+  the box already is a note for the agent; the same key stops it. The changes go to that agent's
+  service as in any session with it, but files such as `.env` and keys are only named. It runs
+  without tools and outside your folder. `agents.commit` in `config.yaml` chooses the agent, and
+  `agents.commit_model` Claude Code's model (`haiku`).
 - **Diff**: the old file beside the new one where there is room; `v` switches to one column
   and back. Unchanged lines are folded: `enter` or a click opens a fold, `e` shows more
   lines around the change, `f` the whole file. `n` / `shift+n` go to the next / previous
@@ -556,6 +568,11 @@ hefest --print-paths
 hefest --startup-probe     # prints time to first frame
 HEFEST_LOG=debug hefest     # logs go to a file, never to the terminal
 ```
+
+**Agents without colors?** Claude Code draws none when `NO_COLOR` is set, or `FORCE_COLOR` is `0`;
+Hefest says so when the first agent starts. On Windows, look with `echo $env:NO_COLOR` and
+`echo $env:FORCE_COLOR` in PowerShell, remove the variable from your environment variables, and
+start Hefest from a new terminal.
 
 ### Setup
 

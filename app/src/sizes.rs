@@ -63,11 +63,14 @@ impl Sizes {
                 .max(8.)
         };
         let even = |x: f32| (x / 2.).round() * 2.;
-        let (text, files, code) = (
-            size(c.text_size),
-            size(c.explorer_size),
-            size(c.editor_size),
+        let (text, files) = (size(c.text_size), size(c.explorer_size));
+        let editor = c.editor_zoom.clamp(
+            *MacConfig::EDITOR_ZOOM.start(),
+            *MacConfig::EDITOR_ZOOM.end(),
         );
+        let code = (size(c.editor_size) * f32::from(editor) / 100.)
+            .round()
+            .max(6.);
         let small = (text - 1.).max(8.);
         let control = even(text * 2.15).max(24.);
         let button = even(text * 1.7).max(20.);
@@ -141,6 +144,21 @@ mod tests {
                 assert!(x >= 22. && x >= s.text * 1.5, "{zoom}");
             }
         }
+        // The editor's zoom is for code alone.
+        let (plain, large) = (
+            Sizes::default(),
+            Sizes::of(&MacConfig {
+                editor_zoom: 150,
+                ..Default::default()
+            }),
+        );
+        assert_eq!((plain.code, large.code, large.code_row), (12., 18., 28.));
+        let same = Sizes {
+            code: plain.code,
+            code_row: plain.code_row,
+            ..large
+        };
+        assert_eq!(same, plain);
         let c = MacConfig {
             code_font: " Fira Code ".into(),
             ..Default::default()

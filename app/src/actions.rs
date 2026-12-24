@@ -13,6 +13,9 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        EditorZoomIn,
+        EditorZoomOut,
+        EditorZoomReset,
         NewWindow,
         OpenFolder,
         OpenRecent,
@@ -86,6 +89,7 @@ actions!(
         NoteFromSelection,
         CopyBrainContext,
         Commit,
+        WriteMessage,
         Amend,
         StageAll,
         UnstageAll,
@@ -208,6 +212,15 @@ pub fn bind(cx: &mut App) {
         on("cmd-shift-[", PreviousTab, None),
         on("ctrl-cmd-f", ToggleFullScreen, None),
     ]);
+    // Where code is, these are for the code. The rest of the window has its own.
+    for place in ["Editor", "Diff"] {
+        cx.bind_keys([
+            on("cmd-=", EditorZoomIn, Some(place)),
+            on("cmd-+", EditorZoomIn, Some(place)),
+            on("cmd--", EditorZoomOut, Some(place)),
+            on("cmd-0", EditorZoomReset, Some(place)),
+        ]);
+    }
     let digits = [
         "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
     ];
@@ -303,6 +316,10 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Zoom Out", ZoomOut),
             MenuItem::action("Actual Size", ZoomReset),
             item(),
+            MenuItem::action("Zoom In Editor", EditorZoomIn),
+            MenuItem::action("Zoom Out Editor", EditorZoomOut),
+            MenuItem::action("Actual Size of Editor", EditorZoomReset),
+            item(),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),
         Menu::new("Go").items([
@@ -322,6 +339,7 @@ pub fn menus() -> Vec<Menu> {
         ]),
         Menu::new("Git").items([
             MenuItem::action("Commit", Commit),
+            MenuItem::action("Write Commit Message", WriteMessage),
             MenuItem::action("Change Last Commit", Amend),
             MenuItem::action("Stage All", StageAll),
             MenuItem::action("Unstage All", UnstageAll),

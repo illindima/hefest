@@ -150,6 +150,8 @@ commands! {
     "git.open", "Git: source control (status, stage, commit)" => Action::ToggleGit;
     "git.log", "Git: history" => Action::OpenLog;
     "git.commit", "Git: commit…" => Action::Git(GitCommand::Commit);
+    "git.write_message", "Git: write the commit message with an agent (again: stop)" =>
+        Action::Git(GitCommand::WriteMessage);
     "git.amend", "Git: amend last commit…" => Action::Git(GitCommand::Amend);
     "git.stage_all", "Git: stage all changes" => Action::Git(GitCommand::StageAll);
     "git.unstage_all", "Git: unstage all" => Action::Git(GitCommand::UnstageAll);

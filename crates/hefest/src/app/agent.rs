@@ -171,6 +171,11 @@ impl App {
         });
         match Terminal::spawn(spawn, INITIAL.0, INITIAL.1, notify) {
             Ok(t) => {
+                if self.agents.started.is_empty()
+                    && let Some(note) = hefest_sys::caps::no_colors_note()
+                {
+                    self.set_status(note, StatusLevel::Warn);
+                }
                 self.agents.started.insert(id, Instant::now());
                 self.send_to(id, PaneMsg::Terminal(Box::new(t)));
                 self.agent_status(id, AgentStatus::Starting, Some(String::new()), None);
