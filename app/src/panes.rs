@@ -12,6 +12,7 @@ use hefest_core::model::layout::{MAX_RATIO, MIN_RATIO, neighbor};
 use hefest_core::{Axis, Dir, Node, PaneId, Rect};
 
 use crate::actions::*;
+use crate::board::BoardView;
 use crate::diff_view::DiffView;
 use crate::editor_view::EditorView;
 use crate::log_view::LogView;
@@ -43,6 +44,7 @@ pub enum Item {
     Terminal(Entity<TerminalView>),
     Diff(Entity<DiffView>),
     Log(Entity<LogView>),
+    Board(Entity<BoardView>),
 }
 
 impl Item {
@@ -52,6 +54,7 @@ impl Item {
             Item::Terminal(v) => v.focus_handle(cx),
             Item::Diff(v) => v.focus_handle(cx),
             Item::Log(v) => v.focus_handle(cx),
+            Item::Board(v) => v.focus_handle(cx),
         }
     }
 
@@ -61,6 +64,7 @@ impl Item {
             Item::Terminal(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Diff(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Log(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
+            Item::Board(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
         }
     }
 
@@ -70,6 +74,7 @@ impl Item {
             Item::Terminal(v) => v.clone().into_any_element(),
             Item::Diff(v) => v.clone().into_any_element(),
             Item::Log(v) => v.clone().into_any_element(),
+            Item::Board(v) => v.clone().into_any_element(),
         }
     }
 }
@@ -568,6 +573,7 @@ impl Workspace {
             },
             Item::Diff(d) => (mark("branch"), d.read(cx).title(), false),
             Item::Log(_) => (mark("history"), "History".into(), false),
+            Item::Board(_) => (mark("split"), "Worktrees".into(), false),
         }
     }
 

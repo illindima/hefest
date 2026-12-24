@@ -68,6 +68,7 @@ impl App {
                 stale,
             } => self.brain_loaded(root, result, stale),
             AppMsg::Git(reply) => self.on_git(reply),
+            AppMsg::Trees(reply) => return self.on_trees(reply),
             AppMsg::NewRelease(version) => self.dispatch(Action::NewRelease(version)),
             AppMsg::Recent(list) => {
                 // Keep what was remembered meanwhile in front.

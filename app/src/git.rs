@@ -192,7 +192,10 @@ impl Workspace {
             move || Repo::discover_as(&root, trusted),
             |this, found, _, cx| {
                 match found {
-                    Ok(repo) => this.git.repo = repo.map(Arc::new),
+                    Ok(repo) => {
+                        this.git.repo = repo.map(Arc::new);
+                        this.remember_repo(cx);
+                    }
                     Err(e) => this.warn(format!("Git: {e}"), cx),
                 }
                 this.refresh_git(cx);
@@ -717,32 +720,6 @@ impl Workspace {
         ]
     }
 
-    pub fn pick_worktree(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.git_job(
-            Repo::worktrees,
-            |this, all, window, cx| {
-                let all = match all {
-                    Ok(all) => all,
-                    Err(e) => return this.warn(e.to_string(), cx),
-                };
-                let choices = all
-                    .into_iter()
-                    .filter(|w| !w.bare)
-                    .map(|w| {
-                        let title = w.branch.clone().unwrap_or(w.head);
-                        let path = w.path.clone();
-                        Choice::new("folder", title, move |_, _, cx| {
-                            crate::open_window(Some(path.clone()), cx);
-                        })
-                        .detail(w.path.display().to_string())
-                    })
-                    .collect();
-                this.open_picker("Open a worktree", Source::Choices(choices), window, cx);
-            },
-            cx,
-        );
-    }
-
     // ---- the network -------------------------------------------------------------------
 
     fn start_network(&mut self, what: &str, cx: &mut Context<Self>) -> bool {
@@ -863,7 +840,8 @@ impl Workspace {
     ) {
         let fits = |old: &DiffTarget| match (old, &target) {
             (DiffTarget::File { .. }, DiffTarget::File { .. })
-            | (DiffTarget::Commit(_), DiffTarget::Commit(_)) => true,
+            | (DiffTarget::Commit(_), DiffTarget::Commit(_))
+            | (DiffTarget::Tree(_), DiffTarget::Tree(_)) => true,
             (a, b) => a == b,
         };
         let open = self.items().find_map(|i| match i {
@@ -895,8 +873,12 @@ impl Workspace {
     fn load_diff(&mut self, view: &Entity<DiffView>, cx: &mut Context<Self>) {
         let (target, view) = (view.read(cx).target.clone(), view.clone());
         let asked = target.clone();
+        if let DiffTarget::Tree(folder) = target {
+            return self.load_tree_diff(folder, view, cx);
+        }
         self.git_job(
             move |r| match target {
+                DiffTarget::Tree(_) => Content::Loading,
                 DiffTarget::File { path, staged } => {
                     let side = if staged { Side::Staged } else { Side::Unstaged };
                     match r.diff_file(&path, side, hefest_diff::DEFAULT_CONTEXT) {
@@ -932,6 +914,48 @@ impl Workspace {
             },
             cx,
         );
+    }
+
+    /// Of any worktree: it need not be in the repository that is open.
+    fn load_tree_diff(&mut self, folder: PathBuf, view: Entity<DiffView>, cx: &mut Context<Self>) {
+        let asked = DiffTarget::Tree(folder.clone());
+        self.job(
+            // Looking is all this does, for which nobody has to be trusted.
+            move || match Repo::discover_as(&folder, false).map(|r| r.map(|r| r.tree_diff())) {
+                Ok(Some(Ok(d))) if d.files.is_empty() => {
+                    Content::Error(format!("{}: nothing has changed", d.title))
+                }
+                Ok(Some(Ok(d))) => Content::Commit {
+                    message: d.title,
+                    files: ReviewFile::of_commit(d.files),
+                },
+                Ok(Some(Err(e))) | Err(e) => Content::Error(e.to_string()),
+                Ok(None) => Content::Error("The worktree is not there any more".into()),
+            },
+            move |_, content, _, cx| {
+                view.update(cx, |v, cx| {
+                    if v.target == asked {
+                        v.show(content, cx);
+                    }
+                });
+            },
+            cx,
+        );
+    }
+
+    /// These worktrees are not as they were: their diffs that are open follow.
+    pub fn reload_tree_diffs(&mut self, changed: &[PathBuf], cx: &mut Context<Self>) {
+        let is_it = |t: &DiffTarget| matches!(t, DiffTarget::Tree(p) if changed.contains(p));
+        let open: Vec<_> = self
+            .items()
+            .filter_map(|i| match i {
+                Item::Diff(d) if is_it(&d.read(cx).target) => Some(d.clone()),
+                _ => None,
+            })
+            .collect();
+        for d in open {
+            self.load_diff(&d, cx);
+        }
     }
 
     /// As it was last chosen in a diff, else as configured.
@@ -1023,8 +1047,11 @@ impl Workspace {
                 self.restyle_diffs(cx);
             }
             DiffEvent::Open(path, line) => {
-                if let Some(repo) = &self.git.repo {
-                    let path = repo.abs(path);
+                let tree = match &view.read(cx).target {
+                    DiffTarget::Tree(folder) => Some(folder.join(path)),
+                    _ => None,
+                };
+                if let Some(path) = tree.or_else(|| Some(self.git.repo.as_ref()?.abs(path))) {
                     self.push_nav(cx);
                     self.open_at(&path, *line, 0, window, cx);
                 }
@@ -1363,7 +1390,7 @@ impl Workspace {
                             p == path && *staged == (part == Part::Staged)
                         }
                         DiffTarget::Conflicts(p) => p == path && part == Part::Conflicts,
-                        DiffTarget::Commit(_) => false,
+                        DiffTarget::Commit(_) | DiffTarget::Tree(_) => false,
                     },
                     _ => false,
                 };
@@ -1475,9 +1502,10 @@ impl Workspace {
                 w.stash(window, cx)
             }),
             Choice::new("up", "Stashes…", |w, window, cx| w.pick_stash(window, cx)),
-            Choice::new("folder", "Worktrees…", |w, window, cx| {
-                w.pick_worktree(window, cx);
-            }),
+            Choice::new("split", "Worktrees", |w, window, cx| {
+                w.open_board(window, cx)
+            })
+            .hint("⌥⌘W"),
         ]
     }
 

@@ -30,6 +30,10 @@ impl App {
                     if kind == PaneKind::Agent {
                         self.start_agent(id);
                     }
+                    if kind == PaneKind::Worktrees {
+                        self.show_trees();
+                        self.look_at_trees();
+                    }
                     if self.indexed && matches!(kind, PaneKind::FileTree | PaneKind::Search) {
                         self.send_to(id, PaneMsg::Index(self.index.clone()));
                     }
@@ -58,6 +62,7 @@ impl App {
                 Effect::StartTask(task) => self.start_task(task),
                 Effect::RunAgain(pane) => self.run_again(pane),
                 Effect::AttachToAgent => self.attach_to_agent(),
+                Effect::Tree(command) => self.tree_command(command),
                 Effect::CreateBrain => self.create_brain(),
                 Effect::Notify { title, body } => self.notify(&title, &body),
                 Effect::NoteFromSelection => self.note_from_selection(),

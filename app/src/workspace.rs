@@ -593,6 +593,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The system's own dialog, which a script cannot press.
+        #[cfg(feature = "drive")]
+        if crate::drive::says_yes(question, detail) {
+            cx.defer_in(window, then);
+            return;
+        }
         let answers = [yes, "Cancel"];
         let answer = window.prompt(PromptLevel::Warning, question, Some(detail), &answers, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -1018,8 +1024,11 @@ impl Workspace {
                     self.git.forget(id);
                 }
             }
-            Item::Terminal(v) => self.agents.forget(v),
-            Item::Diff(_) | Item::Log(_) => {}
+            Item::Terminal(v) => {
+                self.agents.forget(v);
+                self.tell_board(cx);
+            }
+            Item::Diff(_) | Item::Log(_) | Item::Board(_) => {}
         }
     }
 
@@ -1067,9 +1076,24 @@ impl Workspace {
     }
 
     fn new_terminal_in(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let home = self.home();
+        self.shell_in(home, pane, window, cx);
+    }
+
+    pub fn terminal_in(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.shell_in(folder, DOCK, window, cx);
+    }
+
+    fn shell_in(
+        &mut self,
+        folder: PathBuf,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let shells = hefest_sys::shells::shell_profiles();
         let wanted = hefest_sys::shells::find_profile(&shells, &self.config.terminal.shell);
-        let spawn = terminal_view::shell(wanted, self.home());
+        let spawn = terminal_view::shell(wanted, folder);
         self.add_terminal(spawn, pane, window, cx);
     }
 
@@ -1477,7 +1501,7 @@ impl Render for Workspace {
             DeleteBranch => |this, w, cx| this.delete_branch(w, cx);
             Stash => |this, w, cx| this.stash(w, cx);
             Stashes => |this, w, cx| this.pick_stash(w, cx);
-            Worktrees => |this, w, cx| this.pick_worktree(w, cx);
+            Worktrees => |this, w, cx| this.open_board(w, cx);
             History => |this, w, cx| this.open_history(w, cx);
             CloneRepo => |this, w, cx| this.clone_repo(w, cx);
             RefreshGit => |this, _w, cx| this.refresh_git(cx);

@@ -23,7 +23,7 @@ use ratatui::layout::{Position, Rect};
 
 use crate::panes::{
     AgentsPane, BrainPane, DiffPane, EditorPane, FileTreePane, GitPane, HelpPane, LogPane,
-    ScratchPane, SearchPane, TerminalPane, WelcomePane,
+    ScratchPane, SearchPane, TerminalPane, WelcomePane, WorktreesPane,
 };
 use crate::theme::{Glyphs, Theme};
 
@@ -153,6 +153,12 @@ pub enum DiffContent {
         message: String,
         files: Vec<ReviewFile>,
     },
+    /// All that the worktree in `folder` changed.
+    Tree {
+        folder: PathBuf,
+        title: String,
+        files: Vec<ReviewFile>,
+    },
     Conflicts {
         path: String,
         text: String,
@@ -230,6 +236,11 @@ pub enum PaneMsg {
     GitWrite,
     /// The agent's message; `None`: there is none.
     GitWritten(Option<String>),
+    /// The worktrees view: every repository, and the folder that is open.
+    Trees {
+        repos: Arc<Vec<crate::panes::RepoView>>,
+        here: PathBuf,
+    },
     /// A git operation finished (successfully or not): clears "working" state.
     GitDone,
     /// A commit went through: the message box closes.
@@ -479,6 +490,7 @@ impl Panes {
             PaneKind::Terminal => Box::new(TerminalPane::new(self.copy_on_select)),
             PaneKind::Agent => Box::new(TerminalPane::agent(self.copy_on_select)),
             PaneKind::Agents => Box::new(AgentsPane::new()),
+            PaneKind::Worktrees => Box::new(WorktreesPane::new()),
             PaneKind::Brain => Box::new(BrainPane::new()),
         }
     }

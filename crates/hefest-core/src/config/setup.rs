@@ -109,6 +109,7 @@ fn named(name: &str) -> Result<View, String> {
         "history" | "log" => PaneKind::Log,
         "search" => PaneKind::Search,
         "agents" => PaneKind::Agents,
+        "worktrees" => PaneKind::Worktrees,
         "brain" => PaneKind::Brain,
         "welcome" => PaneKind::Welcome,
         "help" => PaneKind::Help,
@@ -121,8 +122,8 @@ fn named(name: &str) -> Result<View, String> {
         "claude" | "copilot" => return Ok(View::Agent(name.to_string())),
         other => {
             return Err(format!(
-                "unknown view `{other}` (files, git, history, search, agents, brain, welcome, \
-                 help, terminal, claude, copilot, or editor:/terminal:/agent: with options)"
+                "unknown view `{other}` (files, git, history, search, agents, worktrees, brain, \
+                 welcome, help, terminal, claude, copilot, or editor:/terminal:/agent: with options)"
             ));
         }
     };
@@ -263,6 +264,7 @@ impl Builder {
                         name: format!("{program} {n}"),
                         program,
                         session: None,
+                        folder: None,
                     },
                 ));
                 PaneKind::Agent

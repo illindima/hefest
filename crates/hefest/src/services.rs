@@ -108,6 +108,7 @@ pub enum AppMsg {
         stale: std::collections::HashMap<String, Vec<String>>,
     },
     Git(crate::app::git::GitReply),
+    Trees(crate::app::trees::TreesReply),
     /// Recently opened workspaces were read from disk.
     Recent(Vec<PathBuf>),
     /// A newer Hefest release is out.

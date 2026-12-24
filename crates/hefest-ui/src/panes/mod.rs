@@ -13,6 +13,7 @@ mod scratch;
 mod search;
 mod terminal;
 mod welcome;
+mod worktrees;
 
 pub use agents::AgentsPane;
 pub(crate) use agents::status_style;
@@ -27,6 +28,7 @@ pub use scratch::ScratchPane;
 pub use search::SearchPane;
 pub use terminal::TerminalPane;
 pub use welcome::WelcomePane;
+pub use worktrees::{RepoView, WorktreesPane};
 
 use hefest_core::AppState;
 

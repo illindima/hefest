@@ -61,6 +61,8 @@ impl App {
             InputEvent::Paste(text) => {
                 if self.state.palette().is_some() {
                     self.dispatch(Action::PalettePaste(text));
+                } else if matches!(self.state.mode, Mode::Prompt(_)) {
+                    self.dispatch(Action::PromptPaste(text));
                 } else if self.state.mode == Mode::Finder {
                     if let Some(f) = self.finder.as_mut() {
                         f.paste(&text);

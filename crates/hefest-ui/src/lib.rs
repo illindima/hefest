@@ -14,6 +14,6 @@ pub use pane::{
     Attachment, DiffContent, GitInfo, GitRequest, LineMarks, Pane, PaneMsg, PaneOutcome,
     PaneStatus, Panes, RenderCtx, Request, SharedClipboard, Wish,
 };
-pub use panes::BrainRequest;
+pub use panes::{BrainRequest, RepoView};
 pub use theme::{Glyphs, Theme};
 pub use view::{FrameLayout, Overlay, chrome_areas, render, render_with};

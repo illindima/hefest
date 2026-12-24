@@ -1,5 +1,5 @@
-//! New versions of the app. Hefest looks once a day (`ui.check_updates`) and when asked, and
-//! says so in the title bar. Updating also updates the `hefest` command, which is the same
+//! New versions of the app. Hefest looks when a window opens, once a day while it stays open
+//! (`ui.check_updates`) and when asked, and says so in the title bar. Updating also updates the `hefest` command, which is the same
 //! product; `hefest update` does the same from a terminal.
 
 use std::path::PathBuf;
@@ -29,6 +29,10 @@ pub struct Updates {
     pub state: Update,
     /// The bundle this runs from. A program started otherwise is not updated.
     bundle: Option<PathBuf>,
+    /// Where the last answer is kept; none when Hefest is not to look by itself.
+    file: Option<PathBuf>,
+    /// It is looking by itself.
+    looking: bool,
     /// The user asked, and waits for the answer.
     asked: bool,
 }
@@ -38,33 +42,58 @@ impl Global for Updates {}
 pub fn start(paths: Option<&hefest_sys::Paths>, look: bool, cx: &mut App) {
     let bundle = app::own();
     let file = paths.map(|p| p.state_dir.join("update.json"));
-    let on = look && bundle.is_some();
+    let file = file.filter(|_| look && bundle.is_some());
+    let on = file.is_some();
     cx.set_global(Updates {
         state: Update::None,
         bundle,
+        file,
+        looking: false,
         asked: false,
     });
-    let Some(file) = file.filter(|_| on) else {
+    if !on {
         return;
-    };
+    }
+    // The app may stay open for weeks.
     cx.spawn(async move |cx| {
         loop {
-            let file = file.clone();
-            let look = async move {
-                let new = hefest_update::newer_release(&file, VERSION)?;
-                // Releases up to 0.3.0 came without the app.
-                app::in_release(&new).ok()?.then_some(new)
-            };
-            let new = cx.background_executor().spawn(look).await;
-            cx.update(|cx| {
-                cx.update_global::<Updates, _>(|u, _| {
-                    if let (Some(new), Update::None | Update::Available(_)) = (new, &u.state) {
-                        u.state = Update::Available(new);
-                    }
-                });
-            });
             cx.background_executor().timer(LOOK).await;
+            cx.update(|cx| look_quietly(hefest_update::CHECK_EVERY, cx));
         }
+    })
+    .detach();
+}
+
+/// A window opens, the first one or another: a good moment to look.
+pub fn opened(cx: &mut App) {
+    look_quietly(Duration::ZERO, cx);
+}
+
+/// Looks in the background, unless the last answer is younger than `keep`. Only a new version
+/// is told. Windows that open together look once.
+fn look_quietly(keep: Duration, cx: &mut App) {
+    let Some(updates) = cx.try_global::<Updates>().filter(|u| !u.looking) else {
+        return;
+    };
+    let Some(file) = updates.file.clone() else {
+        return;
+    };
+    cx.update_global::<Updates, _>(|u, _| u.looking = true);
+    let look = cx.background_executor().spawn(async move {
+        let new = hefest_update::newer_release(&file, VERSION, keep)?;
+        // Releases up to 0.3.0 came without the app.
+        app::in_release(&new).ok()?.then_some(new)
+    });
+    cx.spawn(async move |cx| {
+        let new = look.await;
+        cx.update(|cx| {
+            cx.update_global::<Updates, _>(|u, _| {
+                u.looking = false;
+                if let (Some(new), Update::None | Update::Available(_)) = (new, &u.state) {
+                    u.state = Update::Available(new);
+                }
+            });
+        });
     })
     .detach();
 }

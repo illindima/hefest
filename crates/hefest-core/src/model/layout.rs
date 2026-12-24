@@ -32,6 +32,8 @@ pub enum PaneKind {
     Agent,
     /// Every agent pane with what it is doing.
     Agents,
+    /// The worktrees of the repositories the user works with.
+    Worktrees,
     /// The second brain: notes, search, the inbox of proposed notes.
     Brain,
 }
@@ -51,6 +53,7 @@ impl PaneKind {
             PaneKind::Terminal => "Terminal",
             PaneKind::Agent => "Agent",
             PaneKind::Agents => "Agents",
+            PaneKind::Worktrees => "Worktrees",
             PaneKind::Brain => "Brain",
         }
     }

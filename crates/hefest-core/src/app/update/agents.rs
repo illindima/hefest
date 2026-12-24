@@ -1,5 +1,7 @@
 //! Agent panes: where a new one goes, and what its status changes do.
 
+use std::path::PathBuf;
+
 use crate::app::action::Effect;
 use crate::app::state::{AppState, StatusLevel};
 use crate::model::agent::{AgentInfo, AgentStatus};
@@ -12,10 +14,9 @@ use super::panes::{focus, focus_main, split};
 pub(super) fn new_agent(
     state: &mut AppState,
     program: Option<std::borrow::Cow<'static, str>>,
+    folder: Option<PathBuf>,
     fx: &mut Vec<Effect>,
 ) {
-    let panes = &state.panes;
-    state.agents.retain(|id, _| panes.contains_key(id));
     let program = program
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
@@ -45,9 +46,10 @@ pub(super) fn new_agent(
                 !state.agents.values().any(|a| a.name == name)
             })
             .unwrap_or(1);
-        state
-            .agents
-            .insert(id, AgentInfo::new(&program, format!("{program} {n}")));
+        let mut info = AgentInfo::new(&program, format!("{program} {n}"));
+        let open = state.folder.as_ref().map(|f| &f.root);
+        info.folder = folder.filter(|f| Some(f) != open);
+        state.agents.insert(id, info);
     }
 }
 

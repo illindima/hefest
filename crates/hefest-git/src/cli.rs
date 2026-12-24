@@ -30,6 +30,10 @@ const READS: &[&[&str]] = &[
     &["show"],
     &["for-each-ref"],
     &["rev-parse"],
+    &["rev-list"],
+    &["merge-base"],
+    // Two trees, never the folder: nothing the repository names is run.
+    &["diff-tree"],
     &["remote"],
     &["stash", "list"],
     &["worktree", "list"],

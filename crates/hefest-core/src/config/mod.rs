@@ -242,7 +242,7 @@ pub struct UiConfig {
     pub mouse: bool,
     /// Upper bound on frames per second; input is coalesced into at most this many frames.
     pub max_fps: u16,
-    /// Look for a new Hefest release once a day (one request to github.com).
+    /// Look for a new Hefest release at every start (one request to github.com).
     pub check_updates: bool,
 }
 
@@ -354,7 +354,7 @@ ui:
   tabs: large          # large (number, name, agents' status) | compact (one line)
   mouse: true          # click to focus panes and tabs
   max_fps: 60
-  check_updates: true  # look for a new release once a day; `hefest update` installs it
+  check_updates: true  # look for a new release at every start; `hefest update` installs it
 
 app:                   # the app with its own window; a saved change shows at once
   theme: auto          # auto (follows the system) | dark | light

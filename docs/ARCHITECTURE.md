@@ -98,7 +98,7 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
 | `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `fake` (an in-process server for tests) |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
-| `hefest-update` | `lib` (the newest release, asked once a day and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening) |
+| `hefest-update` | `lib` (the newest release, asked at every start, once a day while the app stays open, and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening) |
 
 ### hefest-ui
 
@@ -108,7 +108,7 @@ view/            the frame: tab bar, panes, status bar, overlays
   tabs.rs leader.rs panes.rs status.rs overlays.rs
 pane.rs          the Pane trait, PaneOutcome, Request, PaneMsg
 panes/           one file per pane: editor, file_tree, search, git, diff, log, terminal,
-                 agents, brain, welcome, help, scratch
+                 agents, worktrees, brain, welcome, help, scratch
 finder.rs find.rs  the go-to-file and Find in Files overlays
 theme.rs         colours and glyph sets
 ```
@@ -130,7 +130,7 @@ app/
   effects.rs     run_effects: one arm per Effect
   events.rs      AppMsg and PaneOutcome handling, status timeouts
   session.rs     the folder's saved layout, and its setup
-  agent.rs term.rs git.rs brain.rs find.rs nav.rs   one service each
+  agent.rs term.rs git.rs trees.rs brain.rs find.rs nav.rs   one service each
   lsp.rs files.rs                                  language servers; file operations
   assist.rs        suggestions while typing, what a name is (key or resting pointer)
   tasks.rs         running, testing and building projects in a terminal
@@ -270,6 +270,12 @@ A worked example, `ctrl+] v`:
   `HEAD`, refs and operation files into one signal per batch, and ignores lock files and
   objects), by terminal focus and after operations. Network operations run on the blocking
   pool, one at a time, streaming progress lines into `GitSummary.busy`.
+- **Worktrees** (`hefest_git::Trees`, shown by `hefest/src/app/trees.rs` and `app/src/board.rs`):
+  the repositories are listed in `<data>/repos.json` (`hefest_sys::repos`). While the view is
+  seen, each is looked at every 2.5 s in a job of its own that is skipped while the last one still
+  runs; what follows from two commits is remembered. Looking uses only the git commands allowed
+  in untrusted folders. An agent belongs to the innermost worktree around its folder
+  (`home_of`); `AgentInfo::folder` is set when that is not the folder that is open.
 - **Panes stay I/O-free.** The Source Control, Diff and History panes return
   `Request::Git(GitRequest)`; results come back as `PaneMsg`s (`GitStatus`, `GitRefs`,
   `Diff`, `LogPage`, `Marks`, `Blame`). The reducer only decides where panes go

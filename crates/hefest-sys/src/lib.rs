@@ -7,6 +7,7 @@ pub mod files;
 pub mod input;
 pub mod paths;
 pub mod process;
+pub mod repos;
 pub mod shells;
 pub mod terminal;
 pub mod trust;

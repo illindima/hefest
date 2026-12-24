@@ -284,9 +284,9 @@ impl Workspace {
         ];
         if self.git.repo.is_some() {
             let worktrees = |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                w.pick_worktree(window, cx);
+                w.open_board(window, cx);
             };
-            menu.push(Choice::new("branch", "Worktrees…", worktrees));
+            menu.push(Choice::new("split", "Worktrees", worktrees));
         }
         let others = self
             .recent
@@ -488,7 +488,7 @@ impl Workspace {
                 DiffTarget::File { path, .. } | DiffTarget::Conflicts(path) => {
                     Some(self.path_shown(path))
                 }
-                DiffTarget::Commit(_) => None,
+                DiffTarget::Commit(_) | DiffTarget::Tree(_) => None,
             },
             _ => None,
         }

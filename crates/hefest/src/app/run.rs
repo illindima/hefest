@@ -63,6 +63,7 @@ where
             app.status_deadline.map(|(t, _)| t),
             app.sessions.next_autosave,
             app.agents.next_poll,
+            app.trees.next_look,
             app.rest.map(|r| r.0),
         ]
         .into_iter()
@@ -100,6 +101,9 @@ where
                 }
                 if app.agents.next_poll.is_some_and(|t| Instant::now() >= t) {
                     dirty |= app.poll_agents();
+                }
+                if app.trees.next_look.is_some_and(|t| Instant::now() >= t) {
+                    app.look_at_trees();
                 }
                 if app.rest.is_some_and(|r| Instant::now() >= r.0) {
                     dirty |= app.pointer_rests();

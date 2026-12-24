@@ -104,6 +104,7 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     // The main views, by the same letters as their own keys.
     ("ctrl+] t", "terminal.new"),
     ("ctrl+] g", "git.open"),
+    ("ctrl+] w", "worktrees.open"),
     ("ctrl+] e", "filetree.toggle"),
     ("ctrl+] b", "brain.open"),
     ("ctrl+] f", "file.find"),

@@ -3,7 +3,7 @@
 //! pane, makes a project brain on request, and gives Claude Code the brain's MCP tools.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use hefest_brain::store::{self, Dirs};
@@ -40,18 +40,22 @@ impl App {
     }
 
     pub(super) fn brain_dirs(&self) -> Option<Dirs> {
-        let global = self.brain.global.as_ref()?;
-        Some(Dirs::new(Some(self.index.root()), global))
+        self.brain_dirs_of(self.index.root())
     }
 
-    /// For Claude Code: an `--mcp-config` file that starts `hefest mcp` here.
-    pub(super) fn mcp_config(&self) -> Option<PathBuf> {
+    /// For work in `root`, which may be another worktree or repository.
+    pub(super) fn brain_dirs_of(&self, root: &Path) -> Option<Dirs> {
+        let global = self.brain.global.as_ref()?;
+        Some(Dirs::new(Some(root), global))
+    }
+
+    /// For Claude Code: an `--mcp-config` file that starts `hefest mcp` for `root`.
+    pub(super) fn mcp_config(&self, root: &Path) -> Option<PathBuf> {
         if !self.state.config.brain.mcp || self.brain.global.is_none() {
             return None;
         }
         let dir = self.agents.dir.as_ref()?;
         let exe = std::env::current_exe().ok()?;
-        let root = self.index.root();
         let path = dir.join(format!("mcp-{}.json", store::project_key(root)));
         let json = hefest_brain::mcp::client_config(&exe, root).to_string();
         std::fs::create_dir_all(dir)

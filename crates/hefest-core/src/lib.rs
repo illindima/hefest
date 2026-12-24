@@ -13,7 +13,7 @@ pub mod config;
 pub mod model;
 pub mod plugin;
 
-pub use app::action::{Action, Effect, GitCommand, PaneCommand};
+pub use app::action::{Action, Effect, GitCommand, PaneCommand, TreeCommand};
 pub use app::choose::{Choice, Choose};
 pub use app::command::{COMMANDS, Command};
 pub use app::keymap::Keymap;

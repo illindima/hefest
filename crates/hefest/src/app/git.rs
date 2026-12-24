@@ -154,6 +154,12 @@ pub struct GitService {
 }
 
 impl GitService {
+    /// What the diff panes show.
+    pub fn diffs(&self) -> Vec<(PaneId, DiffTarget)> {
+        let all = self.diff_targets.iter();
+        all.map(|(id, t)| (*id, t.clone())).collect()
+    }
+
     pub fn info(&self) -> Option<GitInfo> {
         Some(GitInfo {
             workdir: self.repo.as_ref()?.workdir().to_path_buf(),
@@ -275,6 +281,8 @@ impl App {
             GitReply::Repo(repo) => {
                 self.git.repo = repo;
                 self.git.discovered = true;
+                self.remember_repo();
+                self.look_at_trees();
                 let none = self.git.repo.is_none();
                 if none {
                     for id in self.git_panes(PaneKind::Git) {
@@ -430,7 +438,10 @@ impl App {
             },
             GitReply::Diff { pane, content } => {
                 if let Some(repo) = &self.git.repo {
-                    let workdir = repo.workdir().to_path_buf();
+                    let workdir = match &content {
+                        DiffContent::Tree { folder, .. } => folder.clone(),
+                        _ => repo.workdir().to_path_buf(),
+                    };
                     let place = self.git.diff_targets.get(&pane).and_then(|target| {
                         let all = self.git.status.as_ref()?.diffs();
                         Some((all.iter().position(|d| d == target)? + 1, all.len()))
@@ -828,6 +839,9 @@ impl App {
             self.git.diff_targets.insert(pane, target.clone());
             target
         };
+        if let DiffTarget::Tree(folder) = target {
+            return self.show_tree_diff(pane, folder);
+        }
         self.on_worker(move |r| {
             let content = match target {
                 DiffTarget::File { path, staged } => {
@@ -848,6 +862,7 @@ impl App {
                     },
                     Err(e) => DiffContent::Error(e.to_string()),
                 },
+                DiffTarget::Tree(_) => DiffContent::Error(String::new()),
                 DiffTarget::Conflicts(path) => match r.read(&path, Version::Worktree) {
                     Ok(Some(bytes)) => DiffContent::Conflicts {
                         text: String::from_utf8_lossy(&bytes).into_owned(),
@@ -1060,6 +1075,8 @@ impl App {
             | PromptKind::DeletePath { .. }) => self.file_op(kind, text),
             PromptKind::TerminalShell => self.new_terminal_with(text),
             PromptKind::AgentName => self.new_agent_named(text),
+            PromptKind::NewTree { root } => self.new_tree(root, text),
+            PromptKind::AddRepo => self.add_repo(&text),
             PromptKind::OpenFolder => {
                 let path = self.index.root().join(expand_home(&text));
                 match dunce::canonicalize(&path) {

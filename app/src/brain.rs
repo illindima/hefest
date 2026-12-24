@@ -2,7 +2,7 @@
 //! meaning, written from code, moved, and handed to agents.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use gpui::{
@@ -91,6 +91,12 @@ impl Workspace {
     pub fn brain_dirs(&self) -> Option<Dirs> {
         let global = self.brain.global.as_ref()?;
         Some(Dirs::new(self.root.as_deref(), global))
+    }
+
+    /// For work in `root`, which may be another worktree or repository.
+    pub fn brain_dirs_of(&self, root: &Path) -> Option<Dirs> {
+        let global = self.brain.global.as_ref()?;
+        Some(Dirs::new(Some(root), global))
     }
 
     /// Reads and indexes the notes again, off the main thread.

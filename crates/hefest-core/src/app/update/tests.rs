@@ -1000,3 +1000,23 @@ fn a_task_keeps_its_terminal_and_f5_there_runs_it_again() {
     assert_ne!(s.focused(), first);
     assert_consistent(&s);
 }
+
+#[test]
+fn an_agent_goes_with_its_pane_and_remembers_another_folder() {
+    let mut s = st();
+    let folder = PathBuf::from("/a/app.worktrees/fix");
+    let start = Action::AgentIn {
+        program: "claude".into(),
+        folder: folder.clone(),
+    };
+    update(&mut s, start);
+    let id = s.focused();
+    assert_eq!(s.agents[&id].folder.as_ref(), Some(&folder));
+    // It works there again after a restart.
+    let snap = s.snapshot();
+    let mut again = st();
+    update(&mut again, Action::ApplyLayout(snap));
+    assert_eq!(again.agents[&id].folder.as_ref(), Some(&folder));
+    update(&mut s, Action::ClosePane);
+    assert!(s.agents.is_empty());
+}

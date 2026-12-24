@@ -12,12 +12,14 @@ mod log;
 mod ops;
 mod refs;
 mod status;
+mod trees;
 
 pub use cli::Cli;
 pub use describe::Writer;
 pub use log::parse_log;
 pub use refs::{clone, clone_dir_name, parse_blame, parse_branches, parse_worktrees};
 pub use status::parse_porcelain_v2;
+pub use trees::{TreeDiff, Trees};
 
 use std::path::{Path, PathBuf};
 

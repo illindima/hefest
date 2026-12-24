@@ -113,6 +113,7 @@ pub(super) fn short_label(cmd: &hefest_core::Command) -> String {
         "agent.attach" => "send selection",
         "terminal.new" => "terminal",
         "git.open" => "git",
+        "worktrees.open" => "worktrees",
         "filetree.toggle" => "files",
         "brain.open" => "brain",
         "file.find" => "open file",

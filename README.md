@@ -84,7 +84,7 @@ Windows Terminal. Others work, with a few `ctrl+shift` keys replaced by leader t
 
 **Update:** `hefest update` downloads the newest release, checks its SHA-256 and replaces the
 program in place (running copies keep working; restart them to use the new one). Hefest also
-looks for a new release once a day: when there is one, the status bar says so and the
+looks for a new release each time you open it: when there is one, the status bar says so and the
 welcome screen offers **Update Hefest**, which runs `hefest update` in a terminal pane (palette:
 "Hefest: update"). That check is one request to github.com; turn it off with
 `ui.check_updates: false`. Running the install script again works too. A `cargo install`
@@ -171,7 +171,7 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+]` `m` | Move mode: arrows (or `h j k l`) keep moving the pane, `esc` ends |
 | `ctrl+]` `x` / `shift+x` / `z` | Close the pane / the tab / zoom (again to restore) |
 | `ctrl+]` `a` / `c` / `o` / `s` | New Claude Code / Copilot CLI / agents overview / send the selection |
-| `ctrl+]` `t` `g` `e` `b` `f` `p` `?` | Terminal, git, files, brain, open file, palette, all shortcuts |
+| `ctrl+]` `t` `g` `w` `e` `b` `f` `p` `?` | Terminal, git, worktrees, files, brain, open file, palette, all shortcuts |
 | `ctrl+]` `n` / `tab` / `shift+tab` | New tab / next / previous tab (`ctrl+pageup/pagedown` too) |
 | `ctrl+]` `<` `>` `+` `_` | Resize: narrower, wider, taller, shorter |
 | `F8` / `shift+F8` | Next / previous error or warning |
@@ -465,6 +465,28 @@ see at a glance which one is working, which is done and which is waiting for you
 - Settings under `agents:`: `claude` / `copilot` (program paths), `model`,
   `permission_mode`, `notify`, and `custom.<name>` (`command`, `args`) for any other
   interactive CLI.
+
+### Worktrees
+
+Several agents in one folder get in each other's way. Give each a worktree of its own: the same
+repository on another branch, in another folder. **Worktrees** (`⌥⌘W` in the app, `ctrl+] w` in
+the terminal version) shows all of them, of every repository you work with, and keeps itself up to
+date:
+
+- For each worktree: the agents in it and what they are doing, how many commits it is ahead of
+  and behind the main branch, the files it changed with their lines, and what is not committed.
+- **Changes** (`enter`) shows all that is different from the main branch, committed or not, in
+  one diff. It follows while the agent works. In the app a click on a file goes to that file.
+- **New worktree** (`n`) asks for a branch and who works there, makes the folder beside the
+  repository (`app.worktrees/fix-login`) and starts the agent in it.
+- **Merge** (`m`) brings its commits into the main branch on this computer. With conflicts,
+  nothing is changed. **Remove** (`x`) deletes the folder and the branch; it says what would be
+  lost and asks first, and does nothing while an agent works there.
+- **Repositories** you open join the list by themselves; **Add repository** (`+`) adds others. One
+  you have not trusted is only looked at: to change it, open it and trust it first.
+
+The app shows the agents of all its windows, the terminal version those of its own window. Agents
+come back to their worktree when you open the folder again.
 
 ### Reopening a folder
 

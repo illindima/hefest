@@ -1,5 +1,7 @@
 //! The one-line prompt overlay: asks for a URL, a branch name, a folder.
 
+use std::path::PathBuf;
+
 use crate::model::key::{Key, KeyCode};
 
 /// What a prompt's answer is for.
@@ -12,6 +14,12 @@ pub enum PromptKind {
     NewBranch,
     StashMessage,
     OpenFolder,
+    /// The branch of a new worktree of the repository at `root`.
+    NewTree {
+        root: PathBuf,
+    },
+    /// A repository to show with its worktrees.
+    AddRepo,
     /// Which shell a new terminal runs.
     TerminalShell,
     /// Which agent a new agent pane runs.
@@ -40,6 +48,8 @@ impl PromptKind {
             PromptKind::NewBranch => "New branch name",
             PromptKind::StashMessage => "Stash message (optional)",
             PromptKind::OpenFolder => "Open folder",
+            PromptKind::NewTree { .. } => "Branch for the new worktree",
+            PromptKind::AddRepo => "Add repository: folder",
             PromptKind::TerminalShell => "New terminal with shell",
             PromptKind::AgentName => "New agent",
             PromptKind::NewFile => "New file (end with / for a folder)",

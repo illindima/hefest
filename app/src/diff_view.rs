@@ -76,6 +76,11 @@ pub enum Land {
     Last,
 }
 
+fn folder_name(folder: &std::path::Path) -> String {
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
 type Colors = Vec<(Range<usize>, Hl)>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -128,6 +133,8 @@ pub struct DiffView {
     sliding: bool,
     left: f32,
     turns: Turns,
+    /// A file to scroll to when it is there.
+    wanted: Option<String>,
     /// Where the wheel zooms, below the top edge: the row there stays there.
     zoom_at: Option<f32>,
     scroll: UniformListScrollHandle,
@@ -173,6 +180,7 @@ impl DiffView {
             sliding: false,
             left: 0.,
             turns: Turns::default(),
+            wanted: None,
             zoom_at: None,
             scroll: UniformListScrollHandle::new(),
             strip_at: Bounds::default(),
@@ -298,7 +306,30 @@ impl DiffView {
             DiffTarget::File { path, staged: true } => format!("{} (staged)", name(path)),
             DiffTarget::File { path, .. } => format!("{} (changes)", name(path)),
             DiffTarget::Commit(oid) => format!("Commit {}", short(oid)),
+            DiffTarget::Tree(folder) => format!("{} (all changes)", folder_name(folder)),
             DiffTarget::Conflicts(path) => format!("{} (conflicts)", name(path)),
+        }
+    }
+
+    /// Whether it shows many files at once.
+    fn many(&self) -> bool {
+        matches!(self.target, DiffTarget::Commit(_) | DiffTarget::Tree(_))
+    }
+
+    /// Scrolls to a file of many, once it is there.
+    pub fn go_to_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.wanted = Some(path.to_string());
+        self.find_wanted();
+        cx.notify();
+    }
+
+    fn find_wanted(&mut self) {
+        let Some(path) = &self.wanted else { return };
+        let is_it = |r: &Row| matches!(r, Row::File(f) if self.files[*f].path == *path);
+        if let Some(row) = self.rows.iter().position(is_it) {
+            self.picked = None;
+            self.scroll_to(row, 0.);
+            self.wanted = None;
         }
     }
 
@@ -308,6 +339,15 @@ impl DiffView {
             (self.land, &self.note, &content, &self.files[..])
             && new.path == old.path
             && new.review.lines == old.review.lines
+        {
+            return;
+        }
+        if let (None, None, Content::Commit { files, .. }) = (self.land, &self.note, &content)
+            && files.len() == self.files.len()
+            && files
+                .iter()
+                .zip(&self.files)
+                .all(|(a, b)| a.path == b.path && a.review.lines == b.review.lines)
         {
             return;
         }
@@ -379,6 +419,10 @@ impl DiffView {
             && let Some(row) = self.row_of(Spot::Line(f, i))
         {
             self.scroll_to(row, screen);
+        }
+        if !loading {
+            self.find_wanted();
+            self.wanted = None;
         }
         cx.notify();
     }
@@ -472,7 +516,7 @@ impl DiffView {
 
     fn lay_out(&mut self) {
         let mut rows: Vec<Row> = (0..self.message.len()).map(Row::Message).collect();
-        let commit = matches!(self.target, DiffTarget::Commit(_));
+        let commit = self.many();
         for (f, file) in self.files.iter().enumerate() {
             if commit {
                 rows.push(Row::File(f));
@@ -624,7 +668,11 @@ impl DiffView {
             let of: Vec<u32> = of.collect();
             Some((*of.iter().min()? as usize, *of.iter().max()? as usize))
         };
-        let path = &self.files[f].path;
+        let mut path = self.files[f].path.clone();
+        // An agent that works elsewhere finds it, too.
+        if let DiffTarget::Tree(folder) = &self.target {
+            path = folder.join(&path).display().to_string();
+        }
         let (mut about, label) = match (lines(true), lines(false)) {
             (Some((a, b)), _) if a == b => (format!("@{path}#L{a}"), lines_label(a, b)),
             (Some((a, b)), _) => (format!("@{path}#L{a}-{b}"), lines_label(a, b)),
@@ -694,7 +742,7 @@ impl DiffView {
 
     /// Goes to the next or previous file, of the commit or of all that changed.
     fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if !matches!(self.target, DiffTarget::Commit(_)) {
+        if !self.many() {
             let land = Land::First;
             cx.emit(DiffEvent::Next { forward, land });
             return;
@@ -1295,11 +1343,12 @@ impl Render for DiffView {
                 (path.clone(), if *staged { "staged" } else { "not staged" })
             }
             DiffTarget::Commit(oid) => (format!("Commit {}", short(oid)), ""),
+            DiffTarget::Tree(folder) => (folder_name(folder), "all changes"),
             DiffTarget::Conflicts(path) => (path.clone(), "conflicts"),
         };
         let path = match &self.target {
             DiffTarget::File { path, .. } | DiffTarget::Conflicts(path) => Some(path.clone()),
-            DiffTarget::Commit(_) => None,
+            DiffTarget::Commit(_) | DiffTarget::Tree(_) => None,
         };
         let left = self
             .choices
@@ -1307,7 +1356,7 @@ impl Render for DiffView {
             .filter(|c| **c == Resolution::Unresolved)
             .count();
         let conflicts = !self.choices.is_empty();
-        let commit = matches!(self.target, DiffTarget::Commit(_));
+        let commit = self.many();
         let place = match self.place {
             _ if commit => Some(match self.files.len() {
                 1 => "1 file".to_string(),

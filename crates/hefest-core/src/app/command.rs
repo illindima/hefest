@@ -100,6 +100,7 @@ commands! {
     "terminal.send_prefix", "Terminal: send ctrl+] to the program" => Action::PaneCommand(PaneCommand::SendPrefix);
     "terminal.clear", "Terminal: clear screen and scrollback" => Action::PaneCommand(PaneCommand::Clear);
     "agents.open", "Agents: overview (every agent and what it is doing)" => Action::OpenAgents;
+    "worktrees.open", "Worktrees: what changed in each, and who works there" => Action::OpenWorktrees;
     "agent.new", "Agent: new Claude Code" => Action::NewAgent { program: None };
     "agent.copilot", "Agent: new GitHub Copilot CLI" =>
         Action::NewAgent { program: Some(std::borrow::Cow::Borrowed("copilot")) };

@@ -124,9 +124,9 @@ impl App {
             if let Some(hooks) = self.hooks_file() {
                 args.extend(["--settings".into(), hooks.display().to_string()]);
             }
-            if let Some(mcp) = self.mcp_config() {
+            if let Some(mcp) = self.mcp_config(&self.agent_folder(id)) {
                 args.extend(["--mcp-config".into(), mcp.display().to_string()]);
-                if let Some(dirs) = self.brain_dirs() {
+                if let Some(dirs) = self.brain_dirs_of(&self.agent_folder(id)) {
                     args.extend([
                         "--append-system-prompt".into(),
                         hefest_brain::store::agent_prompt(&dirs),
@@ -135,6 +135,13 @@ impl App {
             }
         }
         Ok((info.name, path, args))
+    }
+
+    /// Where it works: another worktree, while that is there, or the open folder.
+    fn agent_folder(&self, id: PaneId) -> PathBuf {
+        let info = self.state.agents.get(&id);
+        let folder = info.and_then(|a| a.folder.clone()).filter(|f| f.is_dir());
+        folder.unwrap_or_else(|| self.index.root().to_path_buf())
     }
 
     /// Starts the program of agent pane `id`.
@@ -162,7 +169,7 @@ impl App {
             name,
             program,
             args,
-            cwd: self.index.root().to_path_buf(),
+            cwd: self.agent_folder(id),
             env,
         };
         let tx = self.msg_tx.clone();

@@ -3517,7 +3517,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hefest-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "dunce",
@@ -3545,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "hefest-brain"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "hefest-core",
  "hefest-sys",
@@ -3557,7 +3557,7 @@ dependencies = [
 
 [[package]]
 name = "hefest-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "hefest-diff",
  "nucleo-matcher",
@@ -3570,14 +3570,14 @@ dependencies = [
 
 [[package]]
 name = "hefest-diff"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "imara-diff",
 ]
 
 [[package]]
 name = "hefest-editor"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "encoding_rs",
  "hefest-core",
@@ -3633,7 +3633,7 @@ dependencies = [
 
 [[package]]
 name = "hefest-fs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "globset",
  "grep-matcher",
@@ -3648,7 +3648,7 @@ dependencies = [
 
 [[package]]
 name = "hefest-git"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "dunce",
  "gix",
@@ -3661,7 +3661,7 @@ dependencies = [
 
 [[package]]
 name = "hefest-lsp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "hefest-core",
  "hefest-sys",
@@ -3672,7 +3672,7 @@ dependencies = [
 
 [[package]]
 name = "hefest-plugins"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "hefest-core",
@@ -3684,7 +3684,7 @@ dependencies = [
 
 [[package]]
 name = "hefest-sys"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "crossterm",
  "directories",
@@ -3699,7 +3699,7 @@ dependencies = [
 
 [[package]]
 name = "hefest-term"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "hefest-core",
@@ -3709,7 +3709,7 @@ dependencies = [
 
 [[package]]
 name = "hefest-update"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "hefest-sys",

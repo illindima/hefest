@@ -1,5 +1,6 @@
 //! New versions from GitHub releases, for the terminal program and for the app
-//! with its own window//! ([`app`]): finding them, once a day or when asked, and putting them in place.
+//! with its own window ([`app`]): finding them, at every start, once a day or when asked, and
+//! putting them in place.
 //!
 //! Downloads go through the system's `curl` and archives through its `tar` (both ship with
 //! macOS, Linux distributions and Windows 10+), the same tools `install.sh` uses, so Hefest
@@ -17,8 +18,8 @@ use sha2::{Digest, Sha256};
 
 /// Where releases are published.
 pub const REPO: &str = "illindima/hefest";
-/// How often the programs look for a new version.
-const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often a program that stays open looks for a new version.
+pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The terminal program's release archive for this platform, as `release.yml` names it.
 pub fn asset() -> Option<&'static str> {
@@ -76,7 +77,7 @@ fn curl(args: &[&str]) -> anyhow::Result<Vec<u8>> {
 /// rate limit).
 pub fn latest() -> anyhow::Result<String> {
     let url = format!("{}/latest", releases());
-    let out = curl(&["-I", "-w", "\n%{url_effective}", &url])?;
+    let out = curl(&["-I", "--max-time", "20", "-w", "\n%{url_effective}", &url])?;
     let text = String::from_utf8_lossy(&out);
     let last = text.lines().last().unwrap_or_default();
     version_from_url(last).with_context(|| format!("no release found at {last}"))
@@ -104,7 +105,7 @@ fn has(version: &str, asset: &str) -> anyhow::Result<bool> {
     let url = format!("{}/download/v{version}/{asset}", releases());
     let out = background_command("curl")
         .args(["-sSLI", "--retry", "2", "--connect-timeout", "10"])
-        .args(["-w", "\n%{http_code}", &url])
+        .args(["--max-time", "20", "-w", "\n%{http_code}", &url])
         .output()
         .context("running curl (is it installed?)")?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -193,33 +194,50 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The release newer than `current`, if any: from the last check when it is less than a day old, else
-/// asked from GitHub (and remembered in `file`). Blocking: call it off the UI thread.
-pub fn newer_release(file: &Path, current: &str) -> Option<String> {
-    let cached: Option<Checked> = std::fs::read(file)
+/// The release newer than `current`, if any. GitHub is asked, unless the answer in `file` is
+/// younger than `keep`; without a network the last answer counts, however old. Blocking:
+/// call it off the UI thread.
+pub fn newer_release(file: &Path, current: &str, keep: Duration) -> Option<String> {
+    newer(file, current, keep, latest)
+}
+
+fn newer(
+    file: &Path,
+    current: &str,
+    keep: Duration,
+    ask: impl FnOnce() -> anyhow::Result<String>,
+) -> Option<String> {
+    let known: Option<Checked> = std::fs::read(file)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok());
-    let latest = match cached {
-        Some(c) if now().saturating_sub(c.at) < CHECK_EVERY.as_secs() => c.latest,
-        _ => {
-            let latest = latest()
-                .map_err(|e| tracing::info!("update check: {e:#}"))
-                .ok()?;
-            let checked = Checked {
-                at: now(),
-                latest: latest.clone(),
-            };
-            if let Some(dir) = file.parent() {
-                let _ = std::fs::create_dir_all(dir);
+    let latest = match known {
+        Some(c) if now().saturating_sub(c.at) < keep.as_secs() => c.latest,
+        known => match ask() {
+            Ok(latest) => {
+                remember(file, &latest);
+                latest
             }
-            // Shared by the terminal program and the app.
-            if let Ok(bytes) = serde_json::to_vec(&checked) {
-                let _ = std::fs::write(file, bytes);
+            Err(e) => {
+                tracing::info!("update check: {e:#}");
+                known?.latest
             }
-            latest
-        }
+        },
     };
     is_newer(&latest, current).then_some(latest)
+}
+
+/// Keeps the answer for the next check, of the terminal program or of the app.
+fn remember(file: &Path, latest: &str) {
+    let checked = Checked {
+        at: now(),
+        latest: latest.to_string(),
+    };
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(bytes) = serde_json::to_vec(&checked) {
+        let _ = std::fs::write(file, bytes);
+    }
 }
 
 #[cfg(test)]
@@ -274,22 +292,46 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_recent_check_is_reused() {
+    /// A folder with the answer `latest`, `age` seconds old.
+    fn answered(latest: &str, age: u64) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("update.json");
-        let fresh = Checked {
-            at: now(),
-            latest: "999.0.0".into(),
+        let known = Checked {
+            at: now() - age,
+            latest: latest.into(),
         };
-        std::fs::write(&file, serde_json::to_vec(&fresh).unwrap()).unwrap();
-        // No network: the remembered answer is used.
-        assert_eq!(newer_release(&file, "0.3.0").as_deref(), Some("999.0.0"));
-        let same = Checked {
-            at: now(),
-            latest: "0.3.0".into(),
-        };
-        std::fs::write(&file, serde_json::to_vec(&same).unwrap()).unwrap();
-        assert_eq!(newer_release(&file, "0.3.0"), None);
+        std::fs::write(&file, serde_json::to_vec(&known).unwrap()).unwrap();
+        (dir, file)
+    }
+
+    #[test]
+    fn a_recent_check_is_reused_when_that_is_enough() {
+        let nobody = || panic!("asked");
+        let (_dir, file) = answered("999.0.0", 60);
+        let new = newer(&file, "0.3.0", CHECK_EVERY, nobody);
+        assert_eq!(new.as_deref(), Some("999.0.0"));
+        let (_dir, file) = answered("0.3.0", 60);
+        assert_eq!(newer(&file, "0.3.0", CHECK_EVERY, nobody), None);
+    }
+
+    #[test]
+    fn opening_asks_however_recent_the_last_check_is() {
+        let (_dir, file) = answered("0.3.0", 0);
+        let new = newer(&file, "0.3.0", Duration::ZERO, || Ok("0.4.0".into()));
+        assert_eq!(new.as_deref(), Some("0.4.0"));
+        // And that answer is the one remembered.
+        let new = newer(&file, "0.3.0", CHECK_EVERY, || panic!("asked"));
+        assert_eq!(new.as_deref(), Some("0.4.0"));
+    }
+
+    #[test]
+    fn without_a_network_the_last_answer_counts() {
+        let offline = || bail!("no network");
+        let (dir, file) = answered("0.4.0", 7 * 24 * 60 * 60);
+        let new = newer(&file, "0.3.0", Duration::ZERO, offline);
+        assert_eq!(new.as_deref(), Some("0.4.0"));
+        let none = dir.path().join("none.json");
+        assert_eq!(newer(&none, "0.3.0", Duration::ZERO, offline), None);
+        assert!(!none.exists());
     }
 }

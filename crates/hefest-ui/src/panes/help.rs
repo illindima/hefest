@@ -53,6 +53,10 @@ const SECTIONS: &[(&str, &[Row])] = &[
                 "New Claude Code agent (stacks beside the code)",
             ),
             (&["agents.open"], "Agents overview: status of every agent"),
+            (
+                &["worktrees.open"],
+                "Worktrees: what changed in each, who works there",
+            ),
             (&["brain.open"], "Brain: notes and search"),
             (&["help.open"], "This help"),
             (&["app.quit"], "Quit"),

@@ -7,6 +7,7 @@
 mod actions;
 mod agents;
 mod assist;
+mod board;
 mod brain;
 mod chrome;
 mod commands;
@@ -106,6 +107,7 @@ pub fn open_window(path: Option<PathBuf>, cx: &mut App) {
         cx.new(|cx| Workspace::new(path, window, cx))
     })
     .detach_and_log_err(cx);
+    updates::opened(cx);
 }
 
 /// Quits, once no window has unsaved work the user wants to keep.
@@ -327,7 +329,7 @@ pub fn show_agent(id: u64, cx: &mut App) {
 }
 
 /// Shows the window that has it open, else uses the empty window if there is one.
-fn open_path(path: PathBuf, cx: &mut App) {
+pub fn open_path(path: PathBuf, cx: &mut App) {
     let path = dunce::canonicalize(&path).unwrap_or(path);
     let find = |cx: &App, is_it: &dyn Fn(&Workspace) -> bool| {
         let all = cx.windows().into_iter();

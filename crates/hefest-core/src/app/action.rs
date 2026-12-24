@@ -145,8 +145,16 @@ pub enum Action {
         pane: PaneId,
         name: String,
     },
+    /// Starts an agent in another worktree or repository.
+    AgentIn {
+        program: String,
+        folder: PathBuf,
+    },
     /// Shows the agents overview.
     OpenAgents,
+    /// Shows every worktree of the repositories the user works with.
+    OpenWorktrees,
+    Tree(TreeCommand),
     /// Sends the focused pane's selection (or file and line) to an agent pane.
     AttachToAgent,
     /// Shows the brain pane.
@@ -268,6 +276,7 @@ pub enum Effect {
         fix: bool,
     },
     AttachToAgent,
+    Tree(TreeCommand),
     CreateBrain,
     /// An agent wants you while you look elsewhere: tell the outer terminal (bell and a
     /// desktop notification where supported).
@@ -315,6 +324,33 @@ pub enum Effect {
         text: String,
     },
     OpenWorkspace(PathBuf),
+}
+
+/// What the worktrees view asks for. `root` is the main worktree of the repository, `path`
+/// the worktree. Those that ask lead to the ones that do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeCommand {
+    AskAgent(PathBuf),
+    AskMerge(PathBuf, PathBuf),
+    AskRemove(PathBuf, PathBuf),
+    /// Shows a repository no longer.
+    DropRepo(PathBuf),
+    New {
+        root: PathBuf,
+        branch: String,
+        /// Who works there.
+        agent: Option<String>,
+    },
+    Merge {
+        root: PathBuf,
+        path: PathBuf,
+    },
+    Remove {
+        root: PathBuf,
+        path: PathBuf,
+        /// Also what is nowhere else.
+        force: bool,
+    },
 }
 
 /// Git commands from the palette or a key; the app runs them.

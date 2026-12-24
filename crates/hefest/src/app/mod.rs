@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hefest_core::model::files::FileIndex;
 use hefest_core::{Action, AppState, Choice, Choose, Divider, PaneId, StatusLevel, update};
@@ -33,6 +33,7 @@ mod tasks;
 mod term;
 #[cfg(test)]
 mod tests;
+pub mod trees;
 use git::GitService;
 
 /// How many recent workspaces are remembered.
@@ -99,6 +100,7 @@ pub struct App {
     pub(super) trusted: Option<bool>,
     /// It was asked about since it was opened.
     trust_asked: bool,
+    trees: trees::TreesState,
     /// The session database and the current session.
     sessions: session::Sessions,
     /// Agent panes' event files and what they report.
@@ -168,6 +170,7 @@ impl App {
             trust_file: None,
             trusted: None,
             trust_asked: false,
+            trees: trees::TreesState::default(),
             shells: None,
             lsp: lsp::Lsp::default(),
             rest: None,
@@ -228,13 +231,15 @@ impl App {
     }
 
     /// Lets "Hefest: update" run `command`, and (with `check`) looks for a newer release in
-    /// the background, remembering the answer in `file` for a day.
+    /// the background, keeping the answer in `file`.
     pub fn set_updates(&mut self, command: Option<String>, check: Option<PathBuf>) {
         self.state.update_command = command;
         if let Some(file) = check {
             let tx = self.msg_tx.clone();
             tokio::task::spawn_blocking(move || {
-                if let Some(version) = hefest_update::newer_release(&file, crate::update::CURRENT) {
+                let current = crate::update::CURRENT;
+                let new = hefest_update::newer_release(&file, current, Duration::ZERO);
+                if let Some(version) = new {
                     let _ = tx.send(AppMsg::NewRelease(version));
                 }
             });

@@ -4,7 +4,7 @@
 //! (right click), `hover x y`, `drag x y x y`, `hold x y x y` (a drag not let go),
 //! `shift` (twice), `scroll x y dy`, `zoom x y dy` (the same, ⌘ held), `wait ms`, `shot file.png`, `frames n` (redraw n times and print how
 //! long each took), `expect text` (in the terminal), `open folder` (in a new window),
-//! `window n` (the next steps go to it), `quit`.
+//! `window n` (the next steps go to it), `yes` (to every question from here on), `quit`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -21,6 +21,14 @@ static FRONT: AtomicUsize = AtomicUsize::new(0);
 
 fn front() -> usize {
     FRONT.load(Ordering::Relaxed)
+}
+
+/// Questions are answered with yes after the step `yes`, and printed.
+static YES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn says_yes(question: &str, detail: &str) -> bool {
+    println!("asked: {question} | {detail}");
+    YES.load(Ordering::Relaxed)
 }
 
 pub fn start(cx: &mut App) {
@@ -194,6 +202,7 @@ async fn step(line: &str, cx: &mut AsyncApp) -> Result<(), String> {
             cx.update(|cx| crate::open_window(Some(path), cx));
             wait(cx, 700).await;
         }
+        "yes" => YES.store(true, Ordering::Relaxed),
         "window" => FRONT.store(nums[0] as usize, Ordering::Relaxed),
         "expect" => {
             let deadline = Instant::now() + Duration::from_secs(8);

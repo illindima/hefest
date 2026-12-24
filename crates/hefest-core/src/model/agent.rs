@@ -1,6 +1,8 @@
 //! Agents: Claude Code, Copilot CLI or any other agent CLI running in a pane, and what each
 //! is doing right now (from Claude Code's hooks, or from terminal activity).
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 /// What an agent is doing.
@@ -72,6 +74,8 @@ pub struct AgentInfo {
     pub session: Option<String>,
     /// The latest attention-worthy status was seen (the pane had focus since).
     pub seen: bool,
+    /// Where it works, if not in the folder that is open: another worktree or repository.
+    pub folder: Option<PathBuf>,
 }
 
 impl AgentInfo {
@@ -84,6 +88,7 @@ impl AgentInfo {
             since: 0,
             session: None,
             seen: true,
+            folder: None,
         }
     }
 
@@ -110,6 +115,8 @@ pub struct AgentSaved {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
 }
 
 /// Counts for the status bar: (working, waiting for you, unseen done).

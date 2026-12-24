@@ -105,7 +105,8 @@ Zooming with the keys writes `zoom` there and leaves the rest of the file as it 
 
 ## Updates
 
-The app looks for a new version once a day (`ui.check_updates: false` turns that off) and
+The app looks for a new version when you open it or another window, and once a day while it
+stays open (`ui.check_updates: false` turns that off). When there is one it
 shows a button in the title bar; **Hefest > Check for Updates…** looks now. It installs the
 update while you work, updates the `hefest` command too, and restarts with the folders you had
 open. `hefest update` does the same from a terminal.

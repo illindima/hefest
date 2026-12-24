@@ -36,6 +36,7 @@ enum SavedItem {
     Terminal(String),
     Agent(AgentSaved),
     History,
+    Board,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -193,6 +194,7 @@ impl Workspace {
                 None => SavedItem::Terminal(v.read(cx).program().to_string()),
             }),
             Item::Log(_) => Some(SavedItem::History),
+            Item::Board(_) => Some(SavedItem::Board),
             Item::Diff(_) => None,
         };
         let mut groups: Vec<_> = self
@@ -289,6 +291,7 @@ impl Workspace {
                     }
                     SavedItem::Agent(a) => self.open_agent(a, pane, None, window, cx),
                     SavedItem::History => self.add_history(pane, window, cx),
+                    SavedItem::Board => self.add_board(pane, window, cx),
                 }
             }
             if let Some(g) = self.groups.get_mut(&pane) {

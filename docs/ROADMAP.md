@@ -337,6 +337,16 @@ is delete-word in shells and Claude Code). One leader replaces them.
 - Editing: moving, copying and joining lines, comments, closing brackets.
 - Plugins (`docs/PLUGINS.md`): every language is one, and `hefest plugin add` installs others.
 
+## 0.7.0: worktrees (2026-12-24) ✅
+
+- Every worktree of the repositories one works with in one view, in the app as cards and in the
+  terminal version as a list: agents and their status, changed files, ahead and behind, all
+  changes in one diff that follows the work.
+- Making a worktree with an agent in it, merging it into the main branch and removing it.
+- Hefest looks for a new version each time it is opened, not once a day.
+- Fixed: text pasted into a prompt went to the pane behind it, and closed agents stayed in the
+  overview until the next one was started.
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

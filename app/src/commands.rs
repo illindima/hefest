@@ -112,8 +112,8 @@ fn all() -> Vec<Command> {
             "Puts all changes aside, to take back later.";
         "up" "Git: Stashes…" Stashes
             "Changes you put aside: take them back, or drop them.";
-        "folder" "Git: Worktrees…" Worktrees
-            "The same repository on another branch, in its own folder.";
+        "split" "Git: Worktrees" Worktrees
+            "What every worktree of your repositories changed, and which agents work there.";
         "history" "Git: History" History
             "Commits and how branches joined. Open one to see its changes.";
         "note" "Git: Who wrote this line" Blame

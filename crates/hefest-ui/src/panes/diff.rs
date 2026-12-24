@@ -75,9 +75,11 @@ enum Content {
         path: String,
         side: Side,
     },
+    /// Many files: a commit, or all that a worktree changed.
     Commit {
         oid: String,
         message: String,
+        tree: Option<PathBuf>,
     },
     Conflicts {
         path: String,
@@ -85,6 +87,11 @@ enum Content {
         choices: Vec<Resolution>,
     },
     Error(String),
+}
+
+fn folder_name(folder: &std::path::Path) -> String {
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    name.to_string_lossy().into_owned()
 }
 
 #[derive(Debug, Default)]
@@ -123,6 +130,9 @@ impl DiffPane {
                 *path == file.path && side == s
             }
             (Content::Commit { oid, .. }, DiffContent::Commit { oid: o, .. }) => oid == o,
+            (Content::Commit { tree, .. }, DiffContent::Tree { folder, .. }) => {
+                tree.as_ref() == Some(folder)
+            }
             (Content::Conflicts { path, .. }, DiffContent::Conflicts { path: p, .. }) => path == p,
             _ => false,
         };
@@ -131,6 +141,15 @@ impl DiffPane {
             && file.review.lines == old.review.lines
         {
             self.place = place;
+            return;
+        }
+        if let (true, DiffContent::Tree { files, .. }) = (same, &content)
+            && files.len() == self.files.len()
+            && files
+                .iter()
+                .zip(&self.files)
+                .all(|(a, b)| a.path == b.path && a.review.lines == b.review.lines)
+        {
             return;
         }
         // Line numbers of the new file outlive a change to it.
@@ -154,7 +173,23 @@ impl DiffPane {
                 files,
             } => {
                 self.files = files;
-                Content::Commit { oid, message }
+                Content::Commit {
+                    oid,
+                    message,
+                    tree: None,
+                }
+            }
+            DiffContent::Tree {
+                folder,
+                title,
+                files,
+            } => {
+                self.files = files;
+                Content::Commit {
+                    oid: String::new(),
+                    message: title,
+                    tree: Some(folder),
+                }
             }
             DiffContent::Conflicts { path, text } => match hefest_diff::parse_conflicts(&text) {
                 Some(segments) => {
@@ -575,9 +610,12 @@ impl DiffPane {
                 }
                 Line::from(spans)
             }
-            Content::Commit { oid, .. } => Line::from(vec![
+            Content::Commit { oid, tree, .. } => Line::from(vec![
                 Span::styled(
-                    format!("commit {}", hefest_core::model::git::short(oid)),
+                    match tree {
+                        Some(folder) => folder_name(folder),
+                        None => format!("commit {}", hefest_core::model::git::short(oid)),
+                    },
                     t.heading(),
                 ),
                 Span::styled(format!("  {} files", self.files.len()), t.dimmed()),
@@ -925,6 +963,9 @@ impl Pane for DiffPane {
             Content::File { path, .. } => {
                 format!("Diff {}", path.rsplit('/').next().unwrap_or(path))
             }
+            Content::Commit {
+                tree: Some(folder), ..
+            } => format!("Changes in {}", folder_name(folder)),
             Content::Commit { oid, .. } => {
                 format!("Commit {}", hefest_core::model::git::short(oid))
             }

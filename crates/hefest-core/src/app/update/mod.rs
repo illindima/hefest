@@ -240,7 +240,10 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             ),
         },
         Action::ShellsDetected(names) => state.shells = names,
-        Action::NewAgent { program } => new_agent(state, program, &mut fx),
+        Action::NewAgent { program } => new_agent(state, program, None, &mut fx),
+        Action::AgentIn { program, folder } => {
+            new_agent(state, Some(program.into()), Some(folder), &mut fx);
+        }
         Action::AgentStatus {
             pane,
             status,
@@ -259,6 +262,11 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             let id = open_side(state, PaneKind::Agents, 0.6, &mut fx);
             focus(state, id);
         }
+        Action::OpenWorktrees => {
+            let id = open_side(state, PaneKind::Worktrees, 0.5, &mut fx);
+            focus(state, id);
+        }
+        Action::Tree(command) => fx.push(Effect::Tree(command)),
         Action::AttachToAgent => fx.push(Effect::AttachToAgent),
         Action::CreateBrain => fx.push(Effect::CreateBrain),
         Action::OpenBrain => {
@@ -462,6 +470,9 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
         }
     }
+    // An agent whose pane was closed, one way or another, is no longer there.
+    let panes = &state.panes;
+    state.agents.retain(|id, _| panes.contains_key(id));
     fx
 }
 

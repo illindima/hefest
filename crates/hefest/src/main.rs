@@ -198,6 +198,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
     let result = runtime.block_on(async {
         let mut app = App::new(state, theme, glyphs, paths.layout_file());
         app.set_trust_file(hefest_sys::trust::file(&paths.data_dir));
+        app.set_repos_file(hefest_sys::repos::file(&paths.data_dir));
         app.set_sources_dir(paths.state_dir.join("sources"));
         app.set_recent_file(paths.data_dir.join("recent.json"));
         let check =

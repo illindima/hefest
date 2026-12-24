@@ -24,6 +24,7 @@ use hefest_term::Spawn;
 use serde_json::Value;
 
 use crate::actions::OpenFolder;
+use crate::board::{AllRunning, Running};
 use crate::panes::Item;
 use crate::picker::{Choice, Source};
 use crate::terminal_view::{TerminalEvent, TerminalView};
@@ -144,6 +145,7 @@ impl Agents {
             program: a.info.program.clone(),
             name: a.info.name.clone(),
             session: a.info.session.clone(),
+            folder: a.info.folder.clone(),
         })
     }
 }
@@ -268,6 +270,30 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_agent_with(program, pending, None, window, cx);
+    }
+
+    /// In another worktree or repository.
+    pub fn start_agent_in(
+        &mut self,
+        program: &str,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents.program = program.into();
+        let folder = Some(folder).filter(|f| self.root.as_ref() != Some(f));
+        self.start_agent_with(program, None, folder, window, cx);
+    }
+
+    fn start_agent_with(
+        &mut self,
+        program: &str,
+        pending: Option<String>,
+        folder: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let free = |n: &u32| {
             let name = format!("{program} {n}");
             self.agents.list.iter().all(|a| a.info.name != name)
@@ -277,6 +303,7 @@ impl Workspace {
             program: program.into(),
             name: format!("{program} {n}"),
             session: None,
+            folder,
         };
         let pane = self.agent_pane();
         self.open_agent(saved, pane, pending, window, cx);
@@ -293,6 +320,8 @@ impl Workspace {
     ) {
         let mut info = AgentInfo::new(&saved.program, saved.name);
         info.session = saved.session;
+        // One that is gone would keep the agent from starting at all.
+        info.folder = saved.folder.filter(|f| f.is_dir());
         info.since = now();
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let spawn = match self.agent_spawn(id, &info, true) {
@@ -363,8 +392,11 @@ impl Workspace {
             if let Some(hooks) = self.agent_file("hooks.json", hook_settings) {
                 option("--settings", hooks);
             }
-            let brain = self.brain_dirs().filter(|_| self.config.brain.mcp);
-            if let (Some(dirs), Some(root)) = (brain, &self.root) {
+            // The project's brain is of the folder it works in.
+            let root = info.folder.as_ref().or(self.root.as_ref());
+            let brain = root.and_then(|r| self.brain_dirs_of(r));
+            let brain = brain.filter(|_| self.config.brain.mcp);
+            if let (Some(dirs), Some(root)) = (brain, root) {
                 let name = format!("mcp-{}.json", hefest_brain::store::project_key(root));
                 let config = |exe: &Path| hefest_brain::mcp::client_config(exe, root);
                 if let Some(mcp) = self.agent_file(&name, config) {
@@ -396,7 +428,7 @@ impl Workspace {
             name: info.name.clone(),
             program: path,
             args,
-            cwd: self.home(),
+            cwd: info.folder.clone().unwrap_or_else(|| self.home()),
             env,
         })
     }
@@ -562,6 +594,21 @@ impl Workspace {
         }));
     }
 
+    /// What the boards show of the agents here.
+    pub fn tell_board(&self, cx: &mut Context<Self>) {
+        let one = |a: &Agent| Running {
+            id: a.id,
+            name: a.info.name.clone(),
+            status: a.info.status,
+            seen: a.info.seen,
+            detail: a.info.detail.clone(),
+            since: a.info.since,
+            folder: a.info.folder.clone().unwrap_or_else(|| self.home()),
+        };
+        let all = self.agents.list.iter().map(one).collect();
+        AllRunning::tell(self.window.window_id(), all, cx);
+    }
+
     fn look_at_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.agents.dir.clone();
         let ids: Vec<u64> = self.agents.list.iter().map(|a| a.id).collect();
@@ -602,6 +649,7 @@ impl Workspace {
                 self.set_status(id, next, None, window, cx);
             }
         }
+        self.tell_board(cx);
     }
 
     pub fn on_agent_terminal(
@@ -687,6 +735,7 @@ impl Workspace {
                     Some(format!("@{} ", self.path_shown(path)))
                 }
                 hefest_core::DiffTarget::Commit(oid) => Some(format!("commit {oid} ")),
+                hefest_core::DiffTarget::Tree(folder) => Some(format!("@{} ", folder.display())),
             },
             _ => self.reference(cx),
         };

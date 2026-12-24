@@ -137,6 +137,9 @@ async fn pump_for(app: &mut App, what: &str, limit: Duration, done: impl Fn(&App
         if app.agents.next_poll.is_some_and(|t| Instant::now() >= t) {
             app.poll_agents();
         }
+        if app.trees.next_look.is_some_and(|t| Instant::now() >= t) {
+            app.look_at_trees();
+        }
         tokio::select! {
             Some(msg) = app.msg_rx.recv() => { app.on_msg(msg); }
             Some(action) = app.rx.recv() => app.dispatch(action),
@@ -152,6 +155,9 @@ async fn settle(app: &mut App, time: Duration) {
     while Instant::now() < deadline {
         if app.agents.next_poll.is_some_and(|t| Instant::now() >= t) {
             app.poll_agents();
+        }
+        if app.trees.next_look.is_some_and(|t| Instant::now() >= t) {
+            app.look_at_trees();
         }
         tokio::select! {
             Some(msg) = app.msg_rx.recv() => { app.on_msg(msg); }
@@ -1694,4 +1700,131 @@ async fn a_task_started_twice_at_once_still_runs() {
     until_shown(&mut a, "ran [go]").await;
     assert_eq!(a.state.focused(), first);
     assert!(!a.panes.get(first).unwrap().exited());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn worktrees_of_all_repositories_with_diffs_agents_merge_and_remove() {
+    let (dirs, own) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let base = dunce::canonicalize(dirs.path()).unwrap();
+    let (_one, first) = repo();
+    let root = base.join("shop");
+    std::fs::rename(&first, &root).unwrap();
+    let (_two, other) = repo();
+    let mut a = app(own.path());
+    a.set_repos_file(own.path().join("repos.json"));
+    a.set_trust_file(own.path().join("trusted.json"));
+    hefest_sys::trust::keep(&own.path().join("trusted.json"), &root, true).unwrap();
+    a.set_agent_dir(own.path().join("agents"), false);
+    a.state.config.agents.claude = fake_claude(own.path()).display().to_string();
+    a.open_workspace(root.clone());
+    pump(&mut a, "repository", |a| a.git.repo.is_some()).await;
+
+    // Another repository is added; only the open one was there.
+    type_keys(&mut a, "ctrl+] w");
+    assert_eq!(
+        a.state.kind_of(a.state.focused()),
+        Some(PaneKind::Worktrees)
+    );
+    type_keys(&mut a, "+");
+    a.on_input(InputEvent::Paste(other.display().to_string()));
+    type_keys(&mut a, "enter");
+    let name = other.file_name().unwrap().to_string_lossy().into_owned();
+    let shows = |a: &mut App, what: &[&str]| {
+        let s = screen(a);
+        what.iter().all(|w| s.contains(w))
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !shows(&mut a, &["shop", &name]) {
+        assert!(Instant::now() < deadline, "{}", screen(&mut a));
+        settle(&mut a, Duration::from_millis(50)).await;
+    }
+
+    // A worktree with an agent in it.
+    type_keys(&mut a, "n");
+    a.on_input(InputEvent::Paste("fix-login".into()));
+    type_keys(&mut a, "enter enter");
+    let tree = base.join("shop.worktrees").join("fix-login");
+    pump(&mut a, "agent there", |a| {
+        let ready = |i: &hefest_core::AgentInfo| i.status == AgentStatus::Idle;
+        a.state
+            .agents
+            .values()
+            .any(|i| i.folder.as_ref() == Some(&tree) && ready(i))
+    })
+    .await;
+    let agent = a.state.focused();
+    assert_eq!(a.state.kind_of(agent), Some(PaneKind::Agent));
+
+    // What it does there is seen: a commit, and a file that is in none.
+    std::fs::write(tree.join("a.txt"), "changed\n").unwrap();
+    git(&tree, &["commit", "-qam", "Fix the login"]);
+    std::fs::write(tree.join("new.txt"), "new\n").unwrap();
+    type_keys(&mut a, "ctrl+] w j");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let seen = [
+        "+2",
+        "-20",
+        "2 files",
+        "1 not committed",
+        "1 ahead",
+        "Fix the login",
+        "claude 1",
+    ];
+    while !shows(&mut a, &seen) {
+        assert!(Instant::now() < deadline, "{}", screen(&mut a));
+        settle(&mut a, Duration::from_millis(50)).await;
+    }
+
+    // It cannot be removed while the agent works there.
+    type_keys(&mut a, "x");
+    let said = |a: &App| {
+        a.state
+            .status
+            .as_ref()
+            .map(|s| s.text.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(said(&a), "claude 1 works there: close it first");
+    assert_eq!(a.state.mode, hefest_core::Mode::Normal);
+
+    // Its diff has both files.
+    type_keys(&mut a, "enter");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !shows(&mut a, &["Changes in fix-login", "a.txt", "new.txt"]) {
+        assert!(Instant::now() < deadline, "{}", screen(&mut a));
+        settle(&mut a, Duration::from_millis(50)).await;
+    }
+
+    // Merging needs all of it committed; then main has it.
+    std::fs::remove_file(tree.join("new.txt")).unwrap();
+    a.dispatch(Action::FocusPane(agent));
+    a.dispatch(Action::ClosePane);
+    type_keys(&mut a, "ctrl+] w m down enter");
+    pump(&mut a, "merged", |_| {
+        std::fs::read_to_string(root.join("a.txt")).unwrap() == "changed\n"
+    })
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // The diff that is open follows, and the closed agent is gone.
+    while !shows(&mut a, &["compared with main: nothing has changed"])
+        || shows(&mut a, &["1 ahead"])
+        || shows(&mut a, &["claude 1  "])
+    {
+        assert!(Instant::now() < deadline, "{}", screen(&mut a));
+        settle(&mut a, Duration::from_millis(50)).await;
+    }
+    type_keys(&mut a, "x");
+    assert!(
+        shows(&mut a, &["Remove the worktree fix-login?"]),
+        "{}",
+        screen(&mut a)
+    );
+    // The first answer is no.
+    type_keys(&mut a, "enter");
+    settle(&mut a, Duration::from_millis(100)).await;
+    assert!(tree.exists());
+    type_keys(&mut a, "x down enter");
+    pump(&mut a, "removed", |_| !tree.exists()).await;
+    assert!(!git(&root, &["branch"]).contains("fix-login"));
 }

@@ -13,6 +13,9 @@ pub const TITLE_START: f32 = if MAC { 90. } else { 10. };
 /// Minimize, maximize and close on Windows, and the signs on them.
 pub const WINDOW_BUTTON: f32 = 46.;
 pub const WINDOW_SIGN: f32 = 10.;
+/// A card on the board: how wide it wants to be, and how wide it gets.
+pub const CARD: f32 = 320.;
+pub const CARD_MOST: f32 = 460.;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sizes {

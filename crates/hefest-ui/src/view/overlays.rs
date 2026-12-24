@@ -56,6 +56,10 @@ pub(super) fn render_prompt(
     .render(Rect::new(inner.x, inner.y, inner.width, 1), buf);
     let shells;
     let hint = match &prompt.kind {
+        hefest_core::PromptKind::NewTree { .. } => {
+            "such as fix-login: starts at the main branch, in a folder of its own"
+        }
+        hefest_core::PromptKind::AddRepo => "a folder in a git repository",
         hefest_core::PromptKind::CloneUrl => "https://… or git@host:owner/repo.git",
         hefest_core::PromptKind::CloneDest { .. } => "The new folder; it must not exist yet",
         hefest_core::PromptKind::NewBranch => "Created from the current commit, then switched to",

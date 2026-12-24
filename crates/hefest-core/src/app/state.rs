@@ -218,6 +218,7 @@ impl AppState {
                             program: a.program,
                             name: a.name,
                             session: a.session,
+                            folder: a.folder,
                         };
                         (id, saved)
                     })
@@ -255,6 +256,7 @@ impl AppState {
             for (id, a) in &tab.agent_panes {
                 let mut info = AgentInfo::new(&a.program, a.name.clone());
                 info.session = a.session.clone();
+                info.folder = a.folder.clone();
                 self.agents.insert(*id, info);
             }
             let last_main = tab
