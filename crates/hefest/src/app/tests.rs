@@ -132,7 +132,9 @@ async fn pump_for(app: &mut App, what: &str, limit: Duration, done: impl Fn(&App
     let deadline = Instant::now() + limit;
     while !done(app) {
         let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "timed out waiting for: {what}");
+        if left.is_zero() {
+            panic!("timed out waiting for: {what}\n{}", screen(app));
+        }
         // As the run loop does: agent status is polled.
         if app.agents.next_poll.is_some_and(|t| Instant::now() >= t) {
             app.poll_agents();
@@ -1735,7 +1737,8 @@ async fn worktrees_of_all_repositories_with_diffs_agents_merge_and_remove() {
         what.iter().all(|w| s.contains(w))
     };
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !shows(&mut a, &["shop", &name]) {
+    // Keys are for the worktree that is selected, and none is before the first look.
+    while !shows(&mut a, &["shop", &name, "› main"]) {
         assert!(Instant::now() < deadline, "{}", screen(&mut a));
         settle(&mut a, Duration::from_millis(50)).await;
     }
@@ -1760,7 +1763,14 @@ async fn worktrees_of_all_repositories_with_diffs_agents_merge_and_remove() {
     std::fs::write(tree.join("a.txt"), "changed\n").unwrap();
     git(&tree, &["commit", "-qam", "Fix the login"]);
     std::fs::write(tree.join("new.txt"), "new\n").unwrap();
-    type_keys(&mut a, "ctrl+] w j");
+    type_keys(&mut a, "ctrl+] w");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let listed = format!("  {:<20} ", "fix-login");
+    while !shows(&mut a, &[&listed]) {
+        assert!(Instant::now() < deadline, "{}", screen(&mut a));
+        settle(&mut a, Duration::from_millis(50)).await;
+    }
+    type_keys(&mut a, "j");
     let deadline = Instant::now() + Duration::from_secs(20);
     let seen = [
         "+2",

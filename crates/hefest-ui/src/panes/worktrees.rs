@@ -297,9 +297,11 @@ impl Pane for WorktreesPane {
         let t = ctx.theme;
         self.area = area;
         if self.current().is_none() {
-            // The one that is open, else the first.
+            // The one that is open, else the first. The open repository is listed first: until
+            // it is read, nothing is selected, or keys would go to another one.
+            let read = self.repos.first().is_some_and(|r| r.trees.is_some());
             let open = self.trees().find(|(_, s)| s.tree.path == self.here);
-            let first = open.or_else(|| self.trees().next());
+            let first = open.or_else(|| self.trees().next()).filter(|_| read);
             self.selected = first.map(|(_, s)| s.tree.path.clone());
         }
         let selected = self.selected.clone();
@@ -433,5 +435,67 @@ impl Pane for WorktreesPane {
             }
             _ => PaneOutcome::Ignored,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn draw(p: &mut WorktreesPane) {
+        let theme = Theme::new(hefest_core::config::ThemeName::Dark, true);
+        let glyphs = crate::theme::Glyphs::unicode();
+        let keys = hefest_core::app::keymap::Keymap::defaults();
+        let state = AppState::new(Default::default(), keys);
+        let ctx = RenderCtx {
+            focused: true,
+            theme: &theme,
+            glyphs: &glyphs,
+            state: &state,
+        };
+        let area = Rect::new(0, 0, 80, 20);
+        p.render(area, &mut Buffer::empty(area), &ctx);
+    }
+
+    fn repo(name: &str, read: bool) -> RepoView {
+        let root = PathBuf::from(name);
+        let tree = hefest_core::model::git::Worktree {
+            path: root.clone(),
+            branch: Some("main".into()),
+            head: String::new(),
+            bare: false,
+            locked: false,
+        };
+        let trees = RepoTrees {
+            name: name.into(),
+            root: root.clone(),
+            base: Some("main".into()),
+            trees: vec![TreeState::new(tree, true)],
+        };
+        RepoView {
+            root,
+            trees: read.then_some(Ok(trees)),
+        }
+    }
+
+    #[test]
+    fn a_small_repository_read_first_is_not_selected_for_the_open_one() {
+        let mut p = WorktreesPane::new();
+        let show = |p: &mut WorktreesPane, open_is_read| {
+            p.on_message(PaneMsg::Trees {
+                repos: Arc::new(vec![repo("open", open_is_read), repo("small", true)]),
+                here: "open".into(),
+            });
+            draw(p);
+        };
+        show(&mut p, false);
+        assert_eq!(p.selected, None);
+        show(&mut p, true);
+        assert_eq!(p.selected, Some("open".into()));
+        // What the user chose stays.
+        p.step(1);
+        show(&mut p, true);
+        assert_eq!(p.selected, Some("small".into()));
     }
 }
