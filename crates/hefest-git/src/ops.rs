@@ -197,7 +197,8 @@ impl Repo {
                 "{rel} is binary: stage or discard the whole file"
             )));
         }
-        if self.index_mode(rel)? == Some(0o120000) {
+        let link = side == Side::Unstaged && self.link(rel).is_some();
+        if link || self.index_mode(rel)? == Some(0o120000) {
             return Err(GitError::Failed(format!(
                 "{rel} is a symlink: stage or discard it as a whole"
             )));

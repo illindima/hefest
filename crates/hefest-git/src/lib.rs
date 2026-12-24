@@ -151,8 +151,20 @@ impl Repo {
         self.inner.to_thread_local()
     }
 
-    /// The bytes of `rel` in the given version; `None` when it does not exist there.
+    /// Where a link in the work tree points, the way git keeps it.
+    fn link(&self, rel: &str) -> Option<String> {
+        let to = std::fs::read_link(self.abs(rel)).ok()?;
+        Some(to.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
+    }
+
+    /// The bytes of `rel` in the given version; `None` when it does not exist there. Of a link,
+    /// where it points: never the file there, which may be outside the repository.
     pub fn read(&self, rel: &str, version: Version) -> Result<Option<Vec<u8>>> {
+        if version == Version::Worktree
+            && let Some(to) = self.link(rel)
+        {
+            return Ok(Some(to.into_bytes()));
+        }
         let repo = self.local();
         match version {
             Version::Worktree => match hefest_sys::files::read(&self.abs(rel), LARGE) {

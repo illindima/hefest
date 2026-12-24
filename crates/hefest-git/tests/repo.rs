@@ -654,16 +654,51 @@ fn an_agent_describes_what_would_be_committed() {
     assert_eq!(kept("input"), text);
     // Not in the repository, whose settings it would follow, and without tools.
     assert!(kept("pwd").trim_end().ends_with("state/commit-message"));
-    assert!(kept("args").contains("--tools  --safe-mode"));
+    assert!(kept("args").contains("--tools  --strict-mcp-config --safe-mode"));
     // An older version is asked without what it does not know.
     let old = "case \"$*\" in *--safe-mode*) echo \"error: unknown option '--safe-mode'\" >&2; exit 1;; esac; echo Old";
     assert_eq!(writer(agent.path(), old).write("x", &go).unwrap(), "Old");
+    let args = kept("args");
+    let last = args.lines().last().unwrap();
+    assert!(last.contains("--tools  --strict-mcp-config"), "{last}");
+    assert!(!last.contains("--safe-mode"));
+    // But never with the tools of MCP servers.
+    let older = "echo \"error: unknown option '--strict-mcp-config'\" >&2; exit 1";
+    let e = writer(agent.path(), older).write("x", &go).unwrap_err();
+    assert!(e.to_string().contains("too old"), "{e}");
     let out = writer(agent.path(), "echo 'Please run /login'; exit 1");
     let e = out.write("x", &go).unwrap_err().to_string();
     assert_eq!(e, "Claude Code: Please run /login");
     let slow = writer(agent.path(), "sleep 30");
     let e = slow.write("x", &AtomicBool::new(true)).unwrap_err();
     assert_eq!(e, hefest_git::GitError::Cancelled);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_where_it_points_and_not_the_file_there() {
+    use std::os::unix::fs::symlink;
+    let t = TestRepo::new();
+    let other = tempfile::tempdir().unwrap();
+    let private = other.path().join("private");
+    std::fs::write(&private, "hidden words\n").unwrap();
+    std::fs::write(t.root.join("a.txt"), "one\n").unwrap();
+    t.git(&["add", "a.txt"]);
+    t.git(&["commit", "-qm", "init"]);
+    symlink(&private, t.root.join("new")).unwrap();
+    symlink("nowhere", t.root.join("broken")).unwrap();
+    std::fs::remove_file(t.root.join("a.txt")).unwrap();
+    symlink(&private, t.root.join("a.txt")).unwrap();
+    let repo = Repo::discover(&t.root).unwrap().unwrap();
+    let text = repo.changes_to_describe(false, "").unwrap().unwrap();
+    assert!(!text.contains("hidden words"), "{text}");
+    assert!(text.contains(&format!("+{}\n", private.display())));
+    assert!(text.contains("+nowhere\n"), "{text}");
+    let view = repo.diff_file("a.txt", Side::Unstaged, 3).unwrap();
+    assert_eq!(view.text, private.display().to_string());
+    // Lines of it cannot be staged into the file that was there.
+    let e = repo.stage_lines("a.txt", &[]).unwrap_err();
+    assert!(e.to_string().contains("symlink"), "{e}");
 }
 
 #[test]

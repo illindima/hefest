@@ -532,7 +532,8 @@ git on `PATH`; your credential helper and SSH agent work as usual.
   the commit button) has Claude Code or Copilot CLI read what is staged, or everything if
   nothing is, and write the message into the box. You read it, change it and commit. What is in
   the box already is a note for the agent; the same key stops it. The changes go to that agent's
-  service as in any session with it, but files such as `.env` and keys are only named. It runs
+  service as in any session with it, new files that are not staged too if nothing is staged.
+  Files that look like secrets by their name (`.env`, keys, credentials) are only named. It runs
   without tools and outside your folder. `agents.commit` in `config.yaml` chooses the agent, and
   `agents.commit_model` Claude Code's model (`haiku`).
 - **Diff**: the old file beside the new one where there is room; `v` switches to one column

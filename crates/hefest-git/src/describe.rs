@@ -103,14 +103,15 @@ impl Writer {
         }
     }
 
-    /// `plain`: without the options that older versions do not know.
+    /// `plain`: without the options that older versions do not know. Those that keep tools
+    /// away, MCP servers' too, always stay.
     fn args(&self, plain: bool) -> Vec<&str> {
         let mut args = match self.kind {
             Kind::Claude => {
                 let mut args = vec!["-p", "--output-format", "text", "--tools", ""];
+                args.push("--strict-mcp-config");
                 if !plain {
-                    args.extend(["--safe-mode", "--strict-mcp-config"]);
-                    args.push("--no-session-persistence");
+                    args.extend(["--safe-mode", "--no-session-persistence"]);
                 }
                 args.extend(["--system-prompt", "You write git commit messages."]);
                 args
@@ -132,12 +133,19 @@ impl Writer {
 
     /// The message for what [`Repo::changes_to_describe`] returned. Takes seconds.
     pub fn write(&self, changes: &str, cancel: &AtomicBool) -> Result<String> {
-        let answer = match self.run(self.args(false), changes, cancel) {
-            Err(GitError::Failed(e)) if e.contains("unknown option") => {
-                self.run(self.args(true), changes, cancel)
-            }
-            other => other,
-        }?;
+        let unknown = |r: &Result<String>| matches!(r, Err(GitError::Failed(e)) if e.contains("unknown option"));
+        let mut answer = self.run(self.args(false), changes, cancel);
+        if unknown(&answer) {
+            answer = self.run(self.args(true), changes, cancel);
+        }
+        if unknown(&answer) {
+            // Never without the options that keep tools away.
+            return Err(GitError::Failed(format!(
+                "this {} is too old to write messages without tools: update it",
+                self.name()
+            )));
+        }
+        let answer = answer?;
         let message = clean(&answer);
         if message.is_empty() {
             return Err(GitError::Failed(format!("{} said nothing", self.name())));
@@ -226,14 +234,31 @@ fn clean(answer: &str) -> String {
 /// Files whose content is nobody's to read, or tells nothing: they are only named.
 fn only_named(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    let secret = name == ".env"
-        || name.starts_with(".env.")
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ed25519")
-        || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
-            .iter()
-            .any(|end| name.ends_with(end))
-        || [".npmrc", ".netrc", ".pypirc", "credentials"].contains(&name.as_str());
+    let starts = [
+        ".env.",
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+        "credentials",
+        "secrets.",
+    ];
+    let ends = [
+        ".env",
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".keystore",
+        ".jks",
+        ".tfstate",
+        ".tfstate.backup",
+        ".tfvars",
+    ];
+    let exact = [".envrc", ".npmrc", ".netrc", ".pypirc", ".git-credentials"];
+    let secret = starts.iter().any(|s| name.starts_with(s))
+        || ends.iter().any(|e| name.ends_with(e))
+        || exact.contains(&name.as_str());
     let made = name.ends_with(".lock")
         || name.ends_with(".min.js")
         || name.ends_with(".min.css")
@@ -257,11 +282,13 @@ struct Changes {
 }
 
 impl Changes {
-    fn add(&mut self, what: &str, path: &str, diff: Option<&FileDiff>) {
+    /// `from`: its name before, if it had another.
+    fn add(&mut self, what: &str, path: &str, from: &str, diff: Option<&FileDiff>) {
         let count = diff.map(|d| format!(" (+{} -{})", d.added, d.removed));
         let count = count.unwrap_or_else(|| " (binary)".into());
         let _ = writeln!(self.files, "{what} {path}{count}");
-        let Some(diff) = diff.filter(|d| !d.is_empty() && !only_named(path)) else {
+        let hidden = only_named(path) || only_named(from);
+        let Some(diff) = diff.filter(|d| !d.is_empty() && !hidden) else {
             return;
         };
         let room = ONE.min(ALL.saturating_sub(self.patch.len()));
@@ -307,7 +334,7 @@ impl Repo {
                     FileStatus::Modified => "changed",
                     FileStatus::Renamed => "renamed",
                 };
-                all.add(what, f.path(), (!f.binary).then_some(&f.diff));
+                all.add(what, f.path(), &f.old_path, (!f.binary).then_some(&f.diff));
             }
         }
         let staged = status.staged().next().is_some();
@@ -320,18 +347,22 @@ impl Repo {
             } else {
                 (&e.unstaged, Side::Unstaged)
             };
+            let from = match change {
+                Some(Change::Renamed { from }) => from.as_str(),
+                _ => "",
+            };
             let what = match change {
                 None if e.conflict => "in conflict",
                 None => continue,
                 Some(Change::Added | Change::Untracked) => "added",
                 Some(Change::Deleted) => "deleted",
-                Some(Change::Renamed { from }) => &format!("renamed from {from} to"),
+                Some(Change::Renamed { .. }) => &format!("renamed from {from} to"),
                 Some(Change::Modified | Change::TypeChange) => "changed",
             };
             // One that cannot be read (a folder that is a repository itself) is only named.
             let view = self.diff_file(&e.path, side, DEFAULT_CONTEXT).ok();
             let diff = view.as_ref().filter(|v| !v.binary).map(|v| &v.diff);
-            all.add(what, &e.path, diff);
+            all.add(what, &e.path, from, diff);
         }
         if all.files.is_empty() {
             return Ok(None);
@@ -368,9 +399,24 @@ mod tests {
 
     #[test]
     fn secrets_and_lock_files_are_only_named() {
-        for path in [".env", "a/.env.local", "x/server.KEY", "Cargo.lock"] {
+        for path in [
+            ".env",
+            "a/.env.local",
+            "prod.env",
+            "x/server.KEY",
+            "id_ecdsa",
+            "credentials.json",
+            "a/secrets.yaml",
+            "main.tfvars",
+            "Cargo.lock",
+        ] {
             assert!(only_named(path), "{path}");
         }
+        // Also under a new name.
+        let diff = hefest_diff::diff("", "TOKEN=1\n", 3);
+        let mut all = Changes::default();
+        all.add("renamed", "notes.txt", ".env", Some(&diff));
+        assert!(all.files.contains("notes.txt") && all.patch.is_empty());
         for path in ["src/env.rs", "keys.rs", "a/lock.ts"] {
             assert!(!only_named(path), "{path}");
         }
@@ -382,7 +428,7 @@ mod tests {
         let diff = hefest_diff::diff("", &long.repeat(200), 3);
         let mut all = Changes::default();
         for i in 0..20 {
-            all.add("added", &format!("f{i}"), Some(&diff));
+            all.add("added", &format!("f{i}"), "", Some(&diff));
         }
         assert_eq!(all.files.lines().count(), 20);
         assert!(all.files.starts_with("added f0 (+200 -0)\n"));
