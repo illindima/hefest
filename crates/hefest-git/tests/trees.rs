@@ -231,3 +231,53 @@ fn a_worktree_of_another_repository_is_not_shown() {
     assert!(all.trees[1].files.is_empty());
     assert!(path.exists());
 }
+
+#[test]
+fn work_that_cannot_be_compared_is_not_taken_for_merged() {
+    let (_dir, root) = app();
+    git(&root, &["branch", "-m", "main", "develop"]);
+    let path = open(&root).add_tree("fix").unwrap();
+    std::fs::write(path.join("c.txt"), "work\n").unwrap();
+    commit(&path, "Work");
+    // No usual name, no remote, and nothing checked out in the main one.
+    git(&root, &["checkout", "-q", "--detach"]);
+    let seen = look(&root);
+    assert_eq!(seen.base, None);
+    let fix = &seen.trees[1];
+    assert!(!fix.merged());
+    let (said, force) = fix.removing(None);
+    assert!(force && said.contains("no main branch"), "{said}");
+    let e = open(&root).remove_tree(&path, false).unwrap_err();
+    assert!(e.to_string().contains("not merged"), "{e}");
+    assert!(path.join("c.txt").exists());
+    assert!(git(&root, &["branch"]).contains("fix"));
+}
+
+#[test]
+fn a_worktree_that_cannot_be_read_is_left_alone() {
+    let (_dir, root) = app();
+    let path = open(&root).add_tree("fix").unwrap();
+    std::fs::write(path.join("c.txt"), "work\n").unwrap();
+    commit(&path, "Work");
+    let index = git(&path, &["rev-parse", "--git-path", "index"]);
+    std::fs::write(path.join(index.trim()), "garbage").unwrap();
+    let fix = look(&root).trees.remove(1);
+    assert!(fix.gone.is_some());
+    assert!(!fix.removing(Some("main")).1);
+    assert!(open(&root).remove_tree(&path, false).is_err());
+    assert!(git(&root, &["branch"]).contains("fix"));
+}
+
+#[test]
+fn forgetting_a_worktree_without_a_folder_keeps_its_branch_and_the_others() {
+    let (_dir, root) = app();
+    let repo = open(&root);
+    let (one, two) = (repo.add_tree("one").unwrap(), repo.add_tree("two").unwrap());
+    std::fs::remove_dir_all(&one).unwrap();
+    // On a disk that is not connected now, say.
+    std::fs::remove_dir_all(&two).unwrap();
+    repo.remove_tree(&one, false).unwrap();
+    let left = git(&root, &["worktree", "list"]);
+    assert!(!left.contains("[one]") && left.contains("[two]"), "{left}");
+    assert!(git(&root, &["branch"]).contains("one"));
+}

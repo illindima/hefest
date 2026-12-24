@@ -396,7 +396,7 @@ impl App {
     }
 
     fn ask_remove(&mut self, root: PathBuf, path: PathBuf) {
-        let Some((_, s)) = self.tree(&path) else {
+        let Some((repo, s)) = self.tree(&path) else {
             return;
         };
         if s.main {
@@ -416,22 +416,7 @@ impl App {
             let text = "It is open here: open another folder first";
             return self.set_status(text, StatusLevel::Warn);
         }
-        let force = !s.merged() && s.gone.is_none();
-        let mut lost = Vec::new();
-        if s.ahead > 0 {
-            lost.push(format!("commits not merged: {}", s.ahead));
-        }
-        if s.uncommitted > 0 {
-            lost.push(format!("files not committed: {}", s.uncommitted));
-        }
-        let about = if force {
-            format!(
-                "Its folder and branch go for good, with {}.",
-                lost.join(", ")
-            )
-        } else {
-            "Its folder and branch go. All its work is in the main branch.".into()
-        };
+        let (about, force) = s.removing(repo.base.as_deref());
         self.confirm(
             format!("Remove the worktree {}?", s.name()),
             about,

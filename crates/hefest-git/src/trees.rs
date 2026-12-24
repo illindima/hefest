@@ -67,16 +67,20 @@ impl Trees {
                     // The base itself is only compared with its last commit.
                     let on_base = state.tree.branch.is_some() && state.tree.branch == base;
                     let to = if on_base { None } else { tip.clone() };
+                    state.compared = on_base || to.is_some();
                     let key = (state.tree.head.clone(), to);
-                    if !self.known.contains_key(&key) {
-                        let known = own.committed(head.as_deref(), key.1.as_deref())?;
-                        self.known.insert(key.clone(), known);
+                    let known = match self.known.get(&key) {
+                        Some(known) => Ok(known.clone()),
+                        None => own.committed(head.as_deref(), key.1.as_deref()),
+                    };
+                    // One that is damaged does not hide the others.
+                    match known.and_then(|k| own.fill(&mut state, &k).map(|()| k)) {
+                        Ok(known) => {
+                            self.known.insert(key.clone(), known);
+                        }
+                        Err(e) => state.gone = Some(e.to_string()),
                     }
-                    let known = self.known.get(&key).cloned().unwrap_or_default();
-                    used.push(((root.clone(), i), key));
-                    if let Err(e) = own.fill(&mut state, &known) {
-                        state.gone = Some(e.to_string());
-                    }
+                    used.push(key);
                 }
                 Err(e) => state.gone = Some(e.to_string()),
             }
@@ -84,7 +88,7 @@ impl Trees {
         }
         // Other repositories are looked at with the same memory, so it is only kept small.
         if self.known.len() > 500 {
-            self.known.retain(|k, _| used.iter().any(|(_, u)| u == k));
+            self.known.retain(|k, _| used.contains(k));
         }
         let name = first_path.file_name().unwrap_or(root.as_os_str());
         Ok(RepoTrees {
@@ -437,14 +441,19 @@ impl Repo {
         // From the main one: this may be the worktree that goes.
         let main = self.sibling(&all[0].path)?;
         if !tree.path.exists() {
-            return main.cli().run(["worktree", "prune"]).map(drop);
+            // Only this one: others may be on a disk that is not connected.
+            let path = path.display().to_string();
+            return main.cli().run(["worktree", "remove", &path]).map(drop);
         }
         let base = main.base_branch(&all[0])?;
         let own = tree.branch.as_ref().filter(|b| Some(*b) != base.as_ref());
         if !force {
             let state = Trees::default().look(self)?;
             let kept = state.trees.iter().find(|t| t.tree.path == path);
-            if kept.is_some_and(|t| t.gone.is_none() && !t.merged()) {
+            if let Some(why) = kept.and_then(|t| t.gone.as_ref()) {
+                return no(&format!("it cannot be read: {why}"));
+            }
+            if !kept.is_some_and(TreeState::merged) {
                 return no("it has work that is not merged");
             }
         }

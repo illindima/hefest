@@ -1031,9 +1031,9 @@ impl Workspace {
         }
         if !s.main {
             let (path, name) = (path.to_path_buf(), s.name());
-            let lost = (!s.merged() && s.gone.is_none()).then_some((s.ahead, s.uncommitted));
+            let removing = s.removing(repo.base.as_deref());
             menu.push(Choice::new("trash", "Remove…", move |w, window, cx| {
-                w.remove_tree(&root, &path, &name, lost, window, cx);
+                w.remove_tree(&root, &path, &name, removing.clone(), window, cx);
             }));
         }
         menu
@@ -1247,7 +1247,7 @@ impl Workspace {
         root: &Path,
         path: &Path,
         name: &str,
-        lost: Option<(u32, usize)>,
+        removing: (String, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1255,29 +1255,7 @@ impl Workspace {
         if let Some(a) = AllRunning::all(cx).iter().find(|a| live(a)) {
             return self.warn(format!("“{}” works there. Close it first", a.name), cx);
         }
-        let detail = match lost {
-            None => "Its folder and its branch are deleted. All its work is in the main branch."
-                .to_string(),
-            Some((commits, files)) => {
-                let mut what = Vec::new();
-                if commits > 0 {
-                    let s = if commits == 1 {
-                        " that is"
-                    } else {
-                        "s that are"
-                    };
-                    what.push(format!("{commits} commit{s} not merged"));
-                }
-                if files > 0 {
-                    let s = if files == 1 { " that is" } else { "s that are" };
-                    what.push(format!("{files} changed file{s} not committed"));
-                }
-                format!(
-                    "Its folder and its branch are deleted, and with them {}. This cannot be undone.",
-                    what.join(" and ")
-                )
-            }
-        };
+        let (detail, force) = removing;
         let (root, path, said) = (root.to_path_buf(), path.to_path_buf(), name.to_string());
         self.confirm(
             &format!("Remove the worktree {name}?"),
@@ -1286,7 +1264,7 @@ impl Workspace {
             move |this, _, cx| {
                 this.in_repo(
                     &root,
-                    move |repo| repo.remove_tree(&path, lost.is_some()),
+                    move |repo| repo.remove_tree(&path, force),
                     move |this, (), _, cx| this.say(format!("Removed {said}"), cx),
                     cx,
                 );
