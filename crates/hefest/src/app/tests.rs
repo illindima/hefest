@@ -1825,6 +1825,12 @@ async fn worktrees_of_all_repositories_with_diffs_agents_merge_and_remove() {
     settle(&mut a, Duration::from_millis(100)).await;
     assert!(tree.exists());
     type_keys(&mut a, "x down enter");
-    pump(&mut a, "removed", |_| !tree.exists()).await;
+    // The folder goes first, then the branch, and then it is said.
+    pump(&mut a, "removed", |a| {
+        let said = a.state.status.as_ref();
+        said.is_some_and(|s| s.text.starts_with("Removed "))
+    })
+    .await;
+    assert!(!tree.exists());
     assert!(!git(&root, &["branch"]).contains("fix-login"));
 }
