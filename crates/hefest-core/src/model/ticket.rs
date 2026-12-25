@@ -355,15 +355,45 @@ pub fn on_the_web(url: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || "\"'<>`\\".contains(c))
 }
 
-/// Text without control characters and without those that hide something.
+/// Text without control characters and without those that nobody sees: many of them in a row can
+/// spell something. One that joins letters or shapes a sign stays where it does so.
 pub fn visible(text: &str) -> String {
-    let hidden = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c,
-                '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{202a}'..='\u{202e}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
-    };
-    text.chars().filter(|c| !hidden(*c)).collect()
+    let mut out = String::with_capacity(text.len());
+    let mut all = text.chars().peekable();
+    // Whether the last one that was kept is there to be seen.
+    let mut seen = false;
+    while let Some(c) = all.next() {
+        let shapes = match c {
+            '\u{fe0e}' | '\u{fe0f}' => seen,
+            '\u{200c}' | '\u{200d}' => {
+                let next = all
+                    .peek()
+                    .is_some_and(|n| !n.is_whitespace() && !unseen(*n));
+                // An emoji can have been shaped just before.
+                (seen || out.ends_with('\u{fe0f}')) && next
+            }
+            _ => false,
+        };
+        if shapes || !unseen(c) {
+            out.push(c);
+            seen = !shapes && !c.is_whitespace();
+        }
+    }
+    out
+}
+
+/// Control characters, and those that Unicode says are not drawn
+/// (`Default_Ignorable_Code_Point`, and what is left of the format characters).
+fn unseen(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+            | '\u{890}' | '\u{891}' | '\u{8e2}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// The same on a single line.
@@ -444,6 +474,23 @@ mod tests {
         assert_eq!(t.title, "Fix[2J it now");
         assert_eq!(t.body, "Do this\n\tthen that");
         assert_eq!(t.url, None);
+        // Signs and scripts keep what shapes them, once each.
+        for same in ["❤️ ok", "👩‍💻", "🏳️‍🌈", "می‌خواهم", "ї, é, 日本"]
+        {
+            assert_eq!(visible(same), same);
+        }
+        let run: String = ('\u{fe00}'..='\u{fe0f}')
+            .chain('\u{e0100}'..='\u{e01ef}')
+            .collect();
+        assert_eq!(visible(&format!("a{run}{run}b")), "a\u{fe0e}b");
+        assert_eq!(
+            visible("a\u{200d}\u{200c}\u{200d}b \u{200d}c"),
+            "a\u{200d}b c"
+        );
+        assert_eq!(
+            visible("a\u{ad}\u{34f}\u{3164}\u{115f}\u{180e}\u{61c}b"),
+            "ab"
+        );
         assert!(on_the_web("https://a.example/browse/A-1"));
         assert!(!on_the_web("https://a.example/ --flag"));
     }

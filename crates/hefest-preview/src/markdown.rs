@@ -734,7 +734,8 @@ mod tests {
             assert!(!shown(hides).contains("KEYS"), "{hides}: {}", shown(hides));
         }
         // What is nothing on the page is nothing here.
-        let codes = "a&#xE0041;&#x200b;b `c` [d&#x202e;](https://a.example) &#27;[2J";
+        let codes =
+            "a&#xE0041;&#x200b;&#xAD;&#x3164;&#xFE01;b `c` [d&#x202e;](https://a.example) &#27;[2J";
         assert_eq!(shown(codes), "ab `c` d (a.example) [2J");
     }
 
