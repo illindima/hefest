@@ -395,8 +395,8 @@ tests a project.
   is bound to its address and project: changing `trackers.yaml` does not send it somewhere else.
 - **What others wrote** loses its control and invisible characters (`Ticket::cleaned`) before it is
   drawn or handed to an agent, and the request is typed, never sent (`hefest_term::unsent`).
-- **What a page does not show** (`hefest_preview::markdown::shown`: comments, attributes, unused
-  definitions) is not in the request either.
+- **The request** is made from the blocks the task's page draws (`hefest_preview::markdown::shown`),
+  not from the text itself: what no page shows cannot reach the agent unseen.
 - **Trust** goes over to a worktree only if it was made just now on a new branch (`TreeFor::begun`).
   One that was found, or is on a branch there was, keeps its own answer.
 - **When to type it:** once the agent has reported that it is ready and its terminal has been quiet

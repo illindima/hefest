@@ -320,8 +320,8 @@ impl Detail {
     }
 
     /// The first request to an agent that is to work on it.
-    /// `shown`: a text without what its page does not show. An agent is not to be told
-    /// something that the user could not see.
+    /// `shown`: what a page of a text shows. An agent is not to be told something that the user
+    /// could not see.
     pub fn request(&self, shown: fn(&str) -> String) -> String {
         let t = &self.ticket;
         let mut out = format!("Work on the task {}: {}\n", t.key, t.title);
@@ -329,15 +329,8 @@ impl Detail {
             out.push_str(url);
             out.push('\n');
         }
-        let mut about = shown(&t.body);
-        for r in &self.remarks {
-            about.push_str(&format!(
-                "\n\n{} on {}:\n{}",
-                r.author,
-                r.date,
-                shown(&r.text)
-            ));
-        }
+        // Of the whole page at once: what begins in one remark can hide the next.
+        let about = shown(&self.page());
         let about = about.trim();
         if about.is_empty() {
             return out;
@@ -483,7 +476,7 @@ mod tests {
         });
         let said = d.request(str::to_string);
         assert!(
-            said.contains("Broken\n\nOlha on 2026-12-25:\nSince Monday\n"),
+            said.contains("Broken\n\n---\n\n**Olha**, 2026-12-25\n\nSince Monday\n"),
             "{said}"
         );
     }

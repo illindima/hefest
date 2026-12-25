@@ -565,8 +565,8 @@ tasks of each open folder, then those of the trackers you connected.
   what the tracker allows now), add a comment, or open it in the tracker.
 - **Start an agent on it** (`w`): in a worktree named after the task, or in the folder as it is.
   The task is typed into the agent's prompt and **not sent**: others may have written it, so read
-  it, add to it, then press `enter`. What the task's page does not show, such as comments in HTML,
-  is left out. A task that has a worktree is marked, and starting on it again goes to the same one.
+  it, add to it, then press `enter`. It gets what the task's page shows,
+  so nothing can hide in a comment in HTML. A task that has a worktree is marked, and starting on it again goes to the same one.
 
 What Hefest asks a tracker for: the open tasks of that project, and what was done lately. It asks
 every minute and a half while you look at them, and never otherwise. It cannot delete anything there.
