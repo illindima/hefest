@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Widget};
 
 use crate::pane::{Panes, RenderCtx};
-use crate::panes::agents::unchanged;
+use crate::panes::agents::{cells, unchanged};
 use crate::panes::binding;
 use crate::theme::{Glyphs, Theme};
 
@@ -143,7 +143,7 @@ fn render_request(
     let warn = Style::new().fg(t.warn);
     let mut text = unchanged(&request.what, usize::from(area.width));
     let room = usize::from(area.height.saturating_sub(5));
-    let cut = text.len() > room || area.width < 2;
+    let cut = text.len() > room || text.iter().any(|l| cells(l) > usize::from(area.width));
     let more = text.len().saturating_sub(room);
     text.truncate(room);
     let all: &[(&str, &str)] = match request.whole {

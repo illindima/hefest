@@ -3262,6 +3262,7 @@ dependencies = [
  "insta",
  "nucleo",
  "ratatui",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

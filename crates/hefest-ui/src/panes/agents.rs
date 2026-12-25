@@ -9,12 +9,12 @@ use hefest_core::{
     Action, AgentStatus, Key, KeyCode, Mouse, MouseButton, MouseKind, PaneCommand, PaneId,
     PaneKind, PromptKind, StatusLevel,
 };
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::binding;
 use crate::pane::{Pane, PaneOutcome, RenderCtx};
@@ -171,21 +171,37 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// All of a text in lines of `width` cells, with nothing left out or moved together: it is what
-/// somebody decides about.
+/// How many cells a text takes. Counted by the signs that are drawn, as ratatui does: several
+/// characters can make one, and a wider one than they are alone.
+pub(crate) fn cells(text: &str) -> usize {
+    text.graphemes(true)
+        .map(|g| usize::from(g.cell_width()))
+        .sum()
+}
+
+/// All of a text in lines of `width` cells (two at least), with nothing left out or moved
+/// together: it is what somebody decides about. What cannot be drawn is spelled out.
 pub(crate) fn unchanged(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(2);
     let mut out = Vec::new();
     for line in text.lines() {
+        let line = line.replace('\t', " ");
         let (mut row, mut used) = (String::new(), 0);
-        for c in line.chars() {
-            let c = if c == '\t' { ' ' } else { c };
-            let cells = c.width().unwrap_or(0);
-            if used + cells > width.max(2) {
+        let mut add = |sign: &str, wide: usize| {
+            if used + wide > width {
                 out.push(std::mem::take(&mut row));
                 used = 0;
             }
-            row.push(c);
-            used += cells;
+            row.push_str(sign);
+            used += wide;
+        };
+        for sign in line.graphemes(true) {
+            if sign.contains(char::is_control) || !(1..=width).contains(&cells(sign)) {
+                let code = sign.escape_unicode().to_string();
+                code.split_inclusive(|_| true).for_each(|c| add(c, 1));
+            } else {
+                add(sign, cells(sign));
+            }
         }
         out.push(row);
     }
@@ -546,7 +562,8 @@ impl AgentsPane {
             let seen = (self.scroll + height).min(end).saturating_sub(first);
             self.read.lines = self.read.lines.max(seen);
         }
-        self.read.whole |= self.read.lines >= end - first;
+        // Narrower than this, the ends of the lines are cut off.
+        self.read.whole |= width >= 9 && self.read.lines >= end - first;
     }
 
     /// What an agent wants to be allowed, word for word, and the keys to answer.
@@ -691,6 +708,29 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use hefest_core::model::agent::{Background, Past};
+
+    #[test]
+    fn a_line_of_a_request_is_never_wider_than_its_place() {
+        // Signs that are two cells wide, of characters that are one and none.
+        let wide = "1\u{fe0f}".repeat(30);
+        let family = "\u{1f469}\u{200d}\u{1f467}";
+        // And one that is wider than any place.
+        let heap = format!("a{}", "\u{ff9e}".repeat(50));
+        let text = format!("echo {wide}{heap}; rm -rf ~ {family}{family} end\n\u{301}x\tи\u{306}");
+        for width in 2..40 {
+            let lines = unchanged(&text, width);
+            assert!(lines.iter().all(|l| cells(l) <= width));
+            let area = Rect::new(0, 0, width as u16, lines.len() as u16);
+            let mut buf = Buffer::empty(area);
+            Paragraph::new(lines.join("\n")).render(area, &mut buf);
+            let drawn: String = buf.content.iter().map(|c| c.symbol()).collect();
+            let drawn = drawn.replace(' ', "");
+            assert!(
+                drawn.contains(&format!("rm-rf~{family}{family}end")),
+                "{width}: {drawn}"
+            );
+        }
+    }
 
     #[test]
     fn keys_start_agents_and_rename() {

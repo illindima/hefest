@@ -14,6 +14,7 @@ hefest-preview.workspace = true
 hefest-term.workspace = true
 ratatui.workspace = true
 nucleo.workspace = true
+unicode-segmentation.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
