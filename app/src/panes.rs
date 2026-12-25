@@ -9,6 +9,7 @@ use gpui::{
     px, relative,
 };
 use hefest_core::model::layout::{MAX_RATIO, MIN_RATIO, neighbor};
+use hefest_core::model::preview::Preview;
 use hefest_core::{Axis, Dir, Node, PaneId, Rect};
 
 use crate::actions::*;
@@ -18,6 +19,7 @@ use crate::editor_view::EditorView;
 use crate::log_view::LogView;
 use crate::picker::Choice;
 use crate::platform::{MAC, TERMINAL_KEY};
+use crate::preview::PreviewView;
 use crate::terminal_view::TerminalView;
 use crate::theme::Theme;
 use crate::ui::{icon, icon_button, popup, tip};
@@ -45,6 +47,7 @@ pub enum Item {
     Diff(Entity<DiffView>),
     Log(Entity<LogView>),
     Board(Entity<BoardView>),
+    Preview(Entity<PreviewView>),
 }
 
 impl Item {
@@ -55,6 +58,7 @@ impl Item {
             Item::Diff(v) => v.focus_handle(cx),
             Item::Log(v) => v.focus_handle(cx),
             Item::Board(v) => v.focus_handle(cx),
+            Item::Preview(v) => v.focus_handle(cx),
         }
     }
 
@@ -65,6 +69,7 @@ impl Item {
             Item::Diff(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Log(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Board(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
+            Item::Preview(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
         }
     }
 
@@ -75,6 +80,7 @@ impl Item {
             Item::Diff(v) => v.clone().into_any_element(),
             Item::Log(v) => v.clone().into_any_element(),
             Item::Board(v) => v.clone().into_any_element(),
+            Item::Preview(v) => v.clone().into_any_element(),
         }
     }
 }
@@ -247,19 +253,19 @@ impl Workspace {
         })
     }
 
-    fn pane_of(&self, item: &Item) -> Option<PaneId> {
+    pub fn pane_of(&self, item: &Item) -> Option<PaneId> {
         let mut all = self.groups.iter();
         all.find(|(_, g)| g.items.contains(item)).map(|(id, _)| *id)
     }
 
-    fn new_pane(&mut self) -> PaneId {
+    pub fn new_pane(&mut self) -> PaneId {
         self.next_pane += 1;
         let id = PaneId(self.next_pane);
         self.groups.insert(id, Group::default());
         id
     }
 
-    fn only_agents(&self, id: PaneId) -> bool {
+    pub fn only_agents(&self, id: PaneId) -> bool {
         self.groups.get(&id).is_some_and(|g| {
             !g.items.is_empty() && g.items.iter().all(|i| matches!(i, Item::Terminal(_)))
         })
@@ -572,8 +578,28 @@ impl Workspace {
                 None => (mark("terminal"), v.read(cx).title().to_string(), false),
             },
             Item::Diff(d) => (mark("branch"), d.read(cx).title(), false),
-            Item::Log(_) => (mark("history"), "History".into(), false),
+            Item::Log(l) => {
+                let of = l.read(cx).repo;
+                let mut repos = self.repos().filter(|_| self.repos().count() > 1);
+                let name = match repos.find(|(id, _)| *id == of) {
+                    Some((_, git)) => format!("History of {}", git.name()),
+                    None => "History".into(),
+                };
+                (mark("history"), name, false)
+            }
             Item::Board(_) => (mark("split"), "Worktrees".into(), false),
+            Item::Preview(p) => {
+                let p = p.read(cx);
+                let name = p.path().file_name().unwrap_or_default().to_string_lossy();
+                // The text of the same file may be open beside it.
+                let mark = if p.kind().is_text() {
+                    mark("eye")
+                } else {
+                    let (image, color) = t.file(&name);
+                    icon(image, color).into_any_element()
+                };
+                (mark, name.into_owned(), false)
+            }
         }
     }
 
@@ -702,11 +728,15 @@ impl Workspace {
             menu.push(Choice::new("edit", "Rename…", move |w, window, cx| {
                 w.rename_agent(id, window, cx);
             }));
+            menu.extend(a.stays().then(|| Self::leaving(id)));
         }
         if let Item::Editor(e) = item
             && let Some(path) = e.read(cx).path().cloned()
         {
             menu.extend(self.path_menu(&path));
+        }
+        if let Item::Preview(p) = item {
+            menu.extend(self.path_menu(p.read(cx).path()));
         }
         menu
     }
@@ -757,6 +787,11 @@ impl Workspace {
                 this.set_focused(pane);
                 this.close_pane(window, cx);
             }));
+        // Text that shows something.
+        let shows = match group.current() {
+            Some(Item::Editor(e)) => e.read(cx).path().is_some_and(|p| Preview::of(p).is_some()),
+            _ => false,
+        };
         let ended = match group.current() {
             Some(Item::Terminal(v)) => self.agents.of(v).filter(|_| v.read(cx).ended()),
             _ => None,
@@ -828,6 +863,17 @@ impl Workspace {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.zoomed = false;
                                                 cx.notify();
+                                            })),
+                                    )
+                                })
+                                .when(shows, |d| {
+                                    d.child(
+                                        icon_button("preview", "eye", t)
+                                            .debug_selector(|| "preview".into())
+                                            .tooltip(tip("Preview", "⇧⌘V", t))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.focused = pane;
+                                                this.toggle_preview(window, cx);
                                             })),
                                     )
                                 })

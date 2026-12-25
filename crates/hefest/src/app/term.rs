@@ -58,11 +58,15 @@ impl App {
             self.send_to(id, PaneMsg::TerminalFailed(msg));
             return;
         };
+        // A task runs in its folder, another terminal where the file in front is.
+        let task = self.state.terminal_tasks.get(&id);
+        let cwd = task.and_then(|t| t.folder.clone());
+        let cwd = cwd.unwrap_or_else(|| self.folder_here());
         let spawn = Spawn {
             name: profile.name,
             program: profile.program,
             args: profile.args,
-            cwd: self.index.root().to_path_buf(),
+            cwd,
             env: Vec::new(),
         };
         let tx = self.msg_tx.clone();

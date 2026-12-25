@@ -3,9 +3,9 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/illindima/hefest"
 
@@ -23,6 +23,8 @@ hefest-brain = { path = "crates/hefest-brain" }
 hefest-lsp = { path = "crates/hefest-lsp" }
 hefest-plugins = { path = "crates/hefest-plugins" }
 hefest-update = { path = "crates/hefest-update" }
+hefest-agents = { path = "crates/hefest-agents" }
+hefest-preview = { path = "crates/hefest-preview" }
 
 ratatui = "0.30"
 crossterm = { version = "0.29", features = ["event-stream"] }
@@ -46,6 +48,11 @@ regex = "1.13"
 regex-cursor = "0.1.5"
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
+# PDF, SVG and pictures, all in plain Rust.
+hayro = "0.10"
+resvg = "0.49"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 encoding_rs = "0.8"
 tree-sitter = "0.27"
 streaming-iterator = "0.1"
@@ -92,6 +99,7 @@ portable-pty = "0.9"
 alacritty_terminal = "0.26"
 nix = { version = "0.28", default-features = false, features = ["signal", "process"] }
 win32job = "2.1"
+getrandom = "0.4"
 notify = "9"
 notify-debouncer-full = "0.8"
 grep-searcher = "0.1"

@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, MouseButton, MouseDownEvent, SharedString, Window, div,
     prelude::*, px, uniform_list,
 };
+use hefest_core::model::files::Places;
 use hefest_fs::FsBatch;
 use hefest_fs::ops::{self, Done};
 
@@ -71,14 +72,15 @@ impl Workspace {
 
     fn file_op(
         &mut self,
-        op: impl FnOnce(&Path) -> std::io::Result<Done> + Send + 'static,
+        op: impl FnOnce(&Places) -> std::io::Result<Done> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.root.clone() else {
+        if self.root.is_none() {
             return;
-        };
+        }
+        let places = self.index.places().clone();
         self.job(
-            move || op(&root),
+            move || op(&places),
             |this, result, window, cx| match result {
                 Ok(done) => {
                     this.on_fs(FsBatch::Changes(done.changes), cx);
@@ -240,11 +242,16 @@ impl Workspace {
         } else {
             rel.rsplit_once('/').map_or("", |p| p.0).to_string()
         };
-        let [moved, copied, gone, sent] = std::array::from_fn(|_| rel.clone());
+        let new = Choice::new("plus", "New file or folder…", move |w, window, cx| {
+            w.new_file(&folder, window, cx);
+        });
+        if row.place {
+            return self.place_menu(&rel, new);
+        }
+        let [moved, copied, gone] = std::array::from_fn(|_| rel.clone());
+        let sent = self.index.places().mention(&self.index.abs(&rel));
         let mut menu = vec![
-            Choice::new("plus", "New file or folder…", move |w, window, cx| {
-                w.new_file(&folder, window, cx);
-            }),
+            new,
             Choice::new("edit", "Move or rename…", move |w, window, cx| {
                 w.rename_path(moved.clone(), false, window, cx);
             }),
@@ -262,14 +269,36 @@ impl Workspace {
         menu
     }
 
+    /// Of one of the folders that are open together.
+    fn place_menu(&self, name: &str, new: Choice) -> Vec<Choice> {
+        let path = self.index.abs(name);
+        let mut menu = vec![new];
+        let here = path.clone();
+        menu.push(Choice::new(
+            "terminal",
+            "Open a terminal here",
+            move |w, window, cx| w.terminal_in(here.clone(), window, cx),
+        ));
+        menu.extend(self.path_menu(&path));
+        if self.root.as_ref() != Some(&path) {
+            let title = format!("Take {name} out");
+            menu.push(Choice::new("close", title, move |w, window, cx| {
+                w.remove_folder(&path, window, cx);
+            }));
+        }
+        menu
+    }
+
     // ---- drawing -----------------------------------------------------------------------
 
     fn file_row(&self, row: &Row, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let change = self.git.changes.get(&row.path);
+        let change = self.change_of(&row.path);
         let color = match change {
             Some(c) => t.change(c),
-            None if row.folder.is_some() && self.git.folders.contains(&row.path) => t.modified,
+            // Its repository is in the panel of changes.
+            None if row.place => t.text,
+            None if row.folder.is_some() && self.has_changes(&row.path) => t.modified,
             None => t.text,
         };
         let (image, tint) = match row.folder {
@@ -302,6 +331,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .text_color(color)
+                    .when(row.place, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                     .child(SharedString::from(row.name().to_string())),
             )
             .children(change.map(|c| {
@@ -333,9 +363,7 @@ impl Workspace {
     fn draw_files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let rows = self.rows.clone();
-        let shown = self
-            .editor()
-            .and_then(|e| self.index.rel(e.read(cx).path()?));
+        let shown = self.file_in_front(cx).and_then(|p| self.index.rel(&p));
         div()
             .flex()
             .flex_col()

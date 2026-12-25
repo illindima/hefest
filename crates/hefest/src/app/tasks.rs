@@ -32,7 +32,15 @@ impl App {
                 test_at(query, *lang, text, (*line, *col))
             };
             let files = index.files();
-            let tasks = plugins.tasks(what, files, &read, here.as_deref(), &at, last.as_deref());
+            let tasks = plugins.tasks_in(
+                index.places(),
+                what,
+                files,
+                &read,
+                here.as_deref(),
+                &at,
+                last.as_deref(),
+            );
             let _ = tx.send(AppMsg::Tasks(what, tasks));
         });
     }

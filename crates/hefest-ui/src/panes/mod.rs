@@ -1,4 +1,4 @@
-//! Built-in panes: editor, file tree, project search, source control, diff, history, help
+//! Built-in panes: editor, previews, file tree, project search, source control, diff, history, help
 //! and placeholders.
 
 mod agents;
@@ -9,6 +9,7 @@ mod file_tree;
 pub(crate) mod git;
 mod help;
 mod log;
+mod preview;
 mod scratch;
 mod search;
 mod terminal;
@@ -24,6 +25,7 @@ pub use file_tree::FileTreePane;
 pub use git::GitPane;
 pub use help::HelpPane;
 pub use log::{LOG_PAGE, LogPane};
+pub use preview::{Doc as PreviewDoc, Go, PreviewPane};
 pub use scratch::ScratchPane;
 pub use search::SearchPane;
 pub use terminal::TerminalPane;

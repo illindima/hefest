@@ -3,7 +3,7 @@
 //! they report, formatting, fixes and definitions.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -110,8 +110,8 @@ pub struct Lsp {
     asked: HashMap<u64, Asked>,
     token: u64,
     pub offered: Offered,
-    /// Something was not started because the folder is not trusted.
-    pub held: bool,
+    /// The folders something was not started for because they are not trusted.
+    pub held: BTreeSet<PathBuf>,
     /// Counts the resets: what servers from before one still say is dropped.
     pub run: u64,
     /// Tests start servers with this instead.
@@ -137,7 +137,7 @@ impl Lsp {
         self.problems.clear();
         self.asked.clear();
         self.offered = Offered::default();
-        self.held = false;
+        self.held.clear();
         self.run += 1;
     }
 
@@ -187,9 +187,9 @@ fn convert(text: &ropey::Rope, enc: Encoding, raw: &[RawDiagnostic]) -> Vec<Diag
 impl Workspace {
     /// Keeps servers in step with the open files. Runs after every edit.
     pub fn sync_lsp(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone().filter(|_| self.config.lsp.enabled) else {
+        if self.root.is_none() || !self.config.lsp.enabled {
             return;
-        };
+        }
         let mut seen = HashSet::new();
         let editors: Vec<_> = self.editors().cloned().collect();
         for e in editors {
@@ -205,9 +205,11 @@ impl Workspace {
             let (Some(path), Some(lang)) = (path, lang) else {
                 continue;
             };
-            if !path.starts_with(&root) || text.len_bytes() > MAX_BYTES {
-                continue;
-            }
+            // Each folder has servers of its own.
+            let root = match self.index.places().of(&path) {
+                Some(place) if text.len_bytes() <= MAX_BYTES => place.path.clone(),
+                _ => continue,
+            };
             seen.insert(path.clone());
             let sent = i64::try_from(version).unwrap_or(i64::MAX);
             if let Some(open) = self.lsp.open.get_mut(&path) {
@@ -229,9 +231,15 @@ impl Workspace {
                 &path,
                 &which,
                 &root,
-                self.trusted == Some(true),
+                self.trusts.yes(&root),
             );
-            self.lsp.held |= plan.held;
+            let plan = match self.root.as_ref() == Some(&root) {
+                true => plan,
+                false => plan.for_folder(&root),
+            };
+            if plan.held {
+                self.lsp.held.insert(root.clone());
+            }
             for m in plan.missing {
                 if self.lsp.skipped.insert(m.what) {
                     self.say(m.text, cx);
@@ -282,14 +290,16 @@ impl Workspace {
 
     /// Asks once, when something waits for the answer.
     fn ask_trust_if_needed(&mut self, cx: &mut Context<Self>) {
-        if !self.lsp.held || self.trusted.is_some() || self.trust_asked {
+        let mut held = self.lsp.held.iter();
+        let open = |f: &&PathBuf| self.trusts.answer(f).is_none() && !self.trust_asked.contains(*f);
+        let Some(folder) = held.find(open).cloned() else {
             return;
-        }
-        self.trust_asked = true;
+        };
+        self.trust_asked.insert(folder.clone());
         let window = self.window;
         cx.spawn(async move |this, cx| {
             let _ = window.update(cx, |_, window, cx| {
-                this.update(cx, |this, cx| this.ask_trust(window, cx))
+                this.update(cx, |this, cx| this.ask_trust(folder, window, cx))
             });
         })
         .detach();
@@ -649,8 +659,9 @@ impl Workspace {
         mut places: Vec<(PathBuf, Pos)>,
         cx: &mut Context<Self>,
     ) {
-        let root = self.index.root().to_path_buf();
-        places.retain(|(p, _)| !hefest_lsp::uri::elsewhere(p, &root));
+        let folders = self.index.places().clone();
+        let all = folders.all();
+        places.retain(|(p, _)| all.iter().any(|f| !hefest_lsp::uri::elsewhere(p, &f.path)));
         // Open files as they are now; the rest from disk.
         let open: HashMap<PathBuf, String> = self
             .editors()
@@ -674,9 +685,8 @@ impl Workspace {
                     let start = byte.saturating_sub(indent).min(shown.len());
                     let named = shown[start..].starts_with(&name);
                     let end = if named { start + name.len() } else { start };
-                    let rel = path.strip_prefix(&root).unwrap_or(&path);
                     let hit = Hit {
-                        rel: rel.to_string_lossy().into_owned(),
+                        rel: folders.show(&path),
                         line: pos.line as usize + 1,
                         col,
                         text: shown,

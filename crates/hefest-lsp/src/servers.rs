@@ -307,6 +307,17 @@ impl Finder<'_> {
     }
 }
 
+impl Plan {
+    /// For one of several open folders: it does not share its servers with the others.
+    pub fn for_folder(mut self, folder: &Path) -> Self {
+        let own = |id: &mut String| *id = format!("{}: {id}", folder.display());
+        self.servers.iter_mut().for_each(|s| own(&mut s.id));
+        self.formatter.iter_mut().for_each(own);
+        self.fixer.iter_mut().for_each(|f| own(&mut f.0));
+        self
+    }
+}
+
 /// The servers for `file`, in the language `key`. `path` finds a program on `PATH`; `trusted`
 /// is whether `root`, the opened folder, may run code of its own.
 pub fn plan(
@@ -591,6 +602,11 @@ mod tests {
         assert_eq!(ts.formatter.as_ref(), Some(&ts.servers[3].id));
         let fix = Fix::Method("hefest/fix".into());
         assert_eq!(ts.fixer, Some((ts.servers[2].id.clone(), fix)));
+        // Open with another folder, it has the same servers for itself.
+        let own = ts.clone().for_folder(Path::new("/w/api"));
+        assert_eq!(own.formatter.as_ref(), Some(&own.servers[3].id));
+        assert_eq!(own.fixer.unwrap().0, own.servers[2].id);
+        assert_ne!(own.servers[2].id, ts.servers[2].id);
         assert!(ts.servers[2].args[1].contains("publishDiagnostics"));
         assert!(ts.servers[2].id.len() < 200, "without the text");
         assert!(ts.missing.is_empty());

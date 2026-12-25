@@ -18,6 +18,8 @@ pub enum PaneKind {
     Help,
     Scratch,
     Editor,
+    /// A file as what it is: a picture, a PDF, Markdown laid out.
+    Preview,
     FileTree,
     Search,
     /// Source control: changes, staging, commit, branches, stashes.
@@ -45,6 +47,7 @@ impl PaneKind {
             PaneKind::Help => "Help",
             PaneKind::Scratch => "Scratch",
             PaneKind::Editor => "Editor",
+            PaneKind::Preview => "Preview",
             PaneKind::FileTree => "Files",
             PaneKind::Search => "Search",
             PaneKind::Git => "Source Control",
@@ -69,7 +72,7 @@ impl PaneKind {
     pub fn is_main(self) -> bool {
         matches!(
             self,
-            PaneKind::Editor | PaneKind::Welcome | PaneKind::Scratch
+            PaneKind::Editor | PaneKind::Preview | PaneKind::Welcome | PaneKind::Scratch
         )
     }
 }

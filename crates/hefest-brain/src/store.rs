@@ -14,6 +14,8 @@ pub struct Dirs {
     /// `<workspace>/.hefest/brain` (none: no project open). The project has a brain only
     /// once this folder exists ([`create_project_brain`]).
     pub repo: Option<PathBuf>,
+    /// The same in the other folders that are open with it: their notes are read too.
+    pub more: Vec<PathBuf>,
     /// The global brain, `~/.hefest/brain` by default.
     pub global: PathBuf,
     /// `<global>/inbox/<project>`: proposals from earlier versions, still listed.
@@ -27,9 +29,16 @@ impl Dirs {
         let project = workspace.map_or_else(|| "no-project".to_string(), project_key);
         Dirs {
             repo: workspace.map(|w| w.join(".hefest").join("brain")),
+            more: Vec::new(),
             inbox: global.join("inbox").join(project),
             global,
         }
+    }
+
+    /// With the notes of other folders.
+    pub fn and<'a>(mut self, others: impl Iterator<Item = &'a Path>) -> Dirs {
+        self.more = others.map(|w| w.join(".hefest").join("brain")).collect();
+        self
     }
 
     /// The project's brain folder, if the project has one.
@@ -107,7 +116,9 @@ fn md_files(dir: &Path, skip: Option<&Path>, out: &mut Vec<PathBuf>) {
 pub fn load_all(dirs: &Dirs) -> Vec<Note> {
     let mut notes = Vec::new();
     let global_inbox = dirs.global.join("inbox");
-    for (scope, dir, skip) in [
+    let more = dirs.more.iter();
+    let more = more.map(|d| (Scope::Repo, Some(d.clone()), None));
+    let all = [
         (Scope::Repo, dirs.repo.clone(), None),
         (
             Scope::Global,
@@ -115,7 +126,8 @@ pub fn load_all(dirs: &Dirs) -> Vec<Note> {
             Some(global_inbox.as_path()),
         ),
         (Scope::Inbox, Some(dirs.inbox.clone()), None),
-    ] {
+    ];
+    for (scope, dir, skip) in all.into_iter().chain(more) {
         let Some(dir) = dir else { continue };
         let mut files = Vec::new();
         let workspace = workspace_of(&dir).filter(|_| scope == Scope::Repo);
@@ -137,16 +149,17 @@ pub fn load_all(dirs: &Dirs) -> Vec<Note> {
         }
     }
     // A project's note must not pass for one of the user's own with the same id.
-    let own: HashSet<String> = notes
+    let mut taken: HashSet<String> = notes
         .iter()
         .filter(|n| n.scope != Scope::Repo)
         .map(|n| n.id.clone())
         .collect();
     for n in notes.iter_mut().filter(|n| n.scope == Scope::Repo) {
-        if own.contains(&n.id) {
+        if taken.contains(&n.id) {
             let mut free = (2..).map(|i| format!("{}-{i}", n.id));
-            n.id = free.find(|id| !own.contains(id)).unwrap_or_default();
+            n.id = free.find(|id| !taken.contains(id)).unwrap_or_default();
         }
+        taken.insert(n.id.clone());
     }
     notes
 }
@@ -543,5 +556,33 @@ mod tests {
         let all = load_all(&Dirs::new(Some(&ws), &global));
         let ids: Vec<_> = all.iter().map(|n| (n.scope, n.id.as_str())).collect();
         assert_eq!(ids, [(Scope::Repo, "mine-2"), (Scope::Global, "mine")]);
+    }
+
+    #[test]
+    fn notes_of_all_open_folders_are_read_and_new_ones_go_to_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (web, api) = (dir.path().join("web"), dir.path().join("api"));
+        let global = dir.path().join("global");
+        let of = |ws: &Path| Dirs::new(Some(ws), &global);
+        for (ws, id) in [(&web, "from-web"), (&api, "from-api")] {
+            std::fs::create_dir(ws).unwrap();
+            create_project_brain(ws, "hefest").unwrap();
+            let mut note = Note::new(id, Kind::Fact, Scope::Repo, id, "Text.");
+            save(&of(ws), &mut note).unwrap();
+        }
+        let titles = |dirs: &Dirs| {
+            let mut all: Vec<_> = load_all(dirs)
+                .into_iter()
+                .map(|n| n.title().to_string())
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(titles(&of(&web)), ["from-web"]);
+        let both = of(&web).and([api.as_path()].into_iter());
+        assert_eq!(titles(&both), ["from-api", "from-web"]);
+        let mut new = Note::new("new", Kind::Fact, Scope::Repo, "new", "Text.");
+        save(&both, &mut new).unwrap();
+        assert_eq!(titles(&of(&web)), ["from-web", "new"]);
     }
 }

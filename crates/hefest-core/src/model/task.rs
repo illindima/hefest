@@ -47,6 +47,8 @@ pub struct Task {
     pub title: String,
     pub detail: String,
     pub command: String,
+    /// Where it runs, if not in the main folder.
+    pub folder: Option<std::path::PathBuf>,
 }
 
 /// The test at the cursor.

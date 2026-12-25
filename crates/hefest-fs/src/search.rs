@@ -1,7 +1,6 @@
 //! Project-wide search (ripgrep's engine) over the indexed files, in parallel and
 //! cancellable, streaming results in batches.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -11,6 +10,7 @@ use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::sinks::UTF8;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
 
+use hefest_core::model::files::Places;
 use hefest_core::model::find::{Hit, SearchQuery, SearchStats};
 
 const MAX_LINE_DISPLAY: usize = 300;
@@ -118,19 +118,27 @@ impl FileMask {
 
     /// Whether a `/`-separated relative path passes the mask.
     pub fn matches(&self, rel: &str) -> bool {
-        let name = rel.rsplit('/').next().unwrap_or(rel);
-        if self.exclude_names.is_match(name) || self.exclude_paths.is_match(rel) {
-            return false;
-        }
-        !self.any_include || self.include_names.is_match(name) || self.include_paths.is_match(rel)
+        self.matches_any(&[rel])
+    }
+
+    /// The same for a file with several paths.
+    fn matches_any(&self, rels: &[&str]) -> bool {
+        let on = |names: &globset::GlobSet, paths: &globset::GlobSet| {
+            rels.iter().any(|rel| {
+                let name = rel.rsplit('/').next().unwrap_or(rel);
+                names.is_match(name) || paths.is_match(rel)
+            })
+        };
+        !on(&self.exclude_names, &self.exclude_paths)
+            && (!self.any_include || on(&self.include_names, &self.include_paths))
     }
 }
 
-/// Searches `files` (relative to `root`). Batches of hits go to `on_batch` from the
+/// Searches `files`, as they are called in `places`. Batches of hits go to `on_batch` from the
 /// calling thread, in no particular file order. Stops after `max_hits` or when `cancel`
 /// is set.
 pub fn search(
-    root: &Path,
+    places: &Places,
     files: &[String],
     query: &SearchQuery,
     max_hits: usize,
@@ -139,11 +147,19 @@ pub fn search(
 ) -> Result<SearchStats, String> {
     let matcher = build_matcher(query)?;
     let mask = FileMask::new(&query.mask)?;
+    // A mask may begin at the folder, or name it.
+    let picked = |f: &str| {
+        let inner = places.split(f).map_or(f, |s| s.1);
+        match places.many() {
+            true => mask.matches_any(&[f, inner]),
+            false => mask.matches(f),
+        }
+    };
     let filtered: Vec<String>;
     let files = if query.mask.trim().is_empty() {
         files
     } else {
-        filtered = files.iter().filter(|f| mask.matches(f)).cloned().collect();
+        filtered = files.iter().filter(|f| picked(f)).cloned().collect();
         &filtered[..]
     };
     let threads = std::thread::available_parallelism()
@@ -172,7 +188,7 @@ pub fn search(
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(rel) = files.get(i) else { break };
-                    let path = rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c));
+                    let path = places.abs(rel);
                     // A link may lead to a device or a pipe, which would never be done.
                     if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
                         continue;
@@ -256,10 +272,10 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.path().join("bin.dat"), b"needle\x00\x01\x02").unwrap();
-        let idx = crate::scan(dir.path());
+        let idx = crate::scan(&Places::one(dir.path().into()));
         let mut hits = Vec::new();
         let stats = search(
-            dir.path(),
+            idx.places(),
             idx.files(),
             &q,
             max,
@@ -382,5 +398,38 @@ mod tests {
             ..Default::default()
         };
         assert!(build_matcher(&q).is_err());
+    }
+
+    #[test]
+    fn several_folders_are_searched_and_masked_together() {
+        let (web, api) = (tree(&["src/a.ts"]), tree(&["src/b.rs"]));
+        std::fs::write(web.path().join("src/a.ts"), "needle").unwrap();
+        std::fs::write(api.path().join("src/b.rs"), "needle").unwrap();
+        let places = Places::new(web.path().into(), vec![api.path().into()]);
+        let (a, b) = (&places.all()[0].name, &places.all()[1].name);
+        let idx = crate::scan(&places);
+        let found = |mask: &str| {
+            let query = SearchQuery {
+                pattern: "needle".into(),
+                mask: mask.into(),
+                ..SearchQuery::default()
+            };
+            let mut hits = Vec::new();
+            let stop = AtomicBool::new(false);
+            let give = |b: Vec<Hit>| hits.extend(b.into_iter().map(|h| h.rel));
+            search(&places, idx.files(), &query, 10, &stop, give).unwrap();
+            hits.sort();
+            hits
+        };
+        let (ts, rs) = (format!("{a}/src/a.ts"), format!("{b}/src/b.rs"));
+        let mut both = [ts.clone(), rs.clone()];
+        both.sort();
+        assert_eq!(found(""), both);
+        assert_eq!(found("*.ts"), [ts.as_str()]);
+        // A mask begins at each folder, or names one.
+        assert_eq!(found("src/**"), both);
+        assert_eq!(found(&format!("{b}/**")), [rs.as_str()]);
+        assert_eq!(found(&format!("!{a}/**")), [rs]);
+        assert_eq!(found("!src/*.rs"), [ts]);
     }
 }

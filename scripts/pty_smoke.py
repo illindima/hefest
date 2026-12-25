@@ -391,17 +391,24 @@ def agent_main(binary: str) -> list:
         return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(out[start:]))
 
     wait_for_frame(fd, out, pump)
+    def until(text: str, screen) -> bool:
+        """Whether it shows. New programs can take a while to start on a busy computer."""
+        end = time.time() + 20
+        while text.encode() not in screen():
+            if time.time() > end:
+                return False
+            pump(0.2)
+        return True
+
     os.write(fd, b"\x1da")  # ctrl+] a: new agent
-    pump(2.0)
-    if b"fake-claude-ready" not in plain():
+    if not until("fake-claude-ready", plain):
         failures.append("agent: claude did not start in the pane")
-    if "claude 1 · ready".encode() not in redrawn():
+    if not until("claude 1 · ready", redrawn):
         failures.append("agent: the SessionStart hook did not make it ready")
     os.write(fd, b"build it\r")
-    pump(2.0)
-    if b"asked-for-permission" not in plain():
+    if not until("asked-for-permission", plain):
         failures.append("agent: the prompt did not reach claude")
-    if "needs you: permission for Bash".encode() not in redrawn():
+    if not until("needs you: permission for Bash", redrawn):
         failures.append("agent: the permission request was not shown as needing you")
     os.write(fd, QUIT)
     deadline = time.time() + 5
@@ -413,6 +420,16 @@ def agent_main(binary: str) -> list:
     else:
         os.kill(pid, signal.SIGKILL)
         failures.append("agent: hefest did not exit")
+    # It goes on without Hefest, until it is told to end.
+    def ask(*words: str) -> str:
+        done = subprocess.run([binary, "agents", *words], env=env, capture_output=True, text=True, timeout=20)
+        return done.stdout + done.stderr
+
+    if "needs you" not in ask():
+        failures.append(f"agent: it does not go on in the background: {ask()}")
+    ask("stop", "all")
+    if "No agents" not in ask():
+        failures.append(f"agent: it was not ended: {ask()}")
     agents = os.path.join(root, "state", "agents")
     if os.path.isdir(agents) and os.listdir(agents):
         failures.append(f"agent: the run's hook files were left behind: {os.listdir(agents)}")

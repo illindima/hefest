@@ -598,6 +598,9 @@ impl Pane for TerminalPane {
             return PaneOutcome::Ignored;
         };
         let inside = self.area.contains(Position::new(mouse.x, mouse.y));
+        if inside && matches!(mouse.kind, MouseKind::Down(_)) {
+            term.claim();
+        }
         let mode = term.mode();
         // Programs that asked for the mouse get it, unless shift is held (then we select).
         if mode.intersects(TermMode::MOUSE_MODE) && !mouse.mods.shift && self.copy.is_none() {
@@ -705,7 +708,7 @@ impl Pane for TerminalPane {
             }
             PaneCommand::SendPrefix => term.write(&[0x1d]),
             PaneCommand::Clear => {
-                term.lock().grid_mut().clear_history();
+                term.clear_history();
                 // ctrl+l: the shell clears the screen and redraws its prompt.
                 term.write(&[0x0c]);
             }
@@ -770,6 +773,20 @@ impl Pane for TerminalPane {
 
     fn exited(&self) -> bool {
         self.term.as_ref().is_some_and(|t| t.exit().is_some())
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.term.as_ref()?.failed()
+    }
+
+    fn close(&mut self) {
+        if let Some(term) = &mut self.term {
+            term.close();
+        }
+    }
+
+    fn as_terminal(&self) -> Option<&Terminal> {
+        self.term.as_ref()
     }
 
     fn attachment(&self) -> Option<crate::pane::Attachment> {

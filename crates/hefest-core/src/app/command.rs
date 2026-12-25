@@ -68,6 +68,9 @@ commands! {
     "pane.shrink_height", "Pane: decrease height" =>
         Action::ResizePane { axis: Axis::Vertical, grow: false };
 
+    "folder.add", "Workplace: add a folder or repository to this one…" =>
+        Action::OpenPrompt { kind: PromptKind::AddFolder, text: String::new() };
+    "folder.remove", "Workplace: take a folder out…" => Action::RemoveFolder(None);
     "folder.trust", "Folder: trust it, or stop trusting it…" => Action::AskTrust;
     "setup.open", "Setup: open this folder's tabs (replaces the current ones)" => Action::OpenSetup;
     "setup.create", "Setup: write a .hefest.yaml for this folder" => Action::CreateSetup;
@@ -87,6 +90,7 @@ commands! {
     "tab.goto_9", "Tab: go to 9" => Action::GotoTab(8);
 
     "file.find", "Go to file…" => Action::OpenFinder;
+    "file.preview", "File: preview Markdown, SVG (or back to the text)" => Action::TogglePreview;
     "file.new", "New file or folder…" =>
         Action::OpenPrompt { kind: PromptKind::NewFile, text: String::new() };
     "filetree.toggle", "File tree: open / focus / close" => Action::ToggleFileTree;
@@ -101,6 +105,9 @@ commands! {
     "terminal.clear", "Terminal: clear screen and scrollback" => Action::PaneCommand(PaneCommand::Clear);
     "agents.open", "Agents: overview (every agent and what it is doing)" => Action::OpenAgents;
     "worktrees.open", "Worktrees: what changed in each, and who works there" => Action::OpenWorktrees;
+    "agents.next", "Agents: go to the next one that needs you" => Action::NextWaiting;
+    "agents.history", "Agents: continue a past conversation…" => Action::OpenHistory;
+    "agent.leave", "Agent: close its pane, leave it running in the background" => Action::LeaveAgent(None);
     "agent.new", "Agent: new Claude Code" => Action::NewAgent { program: None };
     "agent.copilot", "Agent: new GitHub Copilot CLI" =>
         Action::NewAgent { program: Some(std::borrow::Cow::Borrowed("copilot")) };
@@ -159,6 +166,7 @@ commands! {
     "git.fetch", "Git: fetch" => Action::Git(GitCommand::Fetch);
     "git.pull", "Git: pull" => Action::Git(GitCommand::Pull);
     "git.push", "Git: push" => Action::Git(GitCommand::Push);
+    "git.next_repo", "Git: show the next repository" => Action::Git(GitCommand::NextRepo);
     "git.branches", "Git: branches (switch, create, delete)" => Action::Git(GitCommand::Branches);
     "git.stash", "Git: stash all changes…" => Action::Git(GitCommand::Stash);
     "git.stash_pop", "Git: pop latest stash" => Action::Git(GitCommand::StashPop);

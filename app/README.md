@@ -38,6 +38,12 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
 - **Rail:** files, changes, agents and brain open in the side panel; click again to hide it.
   Search opens the large search, on its tab for text. Below: problems, history, the terminal.
   Settings are last. The rail and the title bar have the same thickness and buttons.
+- **Several folders** in one window: the project's menu adds and takes out folders. The tree shows
+  each one, search covers them all, and the changes have a tab for each repository. The branch
+  in the title bar is that of the file you are in.
+- **Worktrees** (`⌥⌘W`, or its button on the rail): a card for each worktree of your repositories
+  with its agents, commits, changes, and whether it would merge.
+- **Previews:** pictures and PDF open as what they are, Markdown and SVG with `⇧⌘V`.
 - **Panes:** files, diffs, history, shells and agents are tabs. Drag one to a pane's edge to
   split it. The blue tab is the one you are typing in.
 - **×** closes a tab, a pane, the side panel, the terminals, a dialog or a message. Unsaved
@@ -53,7 +59,7 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
   that adds to that one. Right-click a note to move it to the other.
 - **Orange** marks only what is live: the caret, unsaved work, an agent at work.
 
-Agents run their own full interface in a terminal. Around it, Hefest shows what each one is
+Agents run their own full interface in a terminal, and go on when you quit Hefest. Around it, Hefest shows what each one is
 doing, the files it changed, and which one waits for you, for every open window. Point at a
 line of a diff, or press `⌥⌘L` in a file, to write a comment that goes into an agent's prompt.
 
@@ -69,6 +75,8 @@ There is no menu bar; `Ctrl+Shift+P` has every command.
 | `⇧⌘F` | Find in files. In it: `⌥C` case, `⌥W` words, `⌥R` regular expression, `⌥P` `⌥F` whole folder or this file, `⌥M` file mask |
 | `⇧⌘E` `⌃⇧G` `⇧⌘A` `⇧⌘B` | Files, changes, agents, brain |
 | `⌥⌘C`, `⌥⌘G` | Start Claude, start Copilot |
+| `⌥⌘A`, `⌥⌘R` | Next agent that needs you, past conversations |
+| `⌥⌘W`, `⇧⌘V` | Worktrees, preview or text |
 | `⌘L`, `⌥⌘L` | Send the selection to an agent, comment on it |
 | `⌥⌘N` | New brain note |
 | `⌘J`, `⌘T` | Show the terminal, open another |

@@ -63,6 +63,7 @@ where
             app.status_deadline.map(|(t, _)| t),
             app.sessions.next_autosave,
             app.agents.next_poll,
+            app.agents.next_look,
             app.trees.next_look,
             app.rest.map(|r| r.0),
         ]
@@ -101,6 +102,9 @@ where
                 }
                 if app.agents.next_poll.is_some_and(|t| Instant::now() >= t) {
                     dirty |= app.poll_agents();
+                }
+                if app.agents.next_look.is_some_and(|t| Instant::now() >= t) {
+                    app.look_at_others();
                 }
                 if app.trees.next_look.is_some_and(|t| Instant::now() >= t) {
                     app.look_at_trees();
@@ -150,6 +154,8 @@ impl App {
         terminal.draw(|frame| {
             *layout = hefest_ui::render_with(frame, state, panes, theme, glyphs, overlay);
         })?;
+        // What was just drawn may miss a page.
+        self.tend_previews();
         Ok(())
     }
 }

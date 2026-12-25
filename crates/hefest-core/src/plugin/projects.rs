@@ -391,6 +391,7 @@ impl Projects {
                     title: fill(&spec.title, &values, false).unwrap_or_default(),
                     detail: fill(&spec.detail, &values, false).unwrap_or_default(),
                     command,
+                    folder: None,
                 });
             }
             if spec.enough && out.len() > before {
@@ -405,7 +406,9 @@ impl Projects {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::model::files::Places;
     use crate::plugin::{Plugin, Plugins, PluginsConfig};
+    use std::path::Path;
 
     /// A folder, with the plugins that come with Hefest.
     struct Folder<'a>(&'a [(&'a str, &'a str)]);
@@ -625,5 +628,30 @@ projects:
             titles(&run("crates/a/src/x.rs")),
             ["Run crates/a", "Run net"]
         );
+    }
+
+    #[test]
+    fn every_open_folder_offers_its_projects() {
+        let places = Places::new("/w/web".into(), vec!["/w/api".into()]);
+        let files = ["web/App/App.csproj", "api/Api/Api.csproj"].map(String::from);
+        let read = |rel: &str| {
+            let exe = "<OutputType>Exe</OutputType>".to_string();
+            files.iter().any(|f| f == rel).then_some(exe)
+        };
+        let run = |here, last| {
+            let all = Plugins::default();
+            all.tasks_in(&places, What::Run, &files, &read, here, &|_| None, last)
+        };
+        let all = run(None, None);
+        assert_eq!(titles(&all), ["Run App", "Run Api"]);
+        assert_eq!(all[1].folder.as_deref(), Some(Path::new("/w/api")));
+        // The one of the file in front goes first, and before it the one that was run last.
+        assert_eq!(
+            titles(&run(Some("api/Api/A.cs"), None)),
+            ["Run Api", "Run App"]
+        );
+        let slot = all[0].slot.clone();
+        let again = run(Some("api/Api/A.cs"), Some(&slot));
+        assert_eq!(titles(&again), ["Run App", "Run Api"]);
     }
 }

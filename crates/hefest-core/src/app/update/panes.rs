@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use super::tabs::close_tab;
 use crate::app::action::Effect;
-use crate::app::state::AppState;
+use crate::app::state::{AppState, StatusLevel};
 use crate::model::layout::{Axis, PaneId, PaneKind};
+use crate::model::preview::Preview;
 
 pub(super) fn focus(state: &mut AppState, id: PaneId) {
     if let Some(a) = state.agents.get_mut(&id) {
@@ -20,6 +21,15 @@ pub(super) fn focus(state: &mut AppState, id: PaneId) {
     }
     if is_main {
         tab.last_main = Some(id);
+    }
+}
+
+/// Focuses a pane in whichever tab it is.
+pub(super) fn go_to(state: &mut AppState, id: PaneId) {
+    let tab = state.tabs.iter().position(|t| t.root.contains(id));
+    if let Some(tab) = tab {
+        state.active = tab;
+        focus(state, id);
     }
 }
 
@@ -76,81 +86,110 @@ pub(super) fn find_kind(state: &AppState, kind: PaneKind) -> Option<PaneId> {
         .find(|id| state.kind_of(*id) == Some(kind))
 }
 
-/// Opening a file:
-/// 1. If an editor in this tab already shows it, focus that editor.
-/// 2. Otherwise use the focused pane if it is a main pane, else the last focused main pane.
-///    An editor switches to the file; a placeholder (welcome/scratch) is replaced by an
-///    editor in the same spot.
-/// 3. With no main pane at all, split an editor off the focused pane.
+/// Opens a file as what it is: a picture as a picture, all else as text. With a line it is
+/// text.
 pub(super) fn open_file(
     state: &mut AppState,
     path: PathBuf,
     line: Option<usize>,
     fx: &mut Vec<Effect>,
 ) {
+    let shows = Preview::of(&path).is_some_and(Preview::comes_first);
+    let kind = match line {
+        None if shows => PaneKind::Preview,
+        _ => PaneKind::Editor,
+    };
+    open_as(state, kind, path, line, fx);
+}
+
+/// Opening a file in an editor or a preview (`kind`):
+/// 1. If one in this tab already shows it, focus that.
+/// 2. Otherwise use the focused pane if it is a main pane, else the last focused main pane.
+///    One of the same kind switches to the file; another one, or a placeholder
+///    (welcome/scratch), is replaced in the same spot.
+/// 3. With no main pane at all, split one off the focused pane.
+pub(super) fn open_as(
+    state: &mut AppState,
+    kind: PaneKind,
+    path: PathBuf,
+    line: Option<usize>,
+    fx: &mut Vec<Effect>,
+) {
     let leaves = state.tab().root.leaves();
-    if let Some(id) = leaves.iter().copied().find(|id| {
-        state.kind_of(*id) == Some(PaneKind::Editor) && state.paths.get(id) == Some(&path)
-    }) {
-        focus(state, id);
-        fx.push(Effect::OpenInPane {
-            pane: id,
-            path,
-            line,
-        });
-        return;
-    }
     let focused = state.focused();
+    let shows = |id: &PaneId| state.kind_of(*id) == Some(kind);
+    let open = leaves.iter().copied();
+    let open = open
+        .filter(shows)
+        .find(|id| state.paths.get(id) == Some(&path));
     let target = if state.kind_of(focused).is_some_and(PaneKind::is_main) {
         Some(focused)
     } else {
         state.tab().last_main.filter(|id| leaves.contains(id))
     };
-    match target {
-        Some(t) if state.kind_of(t) == Some(PaneKind::Editor) => {
-            state.paths.insert(t, path.clone());
-            focus(state, t);
-            fx.push(Effect::OpenInPane {
-                pane: t,
-                path,
-                line,
-            });
-        }
-        Some(t) => {
-            let id = state.alloc_pane();
-            state.tab_mut().root.replace_leaf(t, id);
-            state.panes.remove(&t);
-            state.panes.insert(id, PaneKind::Editor);
-            state.paths.insert(id, path.clone());
-            fx.push(Effect::DropPane(t));
-            fx.push(Effect::SpawnPane {
-                id,
-                kind: PaneKind::Editor,
-            });
-            fx.push(Effect::OpenInPane {
-                pane: id,
-                path,
-                line,
-            });
-            focus(state, id);
-        }
+    let pane = match open.or_else(|| target.filter(shows)) {
+        Some(id) => id,
         None => {
             let id = state.alloc_pane();
-            if state.tab_mut().root.split(focused, Axis::Horizontal, id) {
-                state.panes.insert(id, PaneKind::Editor);
-                state.paths.insert(id, path.clone());
-                fx.push(Effect::SpawnPane {
-                    id,
-                    kind: PaneKind::Editor,
-                });
-                fx.push(Effect::OpenInPane {
-                    pane: id,
-                    path,
-                    line,
-                });
-                focus(state, id);
+            match target {
+                Some(t) => {
+                    state.tab_mut().root.replace_leaf(t, id);
+                    state.panes.remove(&t);
+                    state.paths.remove(&t);
+                    fx.push(Effect::DropPane(t));
+                }
+                None if !state.tab_mut().root.split(focused, Axis::Horizontal, id) => return,
+                None => {}
             }
+            state.panes.insert(id, kind);
+            fx.push(Effect::SpawnPane { id, kind });
+            id
         }
+    };
+    state.paths.insert(pane, path.clone());
+    focus(state, pane);
+    fx.push(Effect::OpenInPane { pane, path, line });
+}
+
+/// From the text of a file to what it shows, to the right of it, and back.
+pub(super) fn toggle_preview(state: &mut AppState, fx: &mut Vec<Effect>) {
+    let from = state.focused();
+    let path = state.paths.get(&from).cloned();
+    let known = path.and_then(|p| Some((Preview::of(&p)?, p)));
+    match (state.kind_of(from), known) {
+        (Some(PaneKind::Preview), Some((shown, path))) if shown.is_text() => {
+            open_as(state, PaneKind::Editor, path, None, fx);
+        }
+        (Some(PaneKind::Editor), Some((_, path))) => {
+            let kind = PaneKind::Preview;
+            let leaves = state.tab().root.leaves();
+            // One is enough: it goes along to the next text. Pictures and PDFs stay.
+            let of_text = |id: &PaneId| {
+                let path = state.paths.get(id);
+                let shown = path.and_then(|p| Preview::of(p));
+                state.kind_of(*id) == Some(kind) && shown.is_some_and(Preview::is_text)
+            };
+            let pane = match leaves.into_iter().find(of_text) {
+                Some(id) => id,
+                None => {
+                    let id = state.alloc_pane();
+                    if !state.tab_mut().root.split(from, Axis::Horizontal, id) {
+                        return;
+                    }
+                    state.panes.insert(id, kind);
+                    fx.push(Effect::SpawnPane { id, kind });
+                    id
+                }
+            };
+            state.paths.insert(pane, path.clone());
+            focus(state, pane);
+            let line = None;
+            fx.push(Effect::OpenInPane { pane, path, line });
+        }
+        _ => state.set_status(
+            "Only Markdown and SVG files have a text and a preview",
+            StatusLevel::Info,
+        ),
     }
 }
 

@@ -321,8 +321,8 @@ fn layout_save_load_round_trip() {
 
     let mut fresh = st();
     let fx = update(&mut fresh, Action::ApplyLayout(snap.clone()));
-    // Old pane dropped first, then three spawned.
-    assert_eq!(fx[0], Effect::DropPane(PaneId(1)));
+    // The old pane is left first, then three spawned.
+    assert_eq!(fx[0], Effect::LeavePane(PaneId(1)));
     assert_eq!(fx.len(), 4);
     assert_eq!(fresh.snapshot(), snap);
     assert_consistent(&fresh);
@@ -647,7 +647,7 @@ fn workspace_opened_starts_fresh_with_a_tree() {
     assert_eq!(kinds, vec![PaneKind::FileTree, PaneKind::Welcome]);
     assert_eq!(
         fx.iter()
-            .filter(|e| matches!(e, Effect::DropPane(_)))
+            .filter(|e| matches!(e, Effect::LeavePane(_)))
             .count(),
         3
     );
@@ -932,6 +932,7 @@ fn a_list_is_chosen_from_by_arrow_number_or_not_at_all() {
         title: n.into(),
         detail: String::new(),
         command: format!("run {n}"),
+        folder: None,
     };
     let list = || {
         let items = ["a", "b", "c"].map(|n| Choice {
@@ -973,6 +974,7 @@ fn a_task_keeps_its_terminal_and_f5_there_runs_it_again() {
             title: title.into(),
             detail: String::new(),
             command: title.into(),
+            folder: None,
         })
     };
     let mut s = st();
@@ -1019,4 +1021,140 @@ fn an_agent_goes_with_its_pane_and_remembers_another_folder() {
     assert_eq!(again.agents[&id].folder.as_ref(), Some(&folder));
     update(&mut s, Action::ClosePane);
     assert!(s.agents.is_empty());
+}
+
+#[test]
+fn agents_that_run_on_are_left_joined_and_found_when_they_ask() {
+    use crate::model::agent::{AgentSaved, AgentStatus, Background};
+    let mut s = st();
+    update(&mut s, Action::NewAgent { program: None });
+    let a = s.focused();
+    // One without a process of its own cannot be left.
+    update(&mut s, Action::LeaveAgent(None));
+    assert!(s.agents.contains_key(&a));
+    s.agents.get_mut(&a).unwrap().live = Some("k1".into());
+    let fx = update(&mut s, Action::LeaveAgent(None));
+    assert!(fx.contains(&Effect::LeavePane(a)) && !fx.contains(&Effect::DropPane(a)));
+    assert!(s.agents.is_empty());
+
+    let runs = |id: &str, status, since| Background {
+        id: id.into(),
+        program: "claude".into(),
+        name: format!("agent {id}"),
+        session: Some(format!("s-{id}")),
+        status: Some(status),
+        detail: "Which one?".into(),
+        since,
+        ..Background::default()
+    };
+    let set = |s: &mut AppState, all: Vec<Background>| {
+        let background = all;
+        update(
+            s,
+            Action::SetAgents {
+                background,
+                past: None,
+            },
+        )
+    };
+    use AgentStatus::{Done, NeedsYou, Working};
+    set(&mut s, vec![runs("k1", Working, 1), runs("k2", Working, 1)]);
+    // Told once when it starts to ask.
+    let now = vec![runs("k1", Working, 1), runs("k2", NeedsYou, 5)];
+    assert_eq!(set(&mut s, now.clone()).len(), 1);
+    assert!(s.status.as_ref().unwrap().text.contains("Which one?"));
+    assert!(set(&mut s, now.clone()).is_empty());
+
+    // The one that asks is joined, and is then no longer in the background.
+    let fx = update(&mut s, Action::NextWaiting);
+    let k2 = s.focused();
+    assert_eq!(s.agents[&k2].live.as_deref(), Some("k2"));
+    assert!(fx.iter().any(|e| matches!(e, Effect::SpawnPane { .. })));
+    set(&mut s, now);
+    assert_eq!(s.background.len(), 1);
+    // A conversation that is running is joined, not had twice; one that is here is gone to.
+    let talk = |session: &str| AgentSaved {
+        program: "claude".into(),
+        session: Some(session.into()),
+        ..AgentSaved::default()
+    };
+    update(&mut s, Action::OpenAgent(talk("s-k1")));
+    let k1 = s.focused();
+    assert_eq!(s.agents[&k1].live.as_deref(), Some("k1"));
+    update(&mut s, Action::NewTab);
+    update(&mut s, Action::OpenAgent(talk("s-k2")));
+    assert_eq!((s.active, s.focused(), s.agents.len()), (0, k2, 2));
+
+    // Asking goes before done, then the longest wait; from any tab.
+    let wait = |s: &mut AppState, id, status, since| {
+        let a = s.agents.get_mut(&id).unwrap();
+        (a.status, a.since, a.seen) = (status, since, false);
+    };
+    wait(&mut s, k1, Done, 1);
+    wait(&mut s, k2, NeedsYou, 9);
+    s.active = 1;
+    update(&mut s, Action::NextWaiting);
+    assert_eq!((s.active, s.focused()), (0, k2));
+    update(&mut s, Action::NextWaiting);
+    assert_eq!(s.focused(), k1);
+    // Stopping one is asked about first.
+    let stop = |sure| Action::StopAgent {
+        id: "k9".into(),
+        name: "x".into(),
+        sure,
+    };
+    assert!(update(&mut s, stop(false)).is_empty());
+    assert!(matches!(s.mode, Mode::Choose(_)));
+    assert_eq!(update(&mut s, stop(true)), [Effect::StopAgent("k9".into())]);
+}
+
+fn show(s: &mut AppState, path: &str) -> Vec<Effect> {
+    let path = PathBuf::from(path);
+    update(s, Action::OpenFile { path, line: None })
+}
+
+#[test]
+fn pictures_open_as_what_they_are_and_text_as_text() {
+    let mut s = st();
+    show(&mut s, "/w/logo.png");
+    assert_eq!(s.kind_of(s.focused()), Some(PaneKind::Preview));
+    // The next one is shown in the same pane, a text takes its place.
+    let fx = show(&mut s, "/w/plan.pdf");
+    assert_eq!(fx.len(), 1);
+    show(&mut s, "/w/readme.md");
+    assert_eq!(s.kind_of(s.focused()), Some(PaneKind::Editor));
+    assert_eq!(s.tab().root.leaves().len(), 1);
+    assert_consistent(&s);
+    // A place in a file is one in its text.
+    open(&mut s, "/w/logo.svg");
+    assert_eq!(s.kind_of(s.focused()), Some(PaneKind::Editor));
+}
+
+#[test]
+fn a_preview_stands_beside_its_text() {
+    let mut s = st();
+    show(&mut s, "/w/readme.md");
+    let editor = s.focused();
+    update(&mut s, Action::TogglePreview);
+    let preview = s.focused();
+    assert_eq!(s.kind_of(preview), Some(PaneKind::Preview));
+    assert_eq!(s.tab().root.leaves(), vec![editor, preview]);
+    // Back to the text, and to the preview of another one.
+    update(&mut s, Action::TogglePreview);
+    assert_eq!(s.focused(), editor);
+    show(&mut s, "/w/plan.md");
+    update(&mut s, Action::TogglePreview);
+    assert_eq!(s.focused(), preview);
+    assert_eq!(s.paths[&preview], PathBuf::from("/w/plan.md"));
+    // Alone, it gives its place to the text.
+    let keep = s.tab().root.leaves().len();
+    update(&mut s, Action::FocusIndex(0));
+    update(&mut s, Action::ClosePane);
+    update(&mut s, Action::TogglePreview);
+    assert_eq!(s.kind_of(s.focused()), Some(PaneKind::Editor));
+    assert_eq!(s.tab().root.leaves().len(), keep - 1);
+    // Code has none.
+    show(&mut s, "/w/a.rs");
+    assert!(update(&mut s, Action::TogglePreview).is_empty());
+    assert_consistent(&s);
 }

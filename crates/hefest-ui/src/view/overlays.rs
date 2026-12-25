@@ -65,6 +65,9 @@ pub(super) fn render_prompt(
         hefest_core::PromptKind::NewBranch => "Created from the current commit, then switched to",
         hefest_core::PromptKind::StashMessage => "Stashes all changes, including untracked files",
         hefest_core::PromptKind::OpenFolder => "A folder path; ~ is your home folder",
+        hefest_core::PromptKind::AddFolder => {
+            "Such as ~/code/api: search, files, git and agents then work in both"
+        }
         hefest_core::PromptKind::NewFile => "Relative to the workspace; folders are made as needed",
         hefest_core::PromptKind::MovePath { .. } => {
             "A new name or path; ending in / (or an existing folder) moves it there"

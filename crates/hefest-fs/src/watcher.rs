@@ -1,7 +1,6 @@
 //! Debounced, gitignore-aware file watching for the workspace root.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use notify::RecursiveMode;
@@ -9,7 +8,7 @@ use notify::event::EventKind;
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 
 use crate::index::IgnoreFilter;
-use hefest_core::model::files::to_rel;
+use hefest_core::model::files::{Place, Places, to_rel};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsChange {
@@ -35,7 +34,7 @@ pub enum FsBatch {
 
 /// Keeps the OS watcher alive; dropping it stops watching.
 pub struct Watcher {
-    _debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+    _debouncers: Vec<Debouncer<notify::RecommendedWatcher, RecommendedCache>>,
 }
 
 impl std::fmt::Debug for Watcher {
@@ -47,44 +46,59 @@ impl std::fmt::Debug for Watcher {
 pub const DEBOUNCE: Duration = Duration::from_millis(100);
 
 impl Watcher {
-    /// Watches `root` recursively. `on_batch` runs on the watcher thread.
+    /// Watches the folders and all in them. `on_batch` runs on the watchers' threads.
     pub fn start(
-        root: &Path,
-        on_batch: impl Fn(FsBatch) + Send + 'static,
+        places: &Places,
+        on_batch: impl Fn(FsBatch) + Clone + Send + 'static,
     ) -> notify::Result<Watcher> {
-        let root: PathBuf = root.to_path_buf();
-        let filter = Arc::new(Mutex::new(IgnoreFilter::new(&root)));
-        let handler_root = root.clone();
-        let mut debouncer = new_debouncer(DEBOUNCE, None, move |result: DebounceEventResult| {
-            let mut filter = filter.lock().unwrap_or_else(|p| p.into_inner());
-            match result {
-                Ok(events) => {
-                    if let Some(batch) = classify(
-                        &handler_root,
-                        &mut filter,
-                        events
+        let mut all = Vec::new();
+        for place in places.all() {
+            let (names, place) = (places.clone(), place.clone());
+            let root = place.path.clone();
+            let on_batch = on_batch.clone();
+            let mut filter = IgnoreFilter::new(&root);
+            let mut debouncer = new_debouncer(
+                DEBOUNCE,
+                None,
+                move |result: DebounceEventResult| match result {
+                    Ok(events) => {
+                        let events = events
                             .iter()
-                            .map(|e| (&e.event.kind, &e.event.paths, e.event.need_rescan())),
-                    ) {
-                        on_batch(batch);
+                            .map(|e| (&e.event.kind, &e.event.paths, e.event.need_rescan()));
+                        if let Some(batch) = classify(&place.path, &mut filter, events) {
+                            on_batch(named(batch, &names, &place));
+                        }
                     }
-                }
-                Err(errors) => {
-                    let msg = errors
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    tracing::warn!("file watcher error: {msg}");
-                    on_batch(FsBatch::Error(msg));
-                }
-            }
-        })?;
-        debouncer.watch(&root, RecursiveMode::Recursive)?;
-        Ok(Watcher {
-            _debouncer: debouncer,
-        })
+                    Err(errors) => {
+                        let msg = errors
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        tracing::warn!("file watcher error: {msg}");
+                        on_batch(FsBatch::Error(msg));
+                    }
+                },
+            )?;
+            debouncer.watch(&root, RecursiveMode::Recursive)?;
+            all.push(debouncer);
+        }
+        Ok(Watcher { _debouncers: all })
     }
+}
+
+/// Changes in one of the folders, as the index calls them.
+fn named(batch: FsBatch, places: &Places, place: &Place) -> FsBatch {
+    let FsBatch::Changes(changes) = batch else {
+        return batch;
+    };
+    let name = |c| match c {
+        FsChange::File(rel) => FsChange::File(places.join(place, &rel)),
+        FsChange::Dir(rel) => FsChange::Dir(places.join(place, &rel)),
+        FsChange::Removed(rel) => FsChange::Removed(places.join(place, &rel)),
+        FsChange::GitMeta => FsChange::GitMeta,
+    };
+    FsBatch::Changes(changes.into_iter().map(name).collect())
 }
 
 /// Turns raw events into index changes. Pure apart from `stat` calls; unit-tested.
@@ -249,7 +263,7 @@ mod tests {
         // Canonical path: on macOS the temp dir is behind a /var -> /private/var symlink.
         let root = dunce_canon(dir.path());
         let (tx, rx) = mpsc::channel();
-        let _w = Watcher::start(&root, move |b| {
+        let _w = Watcher::start(&Places::one(root.clone()), move |b| {
             let _ = tx.send(b);
         })
         .unwrap();

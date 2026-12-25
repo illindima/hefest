@@ -58,8 +58,8 @@ fn initials(name: &str) -> String {
 
 impl Workspace {
     pub fn project(&self) -> Option<String> {
-        let root = self.root.as_ref()?;
-        Some(root.file_name()?.to_string_lossy().into_owned())
+        self.root.as_ref()?.file_name()?;
+        Some(self.index.places().title())
     }
 
     pub fn draw_top(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -142,16 +142,25 @@ impl Workspace {
                         );
                     })),
             )
-            .children(self.branch_label().map(|b| {
-                pick("branch")
-                    .ml_1()
-                    .tooltip(tip("Switch branch", "", t))
-                    .child(icon("branch-big", t.dim))
-                    .child(div().min_w_0().truncate().child(b))
-                    .child(arrow())
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_branch(window, cx)))
-            }))
-            .children(self.agents_label().map(|(text, color, about)| {
+            .children(
+                self.branch_label()
+                    .map(|b| match self.repos().count() {
+                        0 | 1 => b,
+                        _ => format!("{}: {b}", self.git.name()),
+                    })
+                    .map(|b| {
+                        pick("branch")
+                            .ml_1()
+                            .tooltip(tip("Switch branch", "", t))
+                            .child(icon("branch-big", t.dim))
+                            .child(div().min_w_0().truncate().child(b))
+                            .child(arrow())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pick_branch(window, cx)),
+                            )
+                    }),
+            )
+            .children(self.agents_label(cx).map(|(text, color, about)| {
                 pick("agents")
                     .debug_selector(|| "top-agents".into())
                     // In a narrow window it gives way before the names do.
@@ -254,22 +263,26 @@ impl Workspace {
     }
 
     /// How many agents wait for you or work, if any do, and what a click does.
-    fn agents_label(&self) -> Option<(String, Hsla, &'static str)> {
+    fn agents_label(&self, cx: &App) -> Option<(String, Hsla, &'static str)> {
         let t = self.theme;
-        Some(match (self.agents.working(), self.agents.waiting()) {
-            (0, 0) => return None,
-            (n, 0) => (format!("{n} working"), t.ember, "Go to the agent at work"),
-            (0, n) => (
-                format!("{n} waiting for you"),
-                t.modified,
-                "Go to the agent that waits",
-            ),
-            (a, b) => (
-                format!("{b} waiting for you, {a} working"),
-                t.modified,
-                "Go to the agent that waits",
-            ),
-        })
+        let asking = crate::others::background(cx);
+        let asking = asking.iter().filter(|b| b.needs_you()).count();
+        Some(
+            match (self.agents.working(), self.agents.waiting() + asking) {
+                (0, 0) => return None,
+                (n, 0) => (format!("{n} working"), t.ember, "Go to the agent at work"),
+                (0, n) => (
+                    format!("{n} waiting for you"),
+                    t.modified,
+                    "Go to the agent that waits",
+                ),
+                (a, b) => (
+                    format!("{b} waiting for you, {a} working"),
+                    t.modified,
+                    "Go to the agent that waits",
+                ),
+            },
+        )
     }
 
     fn project_menu(&self) -> Vec<Choice> {
@@ -282,6 +295,13 @@ impl Workspace {
                 w.clone_repo(window, cx);
             }),
         ];
+        if self.root.is_some() {
+            let add = |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                w.choose_more(window, cx);
+            };
+            menu.push(Choice::new("plus", "Add a folder to this one…", add));
+            menu.extend(self.removals());
+        }
         if self.git.repo.is_some() {
             let worktrees = |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 w.open_board(window, cx);
@@ -370,9 +390,30 @@ impl Workspace {
 
     // ---- the rail ----------------------------------------------------------------------
 
+    /// Worktrees are a screen, not a panel: the button shows it, or closes it when in front.
+    fn draw_board_button(
+        &self,
+        button: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let front = self.current().filter(|i| matches!(i, Item::Board(_)));
+        let front = front.cloned();
+        button
+            .debug_selector(|| "rail-worktrees".into())
+            .when(front.is_some(), |d| d.bg(t.active))
+            .tooltip(tip("Worktrees", "⌥⌘W", t))
+            .on_click(cx.listener(move |this, _, window, cx| match &front {
+                Some(board) => this.remove(board, window, cx),
+                None => this.open_board(window, cx),
+            }))
+    }
+
     pub fn draw_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let waiting = self.agents.waiting();
+        let asking = crate::others::background(cx);
+        let asking = asking.iter().filter(|b| b.needs_you()).count();
+        let waiting = self.agents.waiting() + asking;
         let working = self.agents.working();
         let (errors, warnings) = self.problem_counts();
         let mark = |color: Hsla, on: bool| {
@@ -402,7 +443,9 @@ impl Workspace {
         let section = |s: Section, cx: &mut Context<Self>| {
             let (image, name, keys) = s.look();
             let dot = match s {
-                Section::Git if !self.git.changes.is_empty() => Some(t.steel),
+                Section::Git if self.git.iter().any(|(_, g)| !g.changes.is_empty()) => {
+                    Some(t.steel)
+                }
                 Section::Agents if waiting > 0 => Some(t.modified),
                 Section::Agents if working > 0 => Some(t.ember),
                 _ => None,
@@ -438,6 +481,7 @@ impl Workspace {
             .child(section(Section::Files, cx))
             .child(section(Section::Search, cx))
             .child(section(Section::Git, cx))
+            .child(self.draw_board_button(place("worktrees", "split-big", false), cx))
             .child(gap())
             .child(section(Section::Agents, cx))
             .child(section(Section::Brain, cx))
@@ -484,9 +528,10 @@ impl Workspace {
     fn shown_path(&self, cx: &App) -> Option<String> {
         match self.current()? {
             Item::Editor(e) => self.index.rel(e.read(cx).path()?),
+            Item::Preview(p) => self.index.rel(p.read(cx).path()),
             Item::Diff(d) => match &d.read(cx).target {
                 DiffTarget::File { path, .. } | DiffTarget::Conflicts(path) => {
-                    Some(self.path_shown(path))
+                    Some(self.path_of_diff(d.read(cx), path))
                 }
                 DiffTarget::Commit(_) | DiffTarget::Tree(_) => None,
             },
@@ -501,13 +546,16 @@ impl Workspace {
         };
         let mut out = Vec::new();
         let mut upto = String::new();
-        let parts: Vec<&str> = std::iter::once(project.as_str())
-            .chain(path.split('/'))
-            .collect();
+        // With several folders open, paths begin with the name of theirs.
+        let first = (!self.index.places().many()).then_some(project.as_str());
+        let above = usize::from(first.is_some());
+        let parts: Vec<&str> = first.into_iter().chain(path.split('/')).collect();
         for (i, part) in parts.iter().enumerate() {
             if i > 0 {
                 out.push(icon("right", t.faint).into_any_element());
-                if i > 1 {
+            }
+            if i >= above {
+                if !upto.is_empty() {
                     upto.push('/');
                 }
                 upto.push_str(part);

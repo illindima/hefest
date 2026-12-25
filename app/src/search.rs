@@ -253,7 +253,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn stop_search(&mut self) {
+    pub fn stop_search(&mut self) {
         self.search.cancel.store(true, Ordering::Relaxed);
         self.search.cancel = Arc::default();
         self.search.generation += 1;
@@ -285,7 +285,7 @@ impl Workspace {
             pattern: text,
             ..SearchQuery::default()
         };
-        let root = self.index.root().to_path_buf();
+        let places = self.index.places().clone();
         // Open files first, as with their names.
         let open = self.editors().filter_map(|e| e.read(cx).path().cloned());
         let open: Vec<String> = open.filter_map(|p| self.index.rel(&p)).collect();
@@ -295,7 +295,8 @@ impl Workspace {
             move || {
                 let mut hits = Vec::new();
                 let give = |more| hits.extend(more);
-                let stats = hefest_fs::search::search(&root, &files, &query, MAX_PEEK, &stop, give);
+                let stats =
+                    hefest_fs::search::search(&places, &files, &query, MAX_PEEK, &stop, give);
                 // They come from several threads in any order.
                 hits.sort_by_cached_key(|h| {
                     let at = open.iter().position(|o| *o == h.rel);
@@ -316,7 +317,8 @@ impl Workspace {
                 if !ended.load(Ordering::Relaxed)
                     && let Some((picker, ..)) = &this.picker
                 {
-                    picker.update(cx, |p, cx| p.show_texts(hits, total, cx));
+                    let places = this.index.places().clone();
+                    picker.update(cx, |p, cx| p.show_texts(hits, total, places, cx));
                 }
             },
             cx,
@@ -360,7 +362,7 @@ impl Workspace {
         s.note = "Searching…".into();
         let (generation, cancel) = (s.generation, s.cancel.clone());
         let send = self.send.clone();
-        let root = self.index.root().to_path_buf();
+        let places = self.index.places().clone();
         let only = s.file.clone();
         let (files, open) = match &only {
             Some(path) => {
@@ -388,7 +390,7 @@ impl Workspace {
                         },
                     );
                 }
-                hefest_fs::search::search(&root, &files, &query, MAX_HITS, &cancel, give)
+                hefest_fs::search::search(&places, &files, &query, MAX_HITS, &cancel, give)
                     .map(|stats| stats.truncated)
             },
             move |this, result, _, cx| {

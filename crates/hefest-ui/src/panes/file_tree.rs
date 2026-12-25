@@ -88,6 +88,24 @@ impl FileTreePane {
             return;
         }
         self.root = DirNode::build(index.files());
+        let places = index.places();
+        let before = self.index.as_ref().map(|i| i.places());
+        if before != Some(places) {
+            // Other folders are open: what was unfolded stays so under its new name.
+            if let Some(before) = before {
+                let old = std::mem::take(&mut self.expanded);
+                let new = old.iter().filter_map(|rel| places.renamed(before, rel));
+                self.expanded = new.collect();
+            }
+            if places.many() {
+                let names = places.all().iter().map(|p| p.name.clone());
+                self.expanded.extend(names);
+            }
+        }
+        // One without files is there too.
+        for place in places.all().iter().filter(|_| places.many()) {
+            self.root.dirs.entry(place.name.clone()).or_default();
+        }
         self.built_version = index.version();
         self.index = Some(index);
         self.rebuild_rows();
@@ -212,11 +230,7 @@ impl Pane for FileTreePane {
     fn title(&self) -> String {
         match &self.index {
             Some(i) => {
-                let name = i.root().file_name().map_or_else(
-                    || i.root().display().to_string(),
-                    |n| n.to_string_lossy().to_string(),
-                );
-                format!("Files: {name}")
+                format!("Files: {}", i.places().title())
             }
             None => "Files".to_string(),
         }

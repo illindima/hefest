@@ -281,3 +281,60 @@ fn forgetting_a_worktree_without_a_folder_keeps_its_branch_and_the_others() {
     assert!(!left.contains("[one]") && left.contains("[two]"), "{left}");
     assert!(git(&root, &["branch"]).contains("one"));
 }
+
+#[test]
+fn what_would_happen_to_a_worktree_is_known_before() {
+    let (dir, root) = app();
+    let there = dir.path().join("remote.git");
+    git(
+        &root,
+        &["clone", "-q", "--bare", ".", there.to_str().unwrap()],
+    );
+    git(&root, &["remote", "add", "origin", there.to_str().unwrap()]);
+    let repo = open(&root);
+    let clash = repo.add_tree("clash").unwrap();
+    std::fs::write(clash.join("a.txt"), "ONE\ntwo\n").unwrap();
+    commit(&clash, "Shout");
+    git(&clash, &["push", "-q", "-u", "origin", "clash"]);
+    std::fs::write(clash.join("c.txt"), "c\n").unwrap();
+    commit(&clash, "More");
+    let well = repo.add_tree("well").unwrap();
+    std::fs::write(well.join("c.txt"), "another c\n").unwrap();
+    commit(&well, "Add c");
+    std::fs::write(root.join("a.txt"), "1\ntwo\n").unwrap();
+    commit(&root, "Count");
+    std::fs::write(well.join("d.txt"), "d\n").unwrap();
+    git(&root, &["worktree", "lock", well.to_str().unwrap()]);
+
+    let all = look(&root);
+    let of = |name: &str| all.trees.iter().find(|t| t.name() == name).unwrap();
+    let (clash, well) = (of("clash"), of("well"));
+    assert_eq!(clash.clashes, Some(vec!["a.txt".to_string()]));
+    assert_eq!(well.clashes, Some(vec![]));
+    assert_eq!(
+        (clash.author.as_str(), &clash.earlier[..]),
+        ("Tester", &["Shout".into()][..])
+    );
+    assert!(well.tree.locked && well.edited.is_some() && clash.edited.is_none());
+    assert_eq!(all.published(clash).as_deref(), Some("1 to push"));
+    assert_eq!(all.published(well).as_deref(), Some("Not published"));
+    let both: Vec<String> = all.overlaps(well).iter().map(|o| o.says()).collect();
+    assert_eq!(both, ["c.txt is also changed in clash"]);
+    // Nothing was merged, and nobody who is not trusted is asked to.
+    assert_eq!(git(&root, &["status", "--porcelain"]), "");
+    let careful = Repo::discover_as(&root, false).unwrap().unwrap();
+    let mut memory = Trees::default();
+    let clashes = |all: RepoTrees| {
+        all.trees
+            .iter()
+            .find(|t| t.name() == "clash")
+            .unwrap()
+            .clashes
+            .clone()
+    };
+    assert_eq!(clashes(memory.look(&careful).unwrap()), None);
+    assert!(
+        clashes(memory.look(&repo).unwrap()).is_some(),
+        "trusted since"
+    );
+}

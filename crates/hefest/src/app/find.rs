@@ -27,7 +27,7 @@ impl App {
         let file = focused
             .and_then(|p| p.doc())
             .and_then(|d| d.borrow().path.clone());
-        let mut popup = FindPopup::new(req, self.index.root().to_path_buf(), file);
+        let mut popup = FindPopup::new(req, self.index.places().clone(), file);
         let outcome = popup.start();
         self.find = Some(popup);
         self.on_find_outcome(outcome);
@@ -98,13 +98,12 @@ impl App {
             FindScope::Project => {
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.find_cancel = Some(cancel.clone());
-                let root = self.index.root().to_path_buf();
-                let files = self.index.files().to_vec();
+                let index = self.index.clone();
                 tokio::task::spawn_blocking(move || {
                     let hits_tx = tx.clone();
                     let result = hefest_fs::search::search(
-                        &root,
-                        &files,
+                        index.places(),
+                        index.files(),
                         &query,
                         MAX_SEARCH_HITS,
                         &cancel,
@@ -116,7 +115,7 @@ impl App {
                 });
             }
             FindScope::File(path) => {
-                let rel = hefest_ui::find::rel_for(self.index.root(), &path);
+                let rel = self.index.places().show(&path);
                 // An open document is searched as edited.
                 let open = self.docs.get(&path).map(|d| d.borrow().text().to_string());
                 tokio::task::spawn_blocking(move || {

@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
+use hefest_core::model::files::Places;
+use hefest_sys::workplaces;
 use hefest_update::{app, asset, install, is_newer, latest};
 
 /// This program's version.
@@ -75,7 +77,7 @@ fn step(what: &str, old: Option<&str>, new: &str) -> String {
 /// `hefest ui`: opens `path` (else the current folder) in the app with its own window. Installs the app the
 /// first time, and when it is older than this program.
 #[allow(clippy::print_stdout, clippy::print_stderr)]
-pub fn ui(path: Option<&Path>) -> anyhow::Result<()> {
+pub fn ui(path: Option<&Path>, more: &[PathBuf]) -> anyhow::Result<()> {
     if app::asset().is_none() {
         bail!("the app is for macOS and Windows; here, `hefest` opens in the terminal");
     }
@@ -83,6 +85,10 @@ pub fn ui(path: Option<&Path>) -> anyhow::Result<()> {
         Some(p) => dunce::canonicalize(p).with_context(|| format!("opening {}", p.display()))?,
         None => std::env::current_dir().context("finding the current folder")?,
     };
+    if !more.is_empty() {
+        let paths = hefest_sys::Paths::detect()?;
+        join(&workplaces::file(&paths.data_dir), &path, more)?;
+    }
     let installed = app::installed();
     let at: PathBuf = match installed {
         Some(a) if !is_newer(CURRENT, &a.version) => a.path,
@@ -107,6 +113,25 @@ pub fn ui(path: Option<&Path>) -> anyhow::Result<()> {
     app::open(&at, &path)
 }
 
+/// `more` are open with `main` from now on: the app looks there when it opens that.
+fn join(list: &Path, main: &Path, more: &[PathBuf]) -> anyhow::Result<()> {
+    let folder = |p: &PathBuf| {
+        let path = dunce::canonicalize(p).with_context(|| format!("opening {}", p.display()))?;
+        match path.is_dir() {
+            true => Ok(path),
+            false => bail!("{} is not a folder", p.display()),
+        }
+    };
+    folder(&main.to_path_buf())?;
+    let mut others = workplaces::others(list, main);
+    for path in more {
+        others.push(folder(path)?);
+    }
+    let places = Places::new(main.to_path_buf(), others);
+    let others: Vec<PathBuf> = places.all()[1..].iter().map(|p| p.path.clone()).collect();
+    workplaces::keep(list, main, &others).context("keeping which folders are open together")
+}
+
 fn get(version: &str, at: &Path) -> anyhow::Result<()> {
     if !app::in_release(version).context("looking for the app")? {
         bail!(
@@ -115,4 +140,30 @@ fn get(version: &str, at: &Path) -> anyhow::Result<()> {
         );
     }
     app::install(version, at)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn folders_named_together_open_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let [web, api, docs] = ["web", "api", "docs"].map(|n| root.join(n));
+        for p in [&web, &api, &docs] {
+            std::fs::create_dir(p).unwrap();
+        }
+        let list = workplaces::file(&root.join("data"));
+        join(&list, &web, std::slice::from_ref(&api)).unwrap();
+        // One is there already, one is in it.
+        let inner = web.clone();
+        join(&list, &web, &[api.clone(), docs.clone(), inner]).unwrap();
+        assert_eq!(workplaces::others(&list, &web), [api, docs]);
+        let file = root.join("a.txt");
+        std::fs::write(&file, "").unwrap();
+        assert!(join(&list, &web, std::slice::from_ref(&file)).is_err());
+        assert!(join(&list, &file, &[web]).is_err());
+    }
 }

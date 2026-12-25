@@ -10,6 +10,7 @@ license.workspace = true
 hefest-core.workspace = true
 hefest-editor.workspace = true
 hefest-diff.workspace = true
+hefest-preview.workspace = true
 hefest-term.workspace = true
 ratatui.workspace = true
 nucleo.workspace = true

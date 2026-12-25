@@ -1125,7 +1125,8 @@ impl Pane for EditorPane {
             PaneCommand::CopyMode
             | PaneCommand::SendPrefix
             | PaneCommand::Clear
-            | PaneCommand::ListNotes => {
+            | PaneCommand::ListNotes
+            | PaneCommand::SearchPast => {
                 return PaneOutcome::Ignored;
             }
             PaneCommand::Blame => {

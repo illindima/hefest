@@ -4,7 +4,7 @@
 
 [package]
 name = "hefest-app"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -13,6 +13,7 @@ publish = false
 gpui = "0.3.0"
 # `runtime_shaders`: compiled at launch, so building needs no Metal toolchain from Xcode.
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+hefest-agents = { path = "../crates/hefest-agents" }
 hefest-brain = { path = "../crates/hefest-brain" }
 hefest-core = { path = "../crates/hefest-core" }
 hefest-diff = { path = "../crates/hefest-diff" }
@@ -21,12 +22,14 @@ hefest-fs = { path = "../crates/hefest-fs" }
 hefest-git = { path = "../crates/hefest-git" }
 hefest-lsp = { path = "../crates/hefest-lsp" }
 hefest-plugins = { path = "../crates/hefest-plugins" }
+hefest-preview = { path = "../crates/hefest-preview" }
 hefest-sys = { path = "../crates/hefest-sys" }
 hefest-term = { path = "../crates/hefest-term" }
 hefest-update = { path = "../crates/hefest-update" }
 anyhow = "1"
 dunce = "1"
 futures = "0.3"
+image = { version = "0.25", default-features = false }
 nucleo-matcher = "0.3"
 ropey = "1.6"
 serde = { version = "1", features = ["derive"] }
@@ -39,6 +42,7 @@ embed-resource = "3"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
+tempfile = "3.27"
 
 [features]
 # Lets a script type into the real window and save pictures of it.

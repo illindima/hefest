@@ -3,6 +3,9 @@
 //!
 //! As in the terminal app, everything that touches the repository runs one at a time on its
 //! own thread, and requests for the status that come while one runs become a single one.
+//!
+//! With several folders open there is a `Git` for each repository (`Each`): the panel shows one
+//! of them, and what comes later is done to the one that it was asked for.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -19,7 +22,6 @@ use hefest_core::DiffTarget;
 use hefest_core::config::DiffConfig;
 use hefest_core::model::agent::ago;
 use hefest_core::model::git::{Blame, Change, Side, Status};
-use hefest_editor::DocId;
 use hefest_editor::review::ReviewFile;
 use hefest_git::{GitError, Repo, Version, Writer};
 
@@ -40,7 +42,7 @@ const MARKED: usize = 4 * 1024 * 1024;
 type Job = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
-struct Marks {
+pub struct Marks {
     /// The text to compare with: what is staged or committed.
     base: Option<Arc<String>>,
     running: bool,
@@ -52,10 +54,12 @@ struct Marks {
 }
 
 pub struct Git {
+    /// The open folder it was looked for in.
+    pub folder: PathBuf,
     pub repo: Option<Arc<Repo>>,
-    status: Option<Status>,
+    pub status: Option<Status>,
     worker: Option<std::sync::mpsc::Sender<Job>>,
-    /// Changed files and the folders they are in, relative to the open folder.
+    /// Changed files and the folders they are in, as the list of files calls them.
     pub changes: HashMap<String, Change>,
     pub folders: HashSet<String>,
     running: bool,
@@ -63,12 +67,11 @@ pub struct Git {
     /// A fetch, pull, push or clone: its latest progress.
     pub busy: Option<String>,
     cancel: Arc<AtomicBool>,
-    message: Entity<Input>,
+    pub message: Entity<Input>,
     amend: bool,
     committing: bool,
     /// An agent is writing the message: this stops it.
     writing: Option<Arc<AtomicBool>>,
-    marks: HashMap<DocId, Marks>,
     _events: Subscription,
 }
 
@@ -85,7 +88,7 @@ enum Row {
 }
 
 impl Git {
-    pub fn new(t: Theme, cx: &mut Context<Workspace>) -> Self {
+    pub fn new(folder: PathBuf, t: Theme, cx: &mut Context<Workspace>) -> Self {
         let message = cx.new(|cx| Input::new("What did you change, and why?", true, t, cx));
         let events = cx.subscribe(&message, |this, _, e, cx| {
             // ⌘↩ in the message.
@@ -95,6 +98,7 @@ impl Git {
             cx.notify();
         });
         Self {
+            folder,
             repo: None,
             status: None,
             worker: None,
@@ -108,7 +112,6 @@ impl Git {
             amend: false,
             committing: false,
             writing: None,
-            marks: HashMap::new(),
             _events: events,
         }
     }
@@ -121,8 +124,11 @@ impl Git {
         self.message.focus_handle(cx)
     }
 
-    pub fn forget(&mut self, doc: DocId) {
-        self.marks.remove(&doc);
+    /// What the repository is called: as the folder that is open, if that is all of it.
+    pub fn name(&self) -> String {
+        let dir = self.repo.as_ref().map_or(&*self.folder, |r| r.workdir());
+        let name = dir.file_name().unwrap_or(dir.as_os_str());
+        name.to_string_lossy().into_owned()
     }
 
     pub fn stop(&self) {
@@ -173,6 +179,21 @@ fn refs(paths: &[String]) -> Vec<&str> {
     paths.iter().map(String::as_str).collect()
 }
 
+/// `main ↑1 ↓2 (merging)`.
+fn branch_label(s: &Status) -> String {
+    let mut label = s.head.label();
+    if s.ahead > 0 {
+        label += &format!(" ↑{}", s.ahead);
+    }
+    if s.behind > 0 {
+        label += &format!(" ↓{}", s.behind);
+    }
+    if let Some(op) = s.operation {
+        label += &format!(" ({})", op.label());
+    }
+    label
+}
+
 /// `~` and `~/x` in the home folder.
 fn expand_home(text: &str) -> PathBuf {
     match (text.strip_prefix('~'), std::env::home_dir()) {
@@ -186,23 +207,156 @@ fn expand_home(text: &str) -> PathBuf {
 impl Workspace {
     // ---- running -----------------------------------------------------------------------
 
-    pub fn find_repo(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        let trusted = self.trusted == Some(true);
-        self.job(
-            move || Repo::discover_as(&root, trusted),
-            |this, found, _, cx| {
-                match found {
-                    Ok(repo) => {
-                        this.git.repo = repo.map(Arc::new);
-                        this.remember_repo(cx);
-                    }
-                    Err(e) => this.warn(format!("Git: {e}"), cx),
+    /// Looks for the repositories of all open folders, anew.
+    pub fn find_repos(&mut self, cx: &mut Context<Self>) {
+        for (i, folder) in self.folders().into_iter().enumerate() {
+            let git = Git::new(folder, self.theme, cx);
+            let id = match i {
+                0 => {
+                    self.git.restart(git);
+                    self.git.id()
                 }
-                this.refresh_git(cx);
+                _ => self.git.push(git),
+            };
+            self.find_repo(id, cx);
+        }
+    }
+
+    /// The same for one folder: it was added, or is trusted now, or not any more.
+    pub fn find_repo_of(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let known = self.git.find(|g| g.folder == folder);
+        let id = known.unwrap_or_else(|| {
+            let git = Git::new(folder.to_path_buf(), self.theme, cx);
+            self.git.push(git)
+        });
+        self.find_repo(id, cx);
+    }
+
+    fn find_repo(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(folder) = self.at_repo(id, |this| this.git.folder.clone()) else {
+            return;
+        };
+        let trusted = self.trusts.yes(&folder);
+        self.job(
+            move || Repo::discover_as(&folder, trusted),
+            move |this, found, _, cx| {
+                this.at_repo(id, |this| this.on_repo(found, cx));
+                this.follow_repo(cx);
                 cx.notify();
             },
             cx,
         );
+    }
+
+    fn on_repo(&mut self, found: Result<Option<Repo>, GitError>, cx: &mut Context<Self>) {
+        match found {
+            Ok(repo) => self.git.repo = repo.map(Arc::new),
+            Err(e) => self.warn(format!("Git: {e}"), cx),
+        }
+        let id = self.git.id();
+        let dir = |g: &Git| g.repo.as_ref().map(|r| r.workdir().to_path_buf());
+        let own = dir(&self.git);
+        let twice = own.is_some() && self.git.iter().any(|(i, g)| i != id && dir(g) == own);
+        // Folders without one, or in one that is there already.
+        if (twice || own.is_none()) && self.git.remove(id).is_some() {
+            return;
+        }
+        self.remember_repo(cx);
+        self.refresh_status(cx);
+    }
+
+    /// A folder is no longer open: nor is its repository, unless another one is in it.
+    pub fn forget_repo_of(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let Some(id) = self.git.find(|g| g.folder == folder) else {
+            return;
+        };
+        let dir = self.at_repo(id, |this| {
+            let repo = this.git.repo.as_ref();
+            repo.map(|r| r.workdir().to_path_buf())
+        });
+        let dir = dir.flatten();
+        let mut others = self.folders().into_iter();
+        let other = others.find(|f| f != folder && dir.as_ref().is_some_and(|d| f.starts_with(d)));
+        if let Some(other) = other {
+            self.at_repo(id, |this| this.git.folder = other);
+            return;
+        }
+        self.at_repo(id, |this| this.stop_writing(cx));
+        self.git.remove(id);
+    }
+
+    /// Does something in one of the repositories, whichever is shown. Nothing if it is gone.
+    pub fn at_repo<T>(&mut self, id: u64, work: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        let before = self.git.enter(id)?;
+        let out = work(self);
+        self.git.leave(before);
+        Some(out)
+    }
+
+    /// The repository worked on now, for what is asked about it to be done later.
+    pub fn asked_of(&self) -> Option<u64> {
+        self.git.repo.is_some().then(|| self.git.id())
+    }
+
+    /// Does what was asked about. Nothing if that repository is gone.
+    pub fn answered(&mut self, of: Option<u64>, work: impl FnOnce(&mut Self)) {
+        match of {
+            Some(id) => drop(self.at_repo(id, work)),
+            None => work(self),
+        }
+    }
+
+    /// The repository a file is in: the innermost, should they be in each other.
+    pub fn repo_of(&self, path: &Path) -> Option<u64> {
+        let all = self.git.iter().filter_map(|(id, g)| {
+            let dir = g.repo.as_ref()?.workdir();
+            path.starts_with(dir)
+                .then(|| (id, dir.components().count()))
+        });
+        all.max_by_key(|(_, depth)| *depth).map(|(id, _)| id)
+    }
+
+    /// The repositories that are open.
+    pub fn repos(&self) -> impl Iterator<Item = (u64, &Git)> {
+        self.git.iter().filter(|(_, g)| g.repo.is_some())
+    }
+
+    pub fn show_repo(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.git.show(id) {
+            cx.notify();
+        }
+    }
+
+    /// The repository of the file in front is shown once that file comes to the front.
+    pub fn follow_repo(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.file_in_front(cx) else {
+            return;
+        };
+        if self.followed.as_ref() == Some(&path) {
+            return;
+        }
+        // It may not be found yet: then it is looked for again.
+        if let Some(id) = self.repo_of(&path) {
+            self.followed = Some(path);
+            self.show_repo(id, cx);
+        }
+    }
+
+    /// How a file is changed, as the list of files calls it.
+    pub fn change_of(&self, rel: &str) -> Option<&Change> {
+        self.git.iter().find_map(|(_, g)| g.changes.get(rel))
+    }
+
+    /// Whether a folder has changed files in it.
+    pub fn has_changes(&self, rel: &str) -> bool {
+        self.git.iter().any(|(_, g)| g.folders.contains(rel))
+    }
+
+    /// The changed files of all repositories, as each calls them: so do notes.
+    pub fn changed_files(&self) -> Vec<String> {
+        let all = self.git.iter().filter_map(|(_, g)| g.status.as_ref());
+        let all = all.flat_map(|s| &s.entries);
+        all.map(|e| e.path.clone()).collect()
     }
 
     /// Runs `work` after the git work already waiting, then `done` in this window.
@@ -229,19 +383,29 @@ impl Workspace {
         let job: Job = Box::new(move || {
             let _ = send.send(work(&repo));
         });
+        // A test's window cannot be woken from another thread.
+        #[cfg(test)]
+        cx.background_executor()
+            .spawn(async move { job() })
+            .detach();
+        #[cfg(not(test))]
         if let Some(worker) = &self.git.worker {
             let _ = worker.send(job);
         }
-        let window = self.window;
+        let (window, id) = (self.window, self.git.id());
         cx.spawn(async move |this, cx| {
             if let Ok(out) = result.await {
                 let _ = window.update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        let refused = this.git.repo.as_ref().is_some_and(|r| r.cli().refused());
-                        done(this, out, window, cx);
-                        if refused {
-                            this.ask_trust(window, cx);
-                        }
+                        this.at_repo(id, |this| {
+                            let repo = this.git.repo.as_ref();
+                            let refused = repo.is_some_and(|r| r.cli().refused());
+                            let folder = this.git.folder.clone();
+                            done(this, out, window, cx);
+                            if refused {
+                                this.ask_trust(folder, window, cx);
+                            }
+                        });
                     })
                 });
             }
@@ -264,13 +428,20 @@ impl Workspace {
                     Ok(()) => this.say(said, cx),
                     Err(e) => this.warn(e.to_string(), cx),
                 }
-                this.refresh_git(cx);
+                this.refresh_status(cx);
             },
             cx,
         );
     }
 
+    /// Looks at all repositories again.
     pub fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        for id in self.git.ids() {
+            self.at_repo(id, |this| this.refresh_status(cx));
+        }
+    }
+
+    fn refresh_status(&mut self, cx: &mut Context<Self>) {
         if self.git.repo.is_none() {
             return;
         }
@@ -288,7 +459,7 @@ impl Workspace {
                     Err(e) => this.warn(format!("Git: {e}"), cx),
                 }
                 if std::mem::take(&mut this.git.again) {
-                    this.refresh_git(cx);
+                    this.refresh_status(cx);
                 }
             },
             cx,
@@ -312,15 +483,18 @@ impl Workspace {
         }
         self.git.status = Some(status);
         let editors: Vec<_> = self.editors().cloned().collect();
+        let id = self.git.id();
         for e in editors {
-            self.load_base(&e, cx);
+            let path = e.read(cx).path().cloned();
+            if path.and_then(|p| self.repo_of(&p)) == Some(id) {
+                self.load_base(&e, cx);
+            }
         }
+        let is_it = |d: &DiffView| d.repo == id && matches!(d.target, DiffTarget::File { .. });
         let diffs: Vec<_> = self
             .items()
             .filter_map(|i| match i {
-                Item::Diff(d) if matches!(d.read(cx).target, DiffTarget::File { .. }) => {
-                    Some(d.clone())
-                }
+                Item::Diff(d) if is_it(d.read(cx)) => Some(d.clone()),
                 _ => None,
             })
             .collect();
@@ -330,7 +504,7 @@ impl Workspace {
         let logs: Vec<_> = self
             .items()
             .filter_map(|i| match i {
-                Item::Log(l) if changed => Some(l.clone()),
+                Item::Log(l) if changed && l.read(cx).repo == id => Some(l.clone()),
                 _ => None,
             })
             .collect();
@@ -345,9 +519,23 @@ impl Workspace {
         self.index.rel(&self.git.repo.as_ref()?.abs(path))
     }
 
-    /// The same, for showing: files outside the folder keep the repository's path.
-    pub fn path_shown(&self, path: &str) -> String {
-        self.to_index(path).unwrap_or_else(|| path.to_string())
+    /// The file of a diff, which knows its repository.
+    fn abs_of_diff(&self, diff: &DiffView, path: &str) -> Option<PathBuf> {
+        let (_, git) = self.git.iter().find(|(id, _)| *id == diff.repo)?;
+        Some(git.repo.as_ref()?.abs(path))
+    }
+
+    /// For showing: files outside the folder keep the repository's path.
+    pub fn path_of_diff(&self, diff: &DiffView, path: &str) -> String {
+        let rel = self.abs_of_diff(diff, path);
+        let rel = rel.and_then(|p| self.index.rel(&p));
+        rel.unwrap_or_else(|| path.to_string())
+    }
+
+    /// For an agent, which looks for it from the main folder.
+    pub fn mention_of_diff(&self, diff: &DiffView, path: &str) -> String {
+        let abs = self.abs_of_diff(diff, path);
+        abs.map_or(path.to_string(), |p| self.index.places().mention(&p))
     }
 
     // ---- committing --------------------------------------------------------------------
@@ -400,7 +588,7 @@ impl Workspace {
                     }
                     Err(e) => this.warn(format!("Not committed: {e}"), cx),
                 }
-                this.refresh_git(cx);
+                this.refresh_status(cx);
             },
             cx,
         );
@@ -426,7 +614,7 @@ impl Workspace {
         let cancel = Arc::new(AtomicBool::new(false));
         self.git.writing = Some(cancel.clone());
         let was = self.git.message.read(cx).text().to_string();
-        let (amend, note) = (self.git.amend, was.clone());
+        let (amend, note, id) = (self.git.amend, was.clone(), self.git.id());
         self.git_job(
             move |repo| repo.changes_to_describe(amend, &note),
             move |this, changes, _, cx| {
@@ -453,7 +641,7 @@ impl Workspace {
                     let Ok(answer) = answer.await else { return };
                     let _ = this.update(cx, |this, cx| {
                         if !cancel.load(Ordering::Relaxed) {
-                            this.written(answer, &was, cx);
+                            this.at_repo(id, |this| this.written(answer, &was, cx));
                         }
                     });
                 })
@@ -533,18 +721,7 @@ impl Workspace {
     // ---- branches, stashes, worktrees --------------------------------------------------
 
     pub fn branch_label(&self) -> Option<String> {
-        let s = self.git.status.as_ref()?;
-        let mut label = s.head.label();
-        if s.ahead > 0 {
-            label += &format!(" ↑{}", s.ahead);
-        }
-        if s.behind > 0 {
-            label += &format!(" ↓{}", s.behind);
-        }
-        if let Some(op) = s.operation {
-            label += &format!(" ({})", op.label());
-        }
-        Some(label)
+        self.git.status.as_ref().map(branch_label)
     }
 
     pub fn pick_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -579,7 +756,11 @@ impl Workspace {
                 choices.push(Choice::new("plus", "New branch…", |w, window, cx| {
                     w.new_branch(window, cx);
                 }));
-                this.open_picker("Switch to a branch", Source::Choices(choices), window, cx);
+                let title = match this.repos().count() {
+                    0 | 1 => "Switch to a branch".to_string(),
+                    _ => format!("Switch {} to a branch", this.git.name()),
+                };
+                this.open_picker(title, Source::Choices(choices), window, cx);
             },
             cx,
         );
@@ -632,7 +813,7 @@ impl Workspace {
             |this, result, window, cx| match result {
                 Ok(()) => {
                     this.say(format!("Deleted {name}"), cx);
-                    this.refresh_git(cx);
+                    this.refresh_status(cx);
                 }
                 Err(e) if e.to_string().contains("not fully merged") => this.confirm(
                     &format!("Delete {name}?"),
@@ -741,11 +922,11 @@ impl Workspace {
         if !self.start_network(what, cx) {
             return;
         }
-        let (send, cancel) = (self.send.clone(), self.git.cancel.clone());
+        let (send, cancel, id) = (self.send.clone(), self.git.cancel.clone(), self.git.id());
         self.job(
             move || {
                 let progress = |line: &str| {
-                    let _ = send.unbounded_send(Msg::Progress(format!("{what}: {line}")));
+                    let _ = send.unbounded_send(Msg::Progress(id, format!("{what}: {line}")));
                 };
                 match what {
                     "Fetch" => repo.fetch(&cancel, progress),
@@ -754,12 +935,18 @@ impl Workspace {
                 }
             },
             move |this, result, _, cx| {
-                this.git.busy = None;
-                match result {
-                    Ok(_) => this.say(format!("{what} finished"), cx),
-                    Err(e) => this.warn(format!("{what} failed: {e}"), cx),
-                }
-                this.refresh_git(cx);
+                this.at_repo(id, |this| {
+                    this.git.busy = None;
+                    let of = match this.repos().count() {
+                        0 | 1 => what.to_string(),
+                        _ => format!("{what} of {}", this.git.name()),
+                    };
+                    match result {
+                        Ok(_) => this.say(format!("{of} finished"), cx),
+                        Err(e) => this.warn(format!("{of} failed: {e}"), cx),
+                    }
+                    this.refresh_status(cx);
+                });
                 cx.notify();
             },
             cx,
@@ -804,16 +991,16 @@ impl Workspace {
         if !self.start_network("Clone", cx) {
             return;
         }
-        let (send, cancel) = (self.send.clone(), self.git.cancel.clone());
+        let (send, cancel, id) = (self.send.clone(), self.git.cancel.clone(), self.git.id());
         self.job(
             move || {
                 let progress = |line: &str| {
-                    let _ = send.unbounded_send(Msg::Progress(format!("Clone: {line}")));
+                    let _ = send.unbounded_send(Msg::Progress(id, format!("Clone: {line}")));
                 };
                 hefest_git::clone(&url, &folder, &cancel, progress).map(|()| folder)
             },
-            |this, result, window, cx| {
-                this.git.busy = None;
+            move |this, result, window, cx| {
+                this.at_repo(id, |this| this.git.busy = None);
                 match result {
                     Ok(folder) => this.open(&folder, window, cx),
                     Err(e) => this.warn(format!("Clone failed: {e}"), cx),
@@ -844,15 +1031,24 @@ impl Workspace {
             | (DiffTarget::Tree(_), DiffTarget::Tree(_)) => true,
             (a, b) => a == b,
         };
+        let id = self.git.id();
+        // Half resolved conflicts of another repository stay, too.
+        let fits = |d: &DiffView| {
+            let same = d.repo == id || !matches!(d.target, DiffTarget::Conflicts(_));
+            same && fits(&d.target)
+        };
         let open = self.items().find_map(|i| match i {
-            Item::Diff(d) if fits(&d.read(cx).target) => Some(d.clone()),
+            Item::Diff(d) if fits(d.read(cx)) => Some(d.clone()),
             _ => None,
         });
         if let Some(view) = open {
-            let keep = view.read(cx).target == target;
+            let keep = view.read(cx).target == target && view.read(cx).repo == id;
             // A conflict half resolved stays as it is.
             if !(keep && matches!(target, DiffTarget::Conflicts(_))) {
-                view.update(cx, |v, cx| v.aim(target, land, cx));
+                view.update(cx, |v, cx| {
+                    v.repo = id;
+                    v.aim(target, land, cx);
+                });
                 self.load_diff(&view, cx);
             }
             self.show(&Item::Diff(view), window, cx);
@@ -860,9 +1056,13 @@ impl Workspace {
         }
         let (theme, style) = (self.theme, self.diff_style());
         let view = cx.new(|cx| DiffView::new(target, style, theme, cx));
-        view.update(cx, |v, cx| v.show(Content::Loading, cx));
+        view.update(cx, |v, cx| {
+            v.repo = id;
+            v.show(Content::Loading, cx);
+        });
         let events = cx.subscribe_in(&view, window, |this, view, e, window, cx| {
-            this.on_diff(view, e, window, cx);
+            let of = view.read(cx).repo;
+            this.at_repo(of, |this| this.on_diff(view, e, window, cx));
         });
         self.subscriptions.push(events);
         self.load_diff(&view, cx);
@@ -872,10 +1072,20 @@ impl Workspace {
 
     fn load_diff(&mut self, view: &Entity<DiffView>, cx: &mut Context<Self>) {
         let (target, view) = (view.read(cx).target.clone(), view.clone());
-        let asked = target.clone();
         if let DiffTarget::Tree(folder) = target {
             return self.load_tree_diff(folder, view, cx);
         }
+        let id = view.read(cx).repo;
+        self.at_repo(id, |this| this.load_repo_diff(target, view, cx));
+    }
+
+    fn load_repo_diff(
+        &mut self,
+        target: DiffTarget,
+        view: Entity<DiffView>,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = target.clone();
         self.git_job(
             move |r| match target {
                 DiffTarget::Tree(_) => Content::Loading,
@@ -901,9 +1111,10 @@ impl Workspace {
             },
             move |this, content, _, cx| {
                 let all = this.git.status.as_ref().map(|s| s.diffs());
+                let id = this.git.id();
                 view.update(cx, |v, cx| {
                     // It may show something else by now.
-                    if v.target == asked {
+                    if v.target == asked && v.repo == id {
                         v.place = all.and_then(|all| {
                             Some((all.iter().position(|d| *d == asked)? + 1, all.len()))
                         });
@@ -1021,14 +1232,15 @@ impl Workspace {
                             Err(e) => this.warn(format!("Not saved: {e}"), cx),
                         }
                         this.load_diff(&view, cx);
-                        this.refresh_git(cx);
+                        this.refresh_status(cx);
                     },
                     cx,
                 );
             }
             DiffEvent::Comment { about, label, at } => {
                 let about = match about.strip_prefix('@') {
-                    Some(path) => format!("@{}", self.path_shown(path)),
+                    // It ends with the lines, as in `src/a.rs#L2`.
+                    Some(path) => format!("@{}", self.mention_of_diff(view.read(cx), path)),
                     None => about.clone(),
                 };
                 self.ask_comment(about, label.clone(), *at, window, cx);
@@ -1067,6 +1279,10 @@ impl Workspace {
         let log = |i: &&Item| matches!(i, Item::Log(_));
         let open = self.items().find(log).cloned();
         if let Some(open) = open {
+            if let Item::Log(log) = &open {
+                let id = self.git.id();
+                log.update(cx, |l, cx| l.of(id, cx));
+            }
             self.show(&open, window, cx);
             return;
         }
@@ -1081,10 +1297,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let theme = self.theme;
-        let view = cx.new(|cx| LogView::new(theme, cx));
-        let events = cx.subscribe_in(&view, window, |this, view, e, window, cx| match e {
-            LogEvent::More(skip) => this.load_log(view, *skip, cx),
-            LogEvent::Open(oid) => this.open_diff(DiffTarget::Commit(oid.clone()), window, cx),
+        let view = cx.new(|cx| LogView::new(self.git.id(), theme, cx));
+        let events = cx.subscribe_in(&view, window, |this, view, e, window, cx| {
+            let of = view.read(cx).repo;
+            this.at_repo(of, |this| match e {
+                LogEvent::More(skip) => this.load_log(view, *skip, cx),
+                LogEvent::Open(oid) => {
+                    this.open_diff(DiffTarget::Commit(oid.clone()), window, cx);
+                }
+            });
         });
         self.subscriptions.push(events);
         view.update(cx, |v, cx| v.reload(cx));
@@ -1103,13 +1324,27 @@ impl Workspace {
                     this.warn(format!("Git: {e}"), cx);
                     Vec::new()
                 });
-                view.update(cx, |v, cx| v.page(skip, commits, cx));
+                let id = this.git.id();
+                view.update(cx, |v, cx| {
+                    // It may be of another repository by now.
+                    if v.repo == id {
+                        v.page(skip, commits, cx);
+                    }
+                });
             },
             cx,
         );
     }
 
     // ---- in editors --------------------------------------------------------------------
+
+    /// From the repository its file is in.
+    fn load_base_of(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let path = editor.read(cx).path().cloned();
+        if let Some(id) = path.and_then(|p| self.repo_of(&p)) {
+            self.at_repo(id, |this| this.load_base(editor, cx));
+        }
+    }
 
     fn load_base(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
         let (Some(repo), Some(status)) = (&self.git.repo, &self.git.status) else {
@@ -1123,7 +1358,7 @@ impl Workspace {
             e.path == rel && e.unstaged == Some(Change::Untracked)
         };
         let new = status.entries.iter().find(new).is_some();
-        let marks = self.git.marks.get(&id).filter(|m| m.blame);
+        let marks = self.marks.get(&id).filter(|m| m.blame);
         // Asked again only when there is a new commit.
         let blame = marks.map(|m| m.blamed.clone());
         self.git_job(
@@ -1149,7 +1384,7 @@ impl Workspace {
                 let Some(editor) = views.first() else {
                     return;
                 };
-                let m = this.git.marks.entry(id).or_default();
+                let m = this.marks.entry(id).or_default();
                 if m.base != base {
                     m.base = base;
                     m.done = None;
@@ -1182,9 +1417,9 @@ impl Workspace {
             (doc.id, doc.version(), doc.text().clone())
         };
         let views = self.views(id, cx);
-        let Some(m) = self.git.marks.get_mut(&id) else {
+        let Some(m) = self.marks.get_mut(&id) else {
             // Opened just now.
-            self.load_base(editor, cx);
+            self.load_base_of(editor, cx);
             return;
         };
         if m.running || m.done == Some(version) || text.len_bytes() > MARKED {
@@ -1206,7 +1441,7 @@ impl Workspace {
                 (marks.unwrap_or_default(), blame)
             },
             move |this, (marks, blame), _, cx| {
-                if let Some(m) = this.git.marks.get_mut(&id) {
+                if let Some(m) = this.marks.get_mut(&id) {
                     m.running = false;
                     m.done = Some(version);
                     // It may have been turned off meanwhile.
@@ -1235,7 +1470,7 @@ impl Workspace {
     pub fn set_blame(&mut self, blame: Blame, cx: &mut Context<Self>) {
         let editor = self.editor().cloned().unwrap();
         let id = editor.read(cx).doc().id;
-        let m = self.git.marks.entry(id).or_default();
+        let m = self.marks.entry(id).or_default();
         (m.blame, m.blamed, m.done) = (true, Some(Arc::new(blame)), None);
         self.mark_changes(&editor, cx);
     }
@@ -1245,8 +1480,8 @@ impl Workspace {
         let Some(editor) = self.editor().cloned() else {
             return;
         };
-        let known = |r: &Arc<Repo>| editor.read(cx).path().and_then(|p| r.rel(p)).is_some();
-        if !self.git.repo.as_ref().is_some_and(known) {
+        let path = editor.read(cx).path().cloned();
+        if path.and_then(|p| self.repo_of(&p)).is_none() {
             self.say("This file is not in a git repository".into(), cx);
             return;
         }
@@ -1255,10 +1490,10 @@ impl Workspace {
             return;
         }
         let id = editor.read(cx).doc().id;
-        let m = self.git.marks.entry(id).or_default();
+        let m = self.marks.entry(id).or_default();
         m.blame = !m.blame;
         if m.blame {
-            self.load_base(&editor, cx);
+            self.load_base_of(&editor, cx);
         } else {
             m.blamed = None;
             for e in self.views(id, cx) {
@@ -1385,6 +1620,7 @@ impl Workspace {
             Row::File(part, path, change) => {
                 let part = *part;
                 let in_front = match self.current() {
+                    Some(Item::Diff(d)) if d.read(cx).repo != self.git.id() => false,
                     Some(Item::Diff(d)) => match &d.read(cx).target {
                         DiffTarget::File { path: p, staged } => {
                             p == path && *staged == (part == Part::Staged)
@@ -1509,17 +1745,84 @@ impl Workspace {
         ]
     }
 
+    /// The repositories, if there are several: a click shows another one below.
+    fn draw_repos(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = self.theme;
+        let several = self.repos().count() > 1;
+        let one = |(id, g): (u64, &Git)| {
+            let on = id == self.git.shown_id();
+            let changes = g.status.as_ref().map_or(0, |s| s.entries.len());
+            let conflicts = g
+                .status
+                .as_ref()
+                .is_some_and(|s| s.conflicts().next().is_some());
+            let mut about = g.repo.as_ref()?.workdir().display().to_string();
+            if let Some(b) = g.status.as_ref().map(branch_label) {
+                about = format!("{b}, {about}");
+            }
+            let count = match conflicts {
+                true => t.removed,
+                false => t.modified,
+            };
+            Some(
+                div()
+                    .id(("repo", id as usize))
+                    .debug_selector(|| format!("repo-{}", g.name()))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1p5()
+                    .max_w_full()
+                    .h(px(t.size.button))
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if on {
+                        t.edge
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(on, |d| d.bg(t.active))
+                    .when(!on, |d| d.text_color(t.dim).hover(|d| d.bg(t.hover)))
+                    .tooltip(tip(about, "", t))
+                    .child(div().min_w_0().truncate().child(g.name()))
+                    .when(changes > 0, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(t.size.small))
+                                .text_color(count)
+                                .child(changes.to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_repo(id, cx))),
+            )
+        };
+        several.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .gap_1()
+                .px_2()
+                .pb_2()
+                .children(self.repos().filter_map(one))
+        })
+    }
+
     pub fn draw_git(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let g = &self.git;
         let whole = div().flex().flex_col().flex_1().min_h_0();
+        let repos = self.draw_repos(cx);
         let Some(status) = &g.status else {
             let text = if g.repo.is_some() {
                 "Reading the repository…"
             } else {
                 "This folder is not a git repository."
             };
-            return whole.child(panel_head("Changes", t)).child(empty(text, t));
+            let whole = whole.child(panel_head("Changes", t)).children(repos);
+            return whole.child(empty(text, t));
         };
         let rows = Arc::new(g.rows());
         let network = |id: &'static str, image, what: &'static str, a: Box<dyn gpui::Action>| {
@@ -1552,6 +1855,7 @@ impl Workspace {
                             })),
                     ),
             )
+            .children(repos)
             .children(status.operation.map(|op| {
                 let text = format!(
                     "You are {}. Resolve the conflicts, then finish in a terminal or commit.",

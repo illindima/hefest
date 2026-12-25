@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use hefest_core::model::files::{FileIndex, to_rel};
+use hefest_core::model::files::{FileIndex, Places, to_rel};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{WalkBuilder, WalkState};
 
@@ -41,13 +41,28 @@ fn walker(root: &Path) -> WalkBuilder {
     b
 }
 
-/// Walks `root` in parallel, honoring .gitignore/.ignore/global excludes.
-pub fn scan(root: &Path) -> FileIndex {
-    FileIndex::new(root.to_path_buf(), scan_dir(root, root))
+/// Walks the folders in parallel, honoring .gitignore/.ignore/global excludes.
+pub fn scan(places: &Places) -> FileIndex {
+    let mut files = Vec::new();
+    for place in places.all() {
+        let found = scan_dir(&place.path, &place.path);
+        files.extend(found.into_iter().map(|f| places.join(place, &f)));
+    }
+    FileIndex::new(places.clone(), files)
+}
+
+/// The files under a folder of the index.
+pub fn scan_again(places: &Places, rel: &str) -> Vec<String> {
+    let Some((place, _)) = places.split(rel) else {
+        return Vec::new();
+    };
+    let found = scan_dir(&place.path, &places.abs(rel));
+    let found = found.into_iter().map(|f| places.join(place, &f));
+    found.collect()
 }
 
 /// Files under `dir` (inside `root`), relative to `root`, unsorted.
-pub fn scan_dir(root: &Path, dir: &Path) -> Vec<String> {
+fn scan_dir(root: &Path, dir: &Path) -> Vec<String> {
     let found = Mutex::new(Vec::new());
     walker(dir).build_parallel().run(|| {
         let found = &found;
@@ -199,7 +214,7 @@ pub(crate) mod tests {
         ]);
         fs::write(dir.path().join(".gitignore"), "target/\n*.log\n").unwrap();
         fs::write(dir.path().join("sub/.gitignore"), "*.tmp\n").unwrap();
-        let idx = crate::scan(dir.path());
+        let idx = crate::scan(&Places::one(dir.path().into()));
         assert_eq!(
             idx.files(),
             &[

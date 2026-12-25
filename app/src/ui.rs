@@ -37,7 +37,7 @@ fn small(name: &'static str) -> &'static str {
         };
     }
     small!(
-        "plus" "minus" "close" "down" "up" "pull" "undo" "more" "refresh" "fold" "copy" "edit" "pin" "split" "zoom" "folder" "agent" "copilot"
+        "plus" "minus" "close" "down" "up" "pull" "undo" "more" "refresh" "fold" "copy" "edit" "pin" "split" "zoom" "eye" "folder" "agent" "copilot"
     )
 }
 

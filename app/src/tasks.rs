@@ -64,7 +64,15 @@ impl Workspace {
                 test_at(query, *lang, text, *at)
             };
             let files = index.files();
-            plugins.tasks(what, files, &read, here.as_deref(), &at, last.as_deref())
+            plugins.tasks_in(
+                index.places(),
+                what,
+                files,
+                &read,
+                here.as_deref(),
+                &at,
+                last.as_deref(),
+            )
         };
         let done = move |this: &mut Self,
                          mut tasks: Vec<Task>,
@@ -128,7 +136,8 @@ impl Workspace {
             });
             return;
         }
-        let view = self.setup_terminal("", Some(task.command), window, cx);
+        let folder = task.folder.unwrap_or_else(|| self.home());
+        let view = self.setup_terminal("", Some(task.command), folder, window, cx);
         view.update(cx, |v, _| v.task = Some(task.title));
         self.started.terminals.push((task.slot, view));
     }

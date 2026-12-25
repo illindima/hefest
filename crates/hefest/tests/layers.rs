@@ -4,8 +4,9 @@
 //! domain    hefest-diff ← hefest-core ← hefest-editor          no I/O
 //! adapters  hefest-sys, hefest-fs, hefest-git, hefest-term,       the outside world, behind
 //!           hefest-store, hefest-brain, hefest-lsp,            domain types
-//!           hefest-update
-//! ui        hefest-ui                                        domain (+ hefest-term's live grid)
+//!           hefest-update, hefest-agents, hefest-preview
+//! ui        hefest-ui                                        domain (+ hefest-term's live grid,
+//!                                                            hefest-preview's pictures)
 //! root      hefest                                           wires everything
 //! ```
 #![allow(clippy::unwrap_used)]
@@ -23,15 +24,34 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("hefest-git", &["hefest-core", "hefest-diff", "hefest-sys"]),
     ("hefest-term", &["hefest-core", "hefest-sys"]),
     ("hefest-store", &[]),
+    ("hefest-preview", &["hefest-core", "hefest-sys"]),
     ("hefest-brain", &["hefest-core", "hefest-sys"]),
     ("hefest-lsp", &["hefest-core", "hefest-sys"]),
     ("hefest-plugins", &["hefest-core", "hefest-sys"]),
     ("hefest-update", &["hefest-sys"]),
+    // Starts agents in terminals and gives them the brain's notes.
+    (
+        "hefest-agents",
+        &[
+            "hefest-core",
+            "hefest-diff",
+            "hefest-sys",
+            "hefest-term",
+            "hefest-brain",
+        ],
+    ),
     // The terminal pane draws the emulator's grid directly: copying it into a domain type
-    // every frame would cost more than the rule is worth.
+    // every frame would cost more than the rule is worth. The same goes for the pictures and
+    // the Markdown of a preview.
     (
         "hefest-ui",
-        &["hefest-core", "hefest-editor", "hefest-diff", "hefest-term"],
+        &[
+            "hefest-core",
+            "hefest-editor",
+            "hefest-diff",
+            "hefest-term",
+            "hefest-preview",
+        ],
     ),
     (
         "hefest",
@@ -48,6 +68,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "hefest-lsp",
             "hefest-plugins",
             "hefest-update",
+            "hefest-agents",
+            "hefest-preview",
             "hefest-ui",
         ],
     ),

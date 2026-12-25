@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use hefest_brain::store::{self, Dirs};
 use hefest_brain::{Brain, Embedder, Query};
+use hefest_core::model::files::to_rel;
 use hefest_core::model::note::{Kind, Note, Scope, slug};
 use hefest_core::{Action, PaneId, PaneKind, StatusLevel};
 use hefest_ui::{BrainRequest, PaneMsg};
@@ -40,7 +41,8 @@ impl App {
     }
 
     pub(super) fn brain_dirs(&self) -> Option<Dirs> {
-        self.brain_dirs_of(self.index.root())
+        let dirs = self.brain_dirs_of(self.index.root())?;
+        Some(dirs.and(self.folders().skip(1).map(PathBuf::as_path)))
     }
 
     /// For work in `root`, which may be another worktree or repository.
@@ -49,20 +51,9 @@ impl App {
         Some(Dirs::new(Some(root), global))
     }
 
-    /// For Claude Code: an `--mcp-config` file that starts `hefest mcp` for `root`.
-    pub(super) fn mcp_config(&self, root: &Path) -> Option<PathBuf> {
-        if !self.state.config.brain.mcp || self.brain.global.is_none() {
-            return None;
-        }
-        let dir = self.agents.dir.as_ref()?;
-        let exe = std::env::current_exe().ok()?;
-        let path = dir.join(format!("mcp-{}.json", store::project_key(root)));
-        let json = hefest_brain::mcp::client_config(&exe, root).to_string();
-        std::fs::create_dir_all(dir)
-            .and_then(|()| std::fs::write(&path, json))
-            .map_err(|e| tracing::warn!("brain: cannot write the MCP config: {e}"))
-            .ok()?;
-        Some(path)
+    /// What notes call a file: its path in the folder it belongs to.
+    fn name_in_folder(&self, path: &Path) -> Option<String> {
+        to_rel(&self.index.places().of(path)?.path, path)
     }
 
     /// Reads and indexes the notes again (in the background).
@@ -165,7 +156,7 @@ impl App {
             .docs
             .paths()
             .iter()
-            .filter_map(|p| self.index.rel(p))
+            .filter_map(|p| self.name_in_folder(p))
             .collect();
         open.sort();
         if self.brain.open != open {
@@ -174,13 +165,15 @@ impl App {
     }
 
     /// Changed files, for retrieval (from git status).
-    pub(super) fn track_changed_files(&mut self, changed: Vec<String>) {
-        self.brain.changed = changed;
+    pub(super) fn track_changed_files(&mut self) {
+        let all = self.git.iter().flat_map(|(_, g)| g.changed());
+        self.brain.changed = all.collect();
     }
 
     /// Whether `rel` (a changed path) holds notes: they are re-read.
     pub(super) fn brain_path_changed(&mut self, rel: &str) {
-        let r = rel.replace('\\', "/");
+        let split = self.index.places().split(rel);
+        let r = split.map_or(rel, |s| s.1).replace('\\', "/");
         if r.starts_with(".hefest/brain/") && r.ends_with(".md") {
             self.load_brain();
         }
@@ -263,7 +256,7 @@ impl App {
     /// `Brain: create a brain for this folder`: `.hefest/brain/`, plus `.mcp.json` and a
     /// `CLAUDE.md` section so every Claude Code in this folder uses it.
     pub(super) fn create_brain(&mut self) {
-        let root = self.index.root().to_path_buf();
+        let root = self.folder_here();
         // `hefest` when that is this program on PATH (the file is shared with the team),
         // else the full path.
         let exe = std::env::current_exe().ok();
@@ -295,7 +288,8 @@ impl App {
 
     /// Writes a new note (in the project's brain, else the global one) and opens it.
     fn new_note(&mut self, kind: Kind, title: &str, body: &str, links: Vec<String>) {
-        let Some(dirs) = self.brain_dirs() else {
+        // In the brain of the folder it is about.
+        let Some(dirs) = self.brain_dirs_of(&self.folder_here()) else {
             self.set_status("The brain is off", StatusLevel::Warn);
             return;
         };
@@ -357,7 +351,7 @@ impl App {
         let att = self.panes.get(from).and_then(|p| p.attachment());
         let mut query = String::new();
         if let Some(a) = att {
-            if let Some(p) = a.path.as_ref().and_then(|p| self.index.rel(p)) {
+            if let Some(p) = a.path.as_ref().and_then(|p| self.name_in_folder(p)) {
                 query.push_str(&p.replace(['/', '.', '_', '-'], " "));
                 query.push(' ');
             }
@@ -379,7 +373,7 @@ impl App {
             self.new_note(Kind::Note, "New note", "", Vec::new());
             return;
         };
-        let rel = a.path.as_ref().and_then(|p| self.index.rel(p));
+        let rel = a.path.as_ref().and_then(|p| self.name_in_folder(p));
         let mut links = Vec::new();
         if let Some(r) = &rel {
             links.push(match a.lines {

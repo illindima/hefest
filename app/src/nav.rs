@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{Context, Window};
+use hefest_core::model::files::Places;
 use hefest_core::model::find::{Hit, SearchQuery};
 use hefest_editor::Lang;
 use hefest_editor::symbols::definitions_in_text;
@@ -58,7 +59,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_file(path, window, cx);
+        self.open_text(path, window, cx);
         if let Some(e) = self.editor().cloned()
             && e.read(cx).path().is_some_and(|p| p == path)
         {
@@ -113,7 +114,7 @@ impl Workspace {
         self.nav.cancel = Arc::default();
         self.nav.generation += 1;
         let (generation, cancel) = (self.nav.generation, self.nav.cancel.clone());
-        let root = self.index.root().to_path_buf();
+        let places = self.index.places().clone();
         let files: Vec<String> = self
             .index
             .files()
@@ -131,7 +132,7 @@ impl Workspace {
             .collect();
         let (name, from) = (word.clone(), here.0.clone());
         self.job(
-            move || definitions(&root, &files, &open, &from, &name, &cancel),
+            move || definitions(&places, &files, &open, &from, &name, &cancel),
             move |this, found, window, cx| {
                 if this.nav.generation == generation {
                     this.on_definitions(word, here, found, window, cx);
@@ -187,7 +188,7 @@ impl Workspace {
 }
 
 fn definitions(
-    root: &Path,
+    places: &Places,
     files: &[String],
     open: &HashMap<PathBuf, String>,
     here: &Path,
@@ -201,8 +202,8 @@ fn definitions(
         ..SearchQuery::default()
     };
     let mut mention = BTreeSet::from([here.to_path_buf()]);
-    let _ = hefest_fs::search::search(root, files, &query, 50_000, cancel, |hits| {
-        mention.extend(hits.iter().map(|h| root.join(&h.rel)));
+    let _ = hefest_fs::search::search(places, files, &query, 50_000, cancel, |hits| {
+        mention.extend(hits.iter().map(|h| places.abs(&h.rel)));
     });
     let mut out = Vec::new();
     for path in mention.into_iter().take(MAX_FILES) {
@@ -216,8 +217,7 @@ fn definitions(
                 Err(_) => continue,
             },
         };
-        let rel = path.strip_prefix(root).unwrap_or(&path);
-        let rel = rel.to_string_lossy().into_owned();
+        let rel = places.show(&path);
         for d in definitions_in_text(&path, &text) {
             if d.name != word {
                 continue;
@@ -261,7 +261,7 @@ mod tests {
         let open = HashMap::from([(root.join("a.rs"), "\n  pub fn forge() {}\n".to_string())]);
         let here = root.join("b.rs");
         let found = definitions(
-            &root,
+            &Places::one(root.clone()),
             &files,
             &open,
             &here,

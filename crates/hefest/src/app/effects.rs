@@ -38,15 +38,21 @@ impl App {
                         self.send_to(id, PaneMsg::Index(self.index.clone()));
                     }
                     if matches!(kind, PaneKind::Git | PaneKind::Log) && self.git.discovered {
-                        let info = self.git.info();
+                        let info = self.git_info();
                         if info.is_some() || self.git.repo.is_none() {
                             self.send_to(id, PaneMsg::GitStatus(info));
                         }
                     }
                 }
-                Effect::DropPane(id) => {
-                    self.panes.drop_pane(id);
+                Effect::DropPane(id) | Effect::LeavePane(id) => {
+                    if matches!(effect, Effect::DropPane(_)) {
+                        self.panes.close_pane(id);
+                    } else {
+                        self.panes.drop_pane(id);
+                    }
+                    self.forget_agent(id);
                     self.forget_pane(id);
+                    self.forget_preview(id);
                     self.lsp.forget_pane(id);
                     self.terminals_since.remove(&id);
                     if let Some((_, cancel)) = self.searches.remove(&id) {
@@ -62,6 +68,14 @@ impl App {
                 Effect::StartTask(task) => self.start_task(task),
                 Effect::RunAgain(pane) => self.run_again(pane),
                 Effect::AttachToAgent => self.attach_to_agent(),
+                Effect::AgentRenamed(pane) => self.agent_renamed(pane),
+                Effect::StopAgent(id) => self.stop_agent(id),
+                Effect::RenamePast { session, name } => {
+                    self.change_history(|f| hefest_agents::history::rename(f, &session, &name));
+                }
+                Effect::ForgetPast(session) => {
+                    self.change_history(|f| hefest_agents::history::remove(f, &session));
+                }
                 Effect::Tree(command) => self.tree_command(command),
                 Effect::CreateBrain => self.create_brain(),
                 Effect::Notify { title, body } => self.notify(&title, &body),
@@ -112,8 +126,10 @@ impl App {
                 Effect::OpenWorkspace(path) => self.switch_workspace(path),
                 Effect::CreateSetup => self.create_setup(),
                 Effect::AnswerSetup(answer) => self.answer_setup(answer),
-                Effect::AskTrust => self.ask_trust(),
-                Effect::Trust(yes) => self.set_trust(yes),
+                Effect::AddFolder(path) => self.add_folder(path),
+                Effect::RemoveFolder(path) => self.remove_folder(path),
+                Effect::AskTrust => self.ask_trust(self.folder_here()),
+                Effect::Trust(folder, yes) => self.set_trust(&folder, yes),
                 Effect::OpenSetup => {
                     let root = self.index.root().to_path_buf();
                     if !self.open_setup(&root) {
@@ -182,6 +198,9 @@ impl App {
     }
 
     pub(super) fn open_in_pane(&mut self, pane: PaneId, path: PathBuf, line: Option<usize>) {
+        if self.state.kind_of(pane) == Some(PaneKind::Preview) {
+            return self.open_preview(pane, path, line);
+        }
         // A jump (go to definition) lands on the name, not the line start.
         let col = match self.pending_col.take() {
             Some((p, l, c)) if p == path && Some(l) == line => c,
@@ -260,14 +279,13 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         self.searches.insert(pane, (generation, cancel.clone()));
         self.send_to(pane, PaneMsg::SearchStarted(generation));
-        let root = self.index.root().to_path_buf();
-        let files = self.index.files().to_vec();
+        let index = self.index.clone();
         let tx = self.msg_tx.clone();
         tokio::task::spawn_blocking(move || {
             let hits_tx = tx.clone();
             let result = hefest_fs::search::search(
-                &root,
-                &files,
+                index.places(),
+                index.files(),
                 &query,
                 MAX_SEARCH_HITS,
                 &cancel,

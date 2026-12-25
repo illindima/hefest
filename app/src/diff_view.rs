@@ -105,6 +105,8 @@ enum Spot {
 
 pub struct DiffView {
     pub target: DiffTarget,
+    /// The repository it is of (`Each`).
+    pub repo: u64,
     /// Which one it is of all the changes, and how many there are.
     pub place: Option<(usize, usize)>,
     files: Vec<ReviewFile>,
@@ -160,6 +162,7 @@ impl DiffView {
     ) -> Self {
         Self {
             target,
+            repo: 0,
             place: None,
             files: Vec::new(),
             message: Vec::new(),

@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use hefest_core::model::git::{Change, RepoTrees, TreeFile, TreeState, Worktree};
 use hefest_diff::{DEFAULT_CONTEXT, FileDiff, FilePatch, FileStatus, diff, is_binary};
@@ -15,6 +16,8 @@ use crate::{GitError, Repo, Result, Version, dunce_canonical};
 
 /// Files not committed whose lines are counted, in one worktree. The others are only listed.
 const COUNTED: usize = 300;
+/// Commits before the last one that are named.
+const EARLIER: usize = 3;
 
 /// What a worktree committed since it left the base.
 #[derive(Debug, Clone, Default)]
@@ -26,13 +29,16 @@ struct Committed {
     files: Vec<TreeFile>,
     summary: String,
     time: i64,
+    author: String,
+    earlier: Vec<String>,
+    clashes: Option<Vec<String>>,
 }
 
 /// Looks at worktrees, and remembers what cannot change.
 #[derive(Debug, Default)]
 pub struct Trees {
-    /// By the commit of a worktree and the base's.
-    known: HashMap<(String, Option<String>), Committed>,
+    /// By the commit of a worktree, the base's, and whether the repository is trusted.
+    known: HashMap<(String, Option<String>, bool), Committed>,
 }
 
 /// Everything a worktree changed, to be read like a commit.
@@ -68,7 +74,7 @@ impl Trees {
                     let on_base = state.tree.branch.is_some() && state.tree.branch == base;
                     let to = if on_base { None } else { tip.clone() };
                     state.compared = on_base || to.is_some();
-                    let key = (state.tree.head.clone(), to);
+                    let key = (state.tree.head.clone(), to, own.cli().trusted());
                     let known = match self.known.get(&key) {
                         Some(known) => Ok(known.clone()),
                         None => own.committed(head.as_deref(), key.1.as_deref()),
@@ -95,6 +101,7 @@ impl Trees {
             name: name.to_string_lossy().into_owned(),
             root,
             base,
+            remote: !repo.local().remote_names().is_empty(),
             trees,
         })
     }
@@ -163,7 +170,7 @@ impl Repo {
             ..Committed::default()
         };
         if let Some(c) = self.log(0, 1, false)?.into_iter().next() {
-            (out.summary, out.time) = (c.summary, c.time);
+            (out.summary, out.time, out.author) = (c.summary, c.time, c.author);
         }
         let Some(base) = base.filter(|b| *b != head) else {
             return Ok(out);
@@ -175,6 +182,21 @@ impl Repo {
         let mut counts = counts.split_whitespace().map(|n| n.parse().unwrap_or(0));
         out.behind = counts.next().unwrap_or(0);
         out.ahead = counts.next().unwrap_or(0);
+        if out.ahead > 1 {
+            let n = EARLIER.min(out.ahead as usize - 1);
+            let max = format!("--max-count={n}");
+            let range = format!("{base}..{head}");
+            let args = [
+                "log",
+                "--skip=1",
+                &max,
+                "--format=%s",
+                "--date-order",
+                &range,
+            ];
+            out.earlier = self.cli().run(args)?.lines().map(str::to_string).collect();
+        }
+        out.clashes = self.clashes(base, head, out.ahead, out.behind);
         // Histories that never met have no such commit: then all of it is new.
         let from = self.cli().run(["merge-base", base, head]).ok();
         let from = from.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
@@ -197,15 +219,59 @@ impl Repo {
         Ok(out)
     }
 
+    /// The files that would conflict if `head` were merged into `base`. Nothing in the folders
+    /// is touched. None: that cannot be said.
+    fn clashes(&self, base: &str, head: &str, ahead: u32, behind: u32) -> Option<Vec<String>> {
+        if ahead == 0 || behind == 0 {
+            // One already has all of the other.
+            return Some(Vec::new());
+        }
+        // The repository's settings may name a program to merge with.
+        if !self.cli().trusted() {
+            return None;
+        }
+        let args = [
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+        ];
+        let mut cmd = self.cli().command(args);
+        let out = cmd.args([base, head]).output().ok()?;
+        // Git before 2.38 does not know this, and ends with another code.
+        match out.status.code()? {
+            0 => Some(Vec::new()),
+            1 => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                // First the tree it made.
+                let names = text.split('\0').skip(1).filter(|n| !n.is_empty());
+                Some(names.map(str::to_string).collect())
+            }
+            _ => None,
+        }
+    }
+
     /// Adds what is in the folder now.
     fn fill(&self, state: &mut TreeState, known: &Committed) -> Result<()> {
         let status = self.status()?;
         (state.ahead, state.behind) = (known.ahead, known.behind);
         state.summary.clone_from(&known.summary);
         state.time = known.time;
+        state.author.clone_from(&known.author);
+        state.earlier.clone_from(&known.earlier);
+        state.clashes.clone_from(&known.clashes);
+        state.upstream.clone_from(&status.upstream);
+        (state.to_push, state.to_pull) = (status.ahead, status.behind);
         state.operation = status.operation;
         state.conflicts = status.conflicts().count();
         state.uncommitted = status.entries.len();
+        let written = status.entries.iter().take(COUNTED).filter_map(|e| {
+            let about = self.abs(&e.path).symlink_metadata().ok()?;
+            let since = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+            i64::try_from(since.as_secs()).ok()
+        });
+        state.edited = written.max();
         let mut files: BTreeMap<String, TreeFile> = BTreeMap::new();
         for f in &known.files {
             files.insert(f.path.clone(), f.clone());

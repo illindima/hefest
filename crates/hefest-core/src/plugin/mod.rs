@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 pub use projects::{Projects, TestQuery};
 
 use crate::config::{AgentsConfig, ConfigError, CustomAgent};
+use crate::model::files::Places;
 use crate::model::task::{Task, TestAt, What};
 
 /// The manifest's name in a plugin's folder.
@@ -140,6 +141,7 @@ impl PluginCommand {
             title: self.title.clone(),
             detail: self.description.clone(),
             command: self.run.clone(),
+            folder: None,
         }
     }
 }
@@ -382,6 +384,53 @@ impl Plugins {
     pub fn has_projects(&self, files: &[String]) -> bool {
         let mut all = self.iter().flat_map(|p| &p.projects);
         all.any(|p| files.iter().any(|f| p.is_one(f)))
+    }
+
+    /// The same in several folders, each on its own. The one of the file in front goes first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tasks_in(
+        &self,
+        places: &Places,
+        what: What,
+        files: &[String],
+        read: &dyn Fn(&str) -> Option<String>,
+        here: Option<&str>,
+        at: &dyn Fn(&TestQuery) -> Option<TestAt>,
+        last: Option<&str>,
+    ) -> Vec<Task> {
+        if !places.many() {
+            return self.tasks(what, files, read, here, at, last);
+        }
+        let here = here.and_then(|h| places.split(h));
+        let mut out = Vec::new();
+        for place in places.all() {
+            let inner = |f: &String| {
+                let (of, rest) = places.split(f)?;
+                (of == place).then(|| rest.to_string())
+            };
+            let files: Vec<String> = files.iter().filter_map(inner).collect();
+            let read = |rel: &str| read(&places.join(place, rel));
+            let here = here.filter(|(of, _)| *of == place).map(|h| h.1);
+            let at = |q: &TestQuery| here.and_then(|_| at(q));
+            let found = self.tasks(what, &files, &read, here, &at, None);
+            let found = found.into_iter().map(|mut t| {
+                t.slot = format!("{}: {}", place.name, t.slot);
+                t.detail = match t.detail.is_empty() {
+                    true => place.name.clone(),
+                    false => format!("{}: {}", place.name, t.detail),
+                };
+                t.folder = Some(place.path.clone());
+                t
+            });
+            match here.is_some() {
+                true => drop(out.splice(0..0, found)),
+                false => out.extend(found),
+            }
+        }
+        if what == What::Run {
+            out.sort_by_key(|t| Some(t.slot.as_str()) != last);
+        }
+        out
     }
 
     /// What can be run, tested or built. `here` is the file in front, `read` gives a file's

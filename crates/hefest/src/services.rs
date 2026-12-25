@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use hefest_core::PaneId;
-use hefest_core::model::files::FileIndex;
+use hefest_core::model::files::{FileIndex, Places};
 use hefest_core::model::find::{Hit, SearchStats};
 use hefest_editor::document::hash_bytes;
 use hefest_editor::syntax::Parsed;
@@ -24,12 +24,13 @@ pub const MAX_OPEN_BYTES: u64 = 512 * 1024 * 1024;
 /// Results of background work, delivered to the UI thread.
 #[derive(Debug)]
 pub enum AppMsg {
+    Preview(crate::app::PreviewReply),
     Indexed(FileIndex),
     /// Of a folder.
-    WatcherStarted(PathBuf, Result<Watcher, String>),
+    WatcherStarted(Places, Result<Watcher, String>),
     Fs(FsBatch),
     DirScanned {
-        root: PathBuf,
+        places: Places,
         rel: String,
         files: Vec<String>,
     },
@@ -107,7 +108,14 @@ pub enum AppMsg {
         result: Result<std::sync::Arc<hefest_brain::Brain>, String>,
         stale: std::collections::HashMap<String, Vec<String>>,
     },
-    Git(crate::app::git::GitReply),
+    /// The agents that run without a pane, and past conversations.
+    Agents(hefest_agents::Look),
+    AgentStopped {
+        name: String,
+        result: Result<(), String>,
+    },
+    /// For the repository with this number.
+    Git(u64, crate::app::git::GitReply),
     Trees(crate::app::trees::TreesReply),
     /// Recently opened workspaces were read from disk.
     Recent(Vec<PathBuf>),

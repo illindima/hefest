@@ -77,9 +77,9 @@ pub enum Action {
     OpenSetup,
     /// What to do about the programs the folder's own setup starts.
     AnswerSetup(SetupAnswer),
-    /// Asks whether the folder may run programs of its own.
+    /// Asks whether the folder of the file in front may run programs of its own.
     AskTrust,
-    Trust(bool),
+    Trust(PathBuf, bool),
     /// Writes a starter `.hefest.yaml` (if there is none) and opens it.
     CreateSetup,
     /// What the open folder has.
@@ -102,6 +102,10 @@ pub enum Action {
     },
     /// Opens a file like `OpenFile`, but focus stays where it is (the file tree).
     ShowFile(PathBuf),
+    /// Opens `path` (absolute) as what it is, not as text.
+    OpenPreview(PathBuf),
+    /// From the text of a file to what it shows, beside it, and back.
+    TogglePreview,
     OpenFinder,
     CloseFinder,
     /// Opens/focuses the file tree, or closes it if it has focus.
@@ -152,6 +156,32 @@ pub enum Action {
     },
     /// Shows the agents overview.
     OpenAgents,
+    /// Shows it with the past conversations, ready to search.
+    OpenHistory,
+    /// Goes to an agent that runs in the background, or continues a past conversation.
+    OpenAgent(crate::model::agent::AgentSaved),
+    /// Closes an agent's pane (the focused one, if none is named) and lets it go on.
+    LeaveAgent(Option<PaneId>),
+    /// Goes to the agent that has waited for you longest.
+    NextWaiting,
+    /// The agents that run on their own, those shown here too, and the past conversations if
+    /// those changed.
+    SetAgents {
+        background: Vec<crate::model::agent::Background>,
+        past: Option<Vec<crate::model::agent::Past>>,
+    },
+    /// Ends an agent that runs in the background, once the user is `sure`.
+    StopAgent {
+        id: String,
+        name: String,
+        sure: bool,
+    },
+    RenamePast {
+        session: String,
+        name: String,
+    },
+    /// Takes a conversation off the list.
+    ForgetPast(String),
     /// Shows every worktree of the repositories the user works with.
     OpenWorktrees,
     Tree(TreeCommand),
@@ -204,6 +234,10 @@ pub enum Action {
 
     /// Switches the window to another folder (fresh layout with its file tree).
     OpenWorkspace(PathBuf),
+    /// Opens a folder with the ones that are open: search, files and git work across them.
+    AddFolder(PathBuf),
+    /// Asks which of the added folders to take out, or takes this one out.
+    RemoveFolder(Option<PathBuf>),
     /// A file or folder moved from `from` to `to` (absolute paths): editors showing it,
     /// or anything inside it, follow it.
     FilesMoved {
@@ -257,6 +291,8 @@ pub enum PaneCommand {
     Clear,
     /// Brain pane: show the notes.
     ListNotes,
+    /// Agents overview: search the past conversations.
+    SearchPast,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -265,7 +301,7 @@ pub enum Effect {
     OpenSetup,
     AnswerSetup(SetupAnswer),
     AskTrust,
-    Trust(bool),
+    Trust(PathBuf, bool),
     CreateSetup,
     OpenFindInFiles(FindRequest),
     /// Find usages of the focused editor's word (the app reads it from the pane).
@@ -276,6 +312,14 @@ pub enum Effect {
         fix: bool,
     },
     AttachToAgent,
+    /// The user named the agent in this pane.
+    AgentRenamed(PaneId),
+    StopAgent(String),
+    RenamePast {
+        session: String,
+        name: String,
+    },
+    ForgetPast(String),
     Tree(TreeCommand),
     CreateBrain,
     /// An agent wants you while you look elsewhere: tell the outer terminal (bell and a
@@ -298,7 +342,11 @@ pub enum Effect {
         id: PaneId,
         kind: PaneKind,
     },
+    /// The user closed the pane: what runs in it ends.
     DropPane(PaneId),
+    /// The pane goes, but not because the user is done with it: another folder is opened. An
+    /// agent in it goes on.
+    LeavePane(PaneId),
     /// Show `path` in the existing editor pane `pane` (loading it if needed).
     OpenInPane {
         pane: PaneId,
@@ -324,6 +372,8 @@ pub enum Effect {
         text: String,
     },
     OpenWorkspace(PathBuf),
+    AddFolder(PathBuf),
+    RemoveFolder(Option<PathBuf>),
 }
 
 /// What the worktrees view asks for. `root` is the main worktree of the repository, `path`
@@ -372,6 +422,8 @@ pub enum GitCommand {
     StashPop,
     /// Shows the branches view of the source control pane.
     Branches,
+    /// Shows the next of the repositories that are open.
+    NextRepo,
     /// Toggles who-changed-what annotations in the focused editor.
     Blame,
     /// Asks for a URL and clones it.

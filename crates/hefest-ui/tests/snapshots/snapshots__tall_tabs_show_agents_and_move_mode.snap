@@ -1,6 +1,5 @@
 ---
 source: crates/hefest-ui/tests/snapshots.rs
-assertion_line: 260
 expression: "h.draw(100, 24)"
 ---
 " ╭───────────────────╮ ╭─────────────────╮                                                          "
@@ -20,10 +19,10 @@ expression: "h.draw(100, 24)"
 "│    Find in files          ctrl+] F  text or re │┃ Empty pane                                     ┃"
 "│    File explorer          ctrl+] e  browse the │┃ Editor, terminal and agent panes will live     ┃"
 "│    Terminal               ctrl+] t  your defau │┃ here.                                          ┃"
-"│    Source control         ctrl+] g  not a git  │┃ Open the command palette with ctrl+p.          ┃"
-"│    Create a brain                   notes Clau │┃           ┏ Move pane ━━━━━━━━━━━━━━━━━━━━━━━━┓┃"
-"│    Write a setup                    the tabs t │┃ Type somet┃ ←↓↑→ hjkl  move the pane that way ┃┃"
-"│    Open folder…           ctrl+] O  or pick a  │┃ focused pa┃ esc enter  done                   ┃┃"
-"│    Clone a repository…              by URL     │┃           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛┃"
+"│    Worktrees              ctrl+] w  each branc │┃ Open the command palette with ctrl+p.          ┃"
+"│    Source control         ctrl+] g  not a git  │┃           ┏ Move pane ━━━━━━━━━━━━━━━━━━━━━━━━┓┃"
+"│    Create a brain                   notes Clau │┃ Type somet┃ ←↓↑→ hjkl  move the pane that way ┃┃"
+"│    Write a setup                    the tabs t │┃ focused pa┃ esc enter  done                   ┃┃"
+"│    Open folder…           ctrl+] O  or pick a  │┃           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛┃"
 "╰────────────────────────────────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
 " MOVE  ● 1 ⚑ 1                                    ctrl+p commands · ctrl+q quit · tab 1/2 · 3 panes "

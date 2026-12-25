@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use hefest_core::model::files::Places;
 use hefest_core::model::find::{Hit, SearchQuery};
 use hefest_core::{Action, StatusLevel};
 use hefest_editor::Lang;
@@ -142,7 +143,7 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         self.nav.cancel = Some(cancel.clone());
 
-        let root = self.index.root().to_path_buf();
+        let places = self.index.places().clone();
         let files: Vec<String> = self
             .index
             .files()
@@ -170,7 +171,7 @@ impl App {
         );
         let tx = self.msg_tx.clone();
         tokio::task::spawn_blocking(move || {
-            let defs = find_definitions(&root, &files, &open, here.as_ref(), &word, &cancel);
+            let defs = find_definitions(&places, &files, &open, here.as_ref(), &word, &cancel);
             if !cancel.load(Ordering::Relaxed) {
                 let _ = tx.send(AppMsg::Definitions {
                     generation,
@@ -247,8 +248,7 @@ impl App {
                     })
                     .collect();
                 let title = format!("Definitions of {word} ({n})");
-                let popup =
-                    FindPopup::with_results(title, self.index.root().to_path_buf(), word, hits);
+                let popup = FindPopup::with_results(title, self.index.places().clone(), word, hits);
                 self.find = Some(popup);
                 self.dispatch(Action::ShowFindPopup);
                 let wanted = self.find.as_mut().and_then(FindPopup::wants_preview);
@@ -262,7 +262,7 @@ impl App {
 
 /// Definitions named `word` in the files that mention it (blocking).
 fn find_definitions(
-    root: &Path,
+    places: &Places,
     files: &[String],
     open: &HashMap<PathBuf, String>,
     here: Option<&Location>,
@@ -279,9 +279,9 @@ fn find_definitions(
     if let Some(h) = here {
         candidates.insert(h.path.clone());
     }
-    let _ = hefest_fs::search::search(root, files, &query, 50_000, cancel, |hits| {
+    let _ = hefest_fs::search::search(places, files, &query, 50_000, cancel, |hits| {
         for h in hits {
-            candidates.insert(h.rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c)));
+            candidates.insert(places.abs(&h.rel));
         }
     });
     let mut out = Vec::new();
@@ -301,7 +301,7 @@ fn find_definitions(
             continue;
         }
         let lines: Vec<&str> = text.lines().collect();
-        let rel = hefest_ui::find::rel_for(root, &path);
+        let rel = places.show(&path);
         for d in defs.into_iter().filter(|d| d.name == word) {
             let line = lines.get(d.line).copied().unwrap_or_default();
             let indent = line.len() - line.trim_start().len();

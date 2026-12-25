@@ -97,7 +97,7 @@ fn logo(w: f32, t: Theme) -> impl IntoElement {
 }
 
 /// `~/x` for a path in the home folder.
-fn tilde(path: &Path) -> String {
+pub fn tilde(path: &Path) -> String {
     let home = std::env::home_dir().unwrap_or_default();
     match path.strip_prefix(&home) {
         Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
@@ -242,6 +242,12 @@ impl Workspace {
                 Box::new(NewTerminal),
             ),
             changes,
+            row(
+                "split-big",
+                "Worktrees",
+                "Every branch at work in a folder of its own: what changed, and which agent is there.",
+                Box::new(Worktrees),
+            ),
             brain,
             setup,
             open,

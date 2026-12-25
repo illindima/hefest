@@ -32,6 +32,10 @@ const SECTIONS: &[(&str, &[Row])] = &[
                 &["nav.definition"],
                 "Go to definition (on it: usages); also ctrl+click",
             ),
+            (
+                &["file.preview"],
+                "Preview Markdown or SVG, or back to its text",
+            ),
             (&["nav.back"], "Back to where you jumped from"),
             (
                 &["editor.next_problem", "editor.prev_problem"],
@@ -120,6 +124,9 @@ const SECTIONS: &[(&str, &[Row])] = &[
                 "New Claude Code / Copilot CLI",
             ),
             (&["agents.open"], "Agents overview"),
+            (&["agents.next"], "Go to the next agent that needs you"),
+            (&["agents.history"], "Continue a past conversation"),
+            (&["agent.leave"], "Close an agent's pane, leave it running"),
             (&["agent.attach"], "Send the selection to an agent"),
             (
                 &["palette.open"],
@@ -294,8 +301,17 @@ const TERMINAL_KEYS: &[(&str, &str)] = &[
 /// Keys in the agents overview (agent panes are terminals: every key goes to the agent).
 const AGENT_KEYS: &[(&str, &str)] = &[
     ("n / c", "New Claude Code / Copilot CLI"),
-    ("enter, double click", "Go to the agent"),
-    ("r", "Rename the agent"),
+    (
+        "enter, double click",
+        "Go to the agent, or continue the conversation",
+    ),
+    ("r", "Rename it"),
+    ("b", "Close its pane, leave it running in the background"),
+    (
+        "x",
+        "Stop one that runs in the background; take a conversation off the list",
+    ),
+    ("/", "Search the past conversations"),
     (
         "ctrl+] N",
         "From anywhere: go to pane N (numbers in titles)",

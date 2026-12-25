@@ -36,6 +36,10 @@ fn all() -> Vec<Command> {
             "GitHub Copilot in a pane beside your code.";
         "agent" "Agents: Start another…" ChooseAgent
             "Any agent program from config.yaml.";
+        "agent" "Agents: Next one that needs you" NextAgent
+            "Goes to the agent that has waited longest, in any window or in the background.";
+        "history" "Agents: Past conversations…" PastConversations
+            "Search the conversations of all folders, and continue one where it was.";
         "agent" "Agents: Send selection to an agent" SendToAgent
             "Puts a reference to the selected lines into the agent's prompt.";
         "comment" "Agents: Comment on these lines…" CommentForAgent
@@ -50,6 +54,10 @@ fn all() -> Vec<Command> {
             "Writes the file in front to disk.";
         "folder" "File: Open folder…" OpenFolder
             "Opens another folder. This one's layout is kept.";
+        "plus" "Workplace: Add a folder…" AddFolder
+            "Another folder or repository in this window: files, search and agents cover both.";
+        "close" "Workplace: Take a folder out…" RemoveFolder
+            "It is no longer open here. Its files stay as they are.";
         "folder" "File: Open recent…" OpenRecent
             "A folder you had open before, as you left it.";
         "copy" "File: New window" NewWindow
@@ -144,6 +152,8 @@ fn all() -> Vec<Command> {
             "The test at the cursor, its class, a project, or everything.";
         "command" "Project: Build" BuildProject
             "Builds the solution, or a project if there is none.";
+        "eye" "View: Preview Markdown or SVG, or go back to its text" TogglePreview
+            "Shows the file as readers see it, beside the text, and follows what you type.";
         "split" "Pane: Split right" SplitRight
             "The same file again on the right. Dragging a tab to an edge moves it there.";
         "split" "Pane: Split down" SplitDown

@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod assist;
 pub mod diagnostic;
+pub mod each;
 pub mod files;
 pub mod find;
 pub mod geometry;
@@ -12,4 +13,5 @@ pub mod input;
 pub mod key;
 pub mod layout;
 pub mod note;
+pub mod preview;
 pub mod task;

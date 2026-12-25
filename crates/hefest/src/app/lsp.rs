@@ -4,7 +4,7 @@
 //! problems servers publish go to the editors showing those files.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -125,8 +125,8 @@ pub struct Lsp {
     /// What each editor pane knows of its servers: whether to suggest, and their signs.
     tuned: HashMap<PaneId, (bool, String)>,
     pub(super) offered: Offered,
-    /// Something was not started because the folder is not trusted.
-    pub(super) held: bool,
+    /// The folders something was not started for because they are not trusted.
+    pub(super) held: BTreeSet<PathBuf>,
     /// Counts the resets: what servers from before one still say is dropped.
     run: u64,
     connect: Option<Connect>,
@@ -220,7 +220,6 @@ impl App {
         if !self.state.config.lsp.enabled || (cfg!(test) && self.lsp.connect.is_none()) {
             return;
         }
-        let root = self.index.root().to_path_buf();
         let mut seen = HashSet::new();
         let docs: Vec<_> = self.docs.all().cloned().collect();
         for doc in docs {
@@ -228,9 +227,11 @@ impl App {
             let (Some(path), Some(lang)) = (d.path.clone(), d.lang) else {
                 continue;
             };
-            if !path.starts_with(&root) || d.text().len_bytes() > MAX_BYTES {
-                continue;
-            }
+            // Each folder has servers of its own.
+            let root = match self.index.places().of(&path) {
+                Some(place) if d.text().len_bytes() <= MAX_BYTES => place.path.clone(),
+                _ => continue,
+            };
             seen.insert(path.clone());
             let version = d.version();
             let lsp_version = i64::try_from(version).unwrap_or(i64::MAX);
@@ -264,9 +265,15 @@ impl App {
                     hefest_sys::shells::which(program)
                 },
                 &root,
-                self.trusted == Some(true),
+                self.trusts.yes(&root),
             );
-            self.lsp.held |= plan.held;
+            let plan = match root == self.index.root() {
+                true => plan,
+                false => plan.for_folder(&root),
+            };
+            if plan.held {
+                self.lsp.held.insert(root.clone());
+            }
             for m in plan.missing {
                 if self.lsp.skipped.insert(m.what) {
                     self.set_status(m.text, StatusLevel::Info);
@@ -668,8 +675,9 @@ impl App {
         encoding: Encoding,
         mut places: Vec<(PathBuf, Pos)>,
     ) {
-        let root = self.index.root().to_path_buf();
-        places.retain(|(p, _)| !hefest_lsp::uri::elsewhere(p, &root));
+        let folders = self.index.places().clone();
+        let all = folders.all();
+        places.retain(|(p, _)| all.iter().any(|f| !hefest_lsp::uri::elsewhere(p, &f.path)));
         // Open files as they are now; the rest from disk.
         let open: HashMap<PathBuf, String> = places
             .iter()
@@ -691,7 +699,7 @@ impl App {
                     let start = byte.saturating_sub(indent).min(shown.len());
                     let name = shown[start..].starts_with(&word);
                     Definition {
-                        rel: hefest_ui::find::rel_for(&root, &path),
+                        rel: folders.show(&path),
                         at: Location {
                             path,
                             line: pos.line as usize,

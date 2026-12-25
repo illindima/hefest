@@ -91,7 +91,7 @@ impl App {
                 let names = self.shell_names();
                 let agents = ["claude".into(), "copilot".into()];
                 let names: Vec<String> = names.into_iter().chain(agents).collect();
-                let starts = match self.trusted {
+                let starts = match self.trusts.answer(self.index.root()) {
                     Some(true) => Vec::new(),
                     _ => snap.starts(&names),
                 };
@@ -271,7 +271,7 @@ impl App {
                 if own {
                     starts = layout.starts(&names);
                     without = without.without_starts(&names);
-                    if self.trusted != Some(true) {
+                    if !self.trusts.yes(self.index.root()) {
                         starts.extend(layout.agents());
                         without = without.without_agents();
                     }

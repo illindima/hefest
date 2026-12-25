@@ -1,16 +1,20 @@
 //! The event loop and effect executor: the only place where state, pane objects, the
 //! terminal and background tasks meet.
 
+pub use preview::PreviewReply;
+
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hefest_core::model::files::FileIndex;
+use hefest_core::model::each::Each;
+use hefest_core::model::files::{FileIndex, Places};
 use hefest_core::{Action, AppState, Choice, Choose, Divider, PaneId, StatusLevel, update};
 use hefest_editor::{DocId, SyntaxWorker};
 use hefest_fs::{Scans, Watcher};
+use hefest_sys::trust::Trusts;
 use hefest_ui::{Finder, FrameLayout, Glyphs, Panes, SharedClipboard, Theme};
 use tokio::sync::mpsc;
 
@@ -27,6 +31,7 @@ pub(crate) mod git;
 mod input;
 pub(crate) mod lsp;
 pub(crate) mod nav;
+mod preview;
 mod run;
 pub(crate) mod session;
 mod tasks;
@@ -90,17 +95,26 @@ pub struct App {
     drag: Option<MouseDrag>,
     /// Last left press: when, where, and how many clicks in a row.
     last_click: Option<(Instant, u16, u16, u8)>,
-    git: GitService,
+    git: Each<GitService>,
+    /// The file last in front, and the last one whose repository was turned to.
+    front: Option<PathBuf>,
+    followed: Option<PathBuf>,
     clipboard: SharedClipboard,
     /// Where the recent-workspaces list is kept (none in tests).
     recent_file: Option<PathBuf>,
     /// Where the answers about folders are kept (none in tests).
     trust_file: Option<PathBuf>,
-    /// Whether the open folder may run programs of its own; none: not answered.
-    pub(super) trusted: Option<bool>,
-    /// It was asked about since it was opened.
-    trust_asked: bool,
+    /// Whether the open folders may run programs of their own.
+    pub(super) trusts: Trusts,
+    /// What tests say about folders before they are open.
+    #[cfg(test)]
+    trust_new: Option<bool>,
+    /// Those that were asked about since they were opened.
+    trust_asked: HashSet<PathBuf>,
+    /// Where it is kept which folders are open together (none in tests).
+    workplaces_file: Option<PathBuf>,
     trees: trees::TreesState,
+    previews: preview::Previews,
     /// The session database and the current session.
     sessions: session::Sessions,
     /// Agent panes' event files and what they report.
@@ -164,13 +178,19 @@ impl App {
             quit_armed: None,
             drag: None,
             last_click: None,
-            git: GitService::default(),
+            git: Each::default(),
+            front: None,
+            followed: None,
             clipboard,
             recent_file: None,
             trust_file: None,
-            trusted: None,
-            trust_asked: false,
+            trusts: Trusts::default(),
+            #[cfg(test)]
+            trust_new: None,
+            trust_asked: HashSet::new(),
+            workplaces_file: None,
             trees: trees::TreesState::default(),
+            previews: Default::default(),
             shells: None,
             lsp: lsp::Lsp::default(),
             rest: None,
@@ -185,22 +205,47 @@ impl App {
         app
     }
 
-    /// Starts indexing and watching `root` in the background.
+    /// Starts indexing and watching `root`, and the folders that were open with it, in the
+    /// background.
     pub fn open_workspace(&mut self, root: PathBuf) {
-        self.index = Arc::new(FileIndex::empty(root.clone()));
-        self.indexed = false;
-        self.scans = Scans::default();
-        self.trust_asked = false;
-        if let Some(file) = &self.trust_file {
-            self.trusted = hefest_sys::trust::answer(file, &root);
+        let file = self.workplaces_file.as_ref();
+        let others = file.map(|f| hefest_sys::workplaces::others(f, &root));
+        let places = Places::new(root, others.unwrap_or_default());
+        self.trust_asked.clear();
+        (self.front, self.followed) = (None, None);
+        let folders = || places.all().iter().map(|p| p.path.as_path());
+        self.trusts = Trusts::of(self.trust_file.clone(), folders());
+        #[cfg(test)]
+        if let Some(yes) = self.trust_new.filter(|_| self.trust_file.is_none()) {
+            folders().for_each(|f| self.trusts.say(f, yes).unwrap());
         }
         self.brain.brain = None;
+        self.index_places(places);
+        self.discover_repos();
+    }
+
+    /// The open folders, the main one first.
+    pub(super) fn folders(&self) -> impl Iterator<Item = &PathBuf> {
+        self.index.places().all().iter().map(|p| &p.path)
+    }
+
+    /// The folder the file in front is in, else the main one.
+    pub(super) fn folder_here(&self) -> PathBuf {
+        let places = self.index.places();
+        let place = self.front.as_ref().and_then(|p| places.of(p));
+        place.map_or(places.main(), |p| &p.path).to_path_buf()
+    }
+
+    /// Reads and watches these folders from now on.
+    fn index_places(&mut self, places: Places) {
+        self.index = Arc::new(FileIndex::of(places.clone()));
+        self.indexed = false;
+        self.scans = Scans::default();
         self.load_brain();
-        self.discover_repo(root.clone());
         self.refresh_folder();
-        let scan = |root: &std::path::Path, tx: &mpsc::UnboundedSender<AppMsg>| {
+        let scan = |places: &Places, tx: &mpsc::UnboundedSender<AppMsg>| {
             let started = Instant::now();
-            let index = hefest_fs::scan(root);
+            let index = hefest_fs::scan(places);
             tracing::info!(
                 files = index.len(),
                 ms = started.elapsed().as_millis() as u64,
@@ -210,24 +255,119 @@ impl App {
         };
         // Scan at once: starting a watcher can take a second or more (macOS FSEvents under
         // load), and search, the file tree and the finder wait for the index.
-        let (tx, scan_root) = (self.msg_tx.clone(), root.clone());
+        let (tx, to_scan) = (self.msg_tx.clone(), places.clone());
         self.scans.begin();
-        tokio::task::spawn_blocking(move || scan(&scan_root, &tx));
+        tokio::task::spawn_blocking(move || scan(&to_scan, &tx));
         // Then watch, and scan again once watching, so nothing that changed in between is
         // missed (the app replaces the first index with the second).
         let tx = self.msg_tx.clone();
         tokio::task::spawn_blocking(move || {
             let watch_tx = tx.clone();
-            let watcher = Watcher::start(&root, move |batch| {
+            let watcher = Watcher::start(&places, move |batch| {
                 let _ = watch_tx.send(AppMsg::Fs(batch));
             })
             .map_err(|e| e.to_string());
             let watching = watcher.is_ok();
-            let _ = tx.send(AppMsg::WatcherStarted(root.clone(), watcher));
+            let _ = tx.send(AppMsg::WatcherStarted(places.clone(), watcher));
             if watching {
-                scan(&root, &tx);
+                scan(&places, &tx);
             }
         });
+    }
+
+    /// Opens another folder with those that are open.
+    pub fn add_folder(&mut self, path: PathBuf) {
+        let path = dunce::canonicalize(&path).unwrap_or(path);
+        let before = self.index.places().clone();
+        if let Some(place) = before.of(&path) {
+            let said = match place.path == path {
+                true => format!("{} is open already", place.name),
+                false => format!("That is in {}, which is open", place.name),
+            };
+            return self.set_status(said, StatusLevel::Info);
+        }
+        if before.all().iter().any(|p| p.path.starts_with(&path)) {
+            let said = "That folder has an open one inside: open it by itself instead";
+            return self.set_status(said, StatusLevel::Warn);
+        }
+        let others = before.all()[1..].iter().map(|p| p.path.clone());
+        let others: Vec<PathBuf> = others.chain([path.clone()]).collect();
+        let known = self.trust_file.as_ref();
+        if let Some(yes) = known.and_then(|f| hefest_sys::trust::answer(f, &path)) {
+            // It was said before, and is kept already.
+            let _ = self.trusts.say(&path, yes);
+        }
+        #[cfg(test)]
+        if let Some(yes) = self.trust_new.filter(|_| self.trust_file.is_none()) {
+            self.trusts.say(&path, yes).unwrap();
+        }
+        self.set_places(Places::new(before.main().to_path_buf(), others));
+        self.discover_repo_of(&path);
+        let title = self.index.places().title();
+        self.set_status(format!("Open together: {title}"), StatusLevel::Info);
+        if self.trusts.answer(&path).is_none() && self.trust_file.is_some() {
+            self.ask_trust(path);
+        }
+    }
+
+    /// Takes a folder out of the workplace; nothing happens to its files. Asks which one if
+    /// that is not said.
+    pub(super) fn remove_folder(&mut self, path: Option<PathBuf>) {
+        let places = self.index.places().clone();
+        let Some(path) = path else {
+            let added = places.all()[1..].iter().map(|p| Choice {
+                title: p.name.clone(),
+                detail: p.path.display().to_string(),
+                action: Action::RemoveFolder(Some(p.path.clone())),
+            });
+            let added: Vec<Choice> = added.collect();
+            if added.is_empty() {
+                let said = "Only one folder is open. \"Workplace: add a folder\" adds another";
+                return self.set_status(said, StatusLevel::Info);
+            }
+            let choose = Choose::new("Take which folder out? Its files stay", added);
+            return self.dispatch(Action::Choose(choose));
+        };
+        let dirty = self.docs.all().find_map(|d| {
+            let d = d.borrow();
+            let inside = d.path.as_ref().is_some_and(|p| p.starts_with(&path));
+            (d.is_dirty() && inside).then(|| d.display_name())
+        });
+        if let Some(name) = dirty {
+            let said = format!("Save or close {name} first: it has unsaved changes");
+            return self.set_status(said, StatusLevel::Warn);
+        }
+        let others = places.all()[1..].iter().map(|p| p.path.clone());
+        let others: Vec<PathBuf> = others.filter(|p| *p != path).collect();
+        if others.len() + 1 == places.all().len() {
+            return;
+        }
+        self.forget_repo_of(&path);
+        self.set_places(Places::new(places.main().to_path_buf(), others));
+        let title = self.index.places().title();
+        self.set_status(format!("Open now: {title}"), StatusLevel::Info);
+    }
+
+    fn set_places(&mut self, places: Places) {
+        if let Some(file) = &self.workplaces_file {
+            let others = places.all()[1..].iter().map(|p| p.path.clone());
+            let others: Vec<PathBuf> = others.collect();
+            if let Err(e) = hefest_sys::workplaces::keep(file, places.main(), &others) {
+                let said = format!("Only until Hefest ends: {e}");
+                self.set_status(said, StatusLevel::Warn);
+            }
+        }
+        for (_, (_, cancel)) in self.searches.drain() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.finder = None;
+        self._watcher = None;
+        self.index_places(places);
+    }
+
+    /// Keeps which folders are open together in `path`.
+    pub fn set_workplaces_file(&mut self, path: PathBuf) {
+        self.workplaces_file = Some(path);
     }
 
     /// Lets "Hefest: update" run `command`, and (with `check`) looks for a newer release in
@@ -251,13 +391,13 @@ impl App {
         self.trust_file = Some(path);
     }
 
-    /// Asks whether the open folder may run programs of its own.
-    fn ask_trust(&mut self) {
-        self.trust_asked = true;
+    /// Asks whether one of the open folders may run programs of its own.
+    fn ask_trust(&mut self, folder: PathBuf) {
+        self.trust_asked.insert(folder.clone());
         let choice = |title: &str, detail: &str, yes| Choice {
             title: title.into(),
             detail: detail.into(),
-            action: Action::Trust(yes),
+            action: Action::Trust(folder.clone(), yes),
         };
         // First the one that a key pressed by accident may take.
         let items = vec![
@@ -272,8 +412,12 @@ impl App {
                 true,
             ),
         ];
-        let title = "Do you trust the authors of this folder?";
-        let mut choose = Choose::new(title, items).careful();
+        let place = self.index.places().of(&folder);
+        let title = match place.filter(|_| self.index.places().many()) {
+            Some(place) => format!("Do you trust the authors of {}?", place.name),
+            None => "Do you trust the authors of this folder?".to_string(),
+        };
+        let mut choose = Choose::new(&title, items).careful();
         choose.about = [
             "Checking its code, and git, run tools, settings and scripts that",
             "came with this folder. They could do anything you can.",
@@ -284,14 +428,11 @@ impl App {
         self.dispatch(Action::Choose(choose));
     }
 
-    fn set_trust(&mut self, yes: bool) {
-        self.trusted = Some(yes);
-        let kept = self.trust_file.as_ref().map_or(Ok(()), |file| {
-            hefest_sys::trust::keep(file, self.index.root(), yes)
-        });
+    fn set_trust(&mut self, folder: &Path, yes: bool) {
+        let kept = self.trusts.say(folder, yes);
         // Everything starts anew, or ends.
         self.lsp.reset();
-        self.discover_repo(self.index.root().to_path_buf());
+        self.discover_repo_of(folder);
         match kept {
             Err(e) => {
                 self.set_status(format!("Only until Hefest ends: {e}"), StatusLevel::Warn);
@@ -306,9 +447,12 @@ impl App {
 
     /// Asks once, when something waits for the answer and nothing else is on top.
     pub(super) fn ask_trust_if_needed(&mut self) {
-        let waits = self.lsp.held && self.trusted.is_none() && !self.trust_asked;
-        if waits && self.state.mode == hefest_core::Mode::Normal {
-            self.ask_trust();
+        let mut held = self.lsp.held.iter();
+        let open = |f: &&PathBuf| self.trusts.answer(f).is_none() && !self.trust_asked.contains(*f);
+        if let Some(folder) = held.find(open).cloned()
+            && self.state.mode == hefest_core::Mode::Normal
+        {
+            self.ask_trust(folder);
         }
     }
 
@@ -403,6 +547,7 @@ impl App {
         }
         self.docs.gc(self.syntax.as_ref());
         self.track_open_files();
+        self.follow_repo();
         self.update_marks();
         self.sync_lsp();
         self.grant_wishes(self.state.focused());

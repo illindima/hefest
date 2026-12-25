@@ -1,7 +1,6 @@
 //! Project-wide search: a query line and a streaming list of results.
 
-use std::path::PathBuf;
-
+use hefest_core::model::files::Places;
 use hefest_core::model::find::{Hit, SearchQuery};
 use hefest_core::{Action, Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind};
 use ratatui::buffer::Buffer;
@@ -22,7 +21,7 @@ pub struct SearchPane {
     /// File mask carried over from the Find in Files popup.
     mask: String,
     in_results: bool,
-    root: Option<PathBuf>,
+    places: Option<Places>,
     hits: Vec<Hit>,
     selected: usize,
     scroll: usize,
@@ -54,9 +53,9 @@ impl SearchPane {
     }
 
     fn open_selected(&self) -> PaneOutcome {
-        match (self.hits.get(self.selected), &self.root) {
-            (Some(hit), Some(root)) => PaneOutcome::Action(Action::OpenFile {
-                path: hit.rel.split('/').fold(root.clone(), |p, c| p.join(c)),
+        match (self.hits.get(self.selected), &self.places) {
+            (Some(hit), Some(places)) => PaneOutcome::Action(Action::OpenFile {
+                path: places.abs(&hit.rel),
                 line: Some(hit.line.saturating_sub(1)),
             }),
             _ => PaneOutcome::Consumed,
@@ -275,7 +274,18 @@ impl Pane for SearchPane {
 
     fn on_message(&mut self, msg: PaneMsg) -> PaneOutcome {
         match msg {
-            PaneMsg::Index(index) => self.root = Some(index.root().to_path_buf()),
+            PaneMsg::Index(index) => {
+                let now = index.places();
+                // Another folder was added or taken out: the files are called otherwise.
+                if let Some(before) = self.places.as_ref().filter(|p| *p != now) {
+                    self.hits.retain_mut(|h| {
+                        let name = now.renamed(before, &h.rel);
+                        name.map(|n| h.rel = n).is_some()
+                    });
+                    self.selected = self.selected.min(self.hits.len().saturating_sub(1));
+                }
+                self.places = Some(now.clone());
+            }
             PaneMsg::ShowResults { query, hits } => {
                 self.generation += 1;
                 self.query = query.pattern;
@@ -391,7 +401,7 @@ mod tests {
         assert_eq!(
             p.handle_key(Key::plain(KeyCode::Enter)),
             PaneOutcome::Action(Action::OpenFile {
-                path: PathBuf::from("/w").join("b.rs"),
+                path: "/w/b.rs".into(),
                 line: Some(0)
             })
         );

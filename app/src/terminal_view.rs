@@ -24,6 +24,7 @@ use hefest_term::alacritty_terminal::term::TermMode;
 use hefest_term::alacritty_terminal::term::cell::Flags;
 use hefest_term::alacritty_terminal::term::color::Colors;
 use hefest_term::alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use hefest_term::keep::Open;
 use hefest_term::{
     MouseReport, Spawn, TermEvent, Terminal, encode_key, encode_mouse, encode_paste,
 };
@@ -44,6 +45,8 @@ pub enum TerminalEvent {
     Closed,
     /// Enter was pressed after the program ended.
     Again,
+    /// It is shown, and its program is to be started.
+    Begin,
     /// Something to tell the user.
     Said(String),
     /// The program in it, not the user, put something on the clipboard.
@@ -77,6 +80,10 @@ struct Frame {
 
 pub struct TerminalView {
     term: Option<Terminal>,
+    /// Finds or starts the keeper of what runs in it.
+    open: Option<Open>,
+    /// Somebody else says what runs in it, once it is shown.
+    ask: Option<Ask>,
     /// When it started.
     since: Instant,
     spawn: Spawn,
@@ -100,6 +107,12 @@ pub struct TerminalView {
     composing: String,
     caret: Bounds<Pixels>,
     ended: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    WhenShown,
+    Asked,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -133,6 +146,8 @@ impl TerminalView {
             title: spawn.name.clone(),
             task: None,
             term: None,
+            open: None,
+            ask: None,
             since: Instant::now(),
             spawn,
             wake,
@@ -179,6 +194,30 @@ impl TerminalView {
         .detach();
     }
 
+    /// Nothing starts until [`TerminalEvent::Begin`] is answered with [`Self::begin`].
+    pub fn wait(&mut self) {
+        self.ask = Some(Ask::WhenShown);
+    }
+
+    /// `open`: it runs in a process of its own.
+    pub fn begin(&mut self, spawn: Spawn, open: Option<Open>, cx: &mut Context<Self>) {
+        self.restart(spawn, cx);
+        self.open = open;
+        self.ask = None;
+    }
+
+    /// The user is done with what runs in it.
+    pub fn close(&mut self) {
+        if let Some(term) = &mut self.term {
+            term.close();
+        }
+    }
+
+    /// What runs in it, as far as it has started.
+    pub fn terminal(&self) -> Option<&Terminal> {
+        self.term.as_ref()
+    }
+
     /// Starts over with another program (or the same one again).
     pub fn restart(&mut self, spawn: Spawn, cx: &mut Context<Self>) {
         self.title.clone_from(&spawn.name);
@@ -219,7 +258,7 @@ impl TerminalView {
     /// Forgets everything above the prompt.
     fn clear(&mut self, cx: &mut Context<Self>) {
         if let Some(term) = &self.term {
-            term.lock().grid_mut().clear_history();
+            term.clear_history();
             self.write(b"\x0c");
             cx.notify();
         }
@@ -438,6 +477,9 @@ impl TerminalView {
 
     fn on_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if let Some(term) = &self.term {
+            term.claim();
+        }
         if self.wants_mouse(e.modifiers) {
             let button = hefest_term::MouseButton::Left;
             self.report(button, true, false, e.position, e.modifiers);
@@ -555,7 +597,12 @@ impl TerminalView {
         let notify = Arc::new(move || {
             let _ = wake.unbounded_send(());
         });
-        match Terminal::spawn(self.spawn.clone(), cols, rows, notify) {
+        let spawn = self.spawn.clone();
+        let started = match self.open.take() {
+            Some(open) => Terminal::join(spawn, cols, rows, notify, open),
+            None => Terminal::spawn(spawn, cols, rows, notify),
+        };
+        match started {
             Ok(t) => {
                 if let Some(first) = self.first.take() {
                     t.write(first.as_bytes());
@@ -570,7 +617,7 @@ impl TerminalView {
         }
     }
 
-    fn layout(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Frame {
+    fn layout(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) -> Frame {
         let mono = font(self.theme.size.mono);
         let sys = window.text_system().clone();
         let id = sys.resolve_font(&mono);
@@ -585,6 +632,11 @@ impl TerminalView {
         let rows = ((f32::from(bounds.size.height) - 2. * PAD) / self.cell.height).max(1.) as u16;
         match &mut self.term {
             Some(t) => t.resize(cols, rows),
+            None if self.ask == Some(Ask::WhenShown) => {
+                self.ask = Some(Ask::Asked);
+                cx.emit(TerminalEvent::Begin);
+            }
+            None if self.ask.is_some() => {}
             None if self.error.is_none() && !self.ended => self.start(cols, rows),
             None => {}
         }
@@ -944,7 +996,7 @@ impl Render for TerminalView {
             .on_drop(cx.listener(Self::on_files))
             .child(
                 canvas(
-                    move |bounds, window, cx| this.update(cx, |v, _| v.layout(bounds, window)),
+                    move |bounds, window, cx| this.update(cx, |v, cx| v.layout(bounds, window, cx)),
                     move |bounds, frame, window, cx| {
                         that.read(cx).listen(&that, window);
                         let focus = that.read(cx).focus.clone();

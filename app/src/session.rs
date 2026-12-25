@@ -37,6 +37,8 @@ enum SavedItem {
     Agent(AgentSaved),
     History,
     Board,
+    /// Shown as what it is, not as text.
+    Preview(PathBuf),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,6 +197,7 @@ impl Workspace {
             }),
             Item::Log(_) => Some(SavedItem::History),
             Item::Board(_) => Some(SavedItem::Board),
+            Item::Preview(p) => Some(SavedItem::Preview(p.read(cx).path().to_path_buf())),
             Item::Diff(_) => None,
         };
         let mut groups: Vec<_> = self
@@ -265,7 +268,14 @@ impl Workspace {
         self.tree = saved.tree;
         self.last_main = self.tree.first_leaf();
         self.focused = self.last_main;
-        self.open_folders = saved.folders.into_iter().collect();
+        // One from before the others were added does not name them: they stay unfolded.
+        let places = self.index.places();
+        let names = || places.all().iter().map(|p| &p.name);
+        let known = !places.many() || saved.folders.iter().any(|f| names().any(|n| n == f));
+        if known {
+            self.open_folders.clear();
+        }
+        self.open_folders.extend(saved.folders);
         let shells = hefest_sys::shells::shell_profiles();
         for (pane, active, items) in saved.groups {
             if !self.groups.contains_key(&pane) {
@@ -292,6 +302,11 @@ impl Workspace {
                     SavedItem::Agent(a) => self.open_agent(a, pane, None, window, cx),
                     SavedItem::History => self.add_history(pane, window, cx),
                     SavedItem::Board => self.add_board(pane, window, cx),
+                    SavedItem::Preview(path) => {
+                        if path.is_file() {
+                            self.open_preview_in(&path, pane, window, cx);
+                        }
+                    }
                 }
             }
             if let Some(g) = self.groups.get_mut(&pane) {
@@ -369,7 +384,7 @@ impl Workspace {
         let mut agents_wait = false;
         if own {
             starts = layout.starts(&shells);
-            if self.trusted != Some(true) {
+            if !self.trusts.yes(&root) {
                 let agents = layout.agents();
                 agents_wait = !agents.is_empty();
                 starts.extend(agents);
@@ -431,7 +446,7 @@ impl Workspace {
                 this.open_agent(agent, pane, None, window, cx);
             }
             for (shell, run) in runs {
-                this.setup_terminal(&shell, run, window, cx);
+                this.setup_terminal(&shell, run, this.home(), window, cx);
             }
         };
         if !starts.is_empty() {
@@ -456,6 +471,7 @@ impl Workspace {
         &mut self,
         shell: &str,
         run: Option<String>,
+        folder: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
@@ -466,7 +482,7 @@ impl Workspace {
             shell
         };
         let shell = hefest_sys::shells::find_profile(&shells, shell);
-        let view = self.add_terminal(terminal_view::shell(shell, self.home()), DOCK, window, cx);
+        let view = self.add_terminal(terminal_view::shell(shell, folder), DOCK, window, cx);
         if let Some(run) = run {
             view.update(cx, |v, _| v.run(run));
         }

@@ -14,6 +14,8 @@ use hefest_sys::caps;
 use hefest_sys::process::ProcessTree;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use crate::keep::{Line, Open, Shown};
+
 /// Lines of scrollback kept per terminal.
 pub const SCROLLBACK: usize = 10_000;
 
@@ -57,7 +59,7 @@ const MOST_COPIED: usize = 8 * 1024 * 1024;
 /// Writes to the program on a thread of its own: one that does not read what it is sent would
 /// otherwise stop whoever writes, the window with everything in it.
 #[derive(Clone)]
-struct Writer {
+pub(crate) struct Writer {
     send: std::sync::mpsc::Sender<Vec<u8>>,
     waiting: Arc<AtomicUsize>,
 }
@@ -147,11 +149,25 @@ impl Dimensions for Size {
     }
 }
 
+/// Where the program runs.
+enum Behind {
+    /// Here: it ends with the terminal.
+    Here {
+        writer: Writer,
+        master: Box<dyn MasterPty + Send>,
+        tree: ProcessTree,
+    },
+    /// In a keeper: it goes on (see [`crate::keep`]).
+    Kept(Line),
+}
+
+/// Sees the program's bytes when the emulator, still locked, has got them: what happened, how
+/// many of the last bytes it holds back, and the bytes.
+pub(crate) type Tap = Box<dyn FnMut(&Events, usize, &[u8]) + Send>;
+
 pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
-    writer: Writer,
-    master: Box<dyn MasterPty + Send>,
-    tree: ProcessTree,
+    behind: Behind,
     events: Arc<Mutex<Vec<TermEvent>>>,
     exit: Arc<Mutex<Option<Exit>>>,
     dirty: Arc<AtomicBool>,
@@ -163,7 +179,7 @@ impl std::fmt::Debug for Terminal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Terminal")
             .field("name", &self.spawn.name)
-            .field("pid", &self.tree.pid())
+            .field("pid", &self.pid())
             .finish_non_exhaustive()
     }
 }
@@ -176,6 +192,47 @@ impl Terminal {
         cols: u16,
         rows: u16,
         notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Terminal, String> {
+        Self::spawn_with(spawn, cols, rows, notify, None)
+    }
+
+    /// Shows a program that runs in a keeper, which `open` finds or starts. This returns at
+    /// once; if there is no connection in the end, [`Terminal::failed`] says why.
+    pub fn join(
+        spawn: Spawn,
+        cols: u16,
+        rows: u16,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        open: Open,
+    ) -> Result<Terminal, String> {
+        let size = (cols.max(2), rows.max(1));
+        let events = Events::default();
+        let term = emulator(size, events.clone(), None);
+        let shown = Shown {
+            term: Arc::new(FairMutex::new(term)),
+            events: events.clone(),
+            exit: Arc::default(),
+            dirty: Arc::default(),
+            notify,
+        };
+        let (term, exit, dirty) = (shown.term.clone(), shown.exit.clone(), shown.dirty.clone());
+        Ok(Terminal {
+            term,
+            behind: Behind::Kept(crate::keep::join(open, size, shown)?),
+            events,
+            exit,
+            dirty,
+            size,
+            spawn,
+        })
+    }
+
+    pub(crate) fn spawn_with(
+        spawn: Spawn,
+        cols: u16,
+        rows: u16,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        mut tap: Option<Tap>,
     ) -> Result<Terminal, String> {
         let (cols, rows) = (cols.max(2), rows.max(1));
         let pty = native_pty_system()
@@ -218,25 +275,14 @@ impl Terminal {
         let writer = writer.map_err(|e| format!("terminal writer: {e}"))?;
         let writer = Writer::new(writer).map_err(|e| format!("terminal writer: {e}"))?;
         let events = Arc::new(Mutex::new(Vec::new()));
-        let listener = Listener {
-            events: events.clone(),
-            writer: Some(writer.clone()),
-        };
-        let config = Config {
-            scrolling_history: SCROLLBACK,
-            osc52: Osc52::OnlyCopy,
-            ..Config::default()
-        };
-        let size = Size {
-            cols: usize::from(cols),
-            rows: usize::from(rows),
-        };
-        let term = Arc::new(FairMutex::new(Term::new(config, &size, listener)));
+        let term = emulator((cols, rows), events.clone(), Some(writer.clone()));
+        let term = Arc::new(FairMutex::new(term));
         let dirty = Arc::new(AtomicBool::new(false));
         let exit = Arc::new(Mutex::new(None));
 
         // Output: parse a chunk at a time, then signal the UI once until it has looked.
         let (t, d, n) = (term.clone(), dirty.clone(), notify.clone());
+        let raised = events.clone();
         std::thread::Builder::new()
             .name("hefest-pty-read".into())
             .spawn(move || {
@@ -246,7 +292,12 @@ impl Terminal {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(len) => {
-                            parser.advance(&mut *t.lock(), &buf[..len]);
+                            let mut term = t.lock();
+                            parser.advance(&mut *term, &buf[..len]);
+                            if let Some(tap) = &mut tap {
+                                tap(&raised, parser.sync_bytes_count(), &buf[..len]);
+                            }
+                            drop(term);
                             if !d.swap(true, Ordering::AcqRel) {
                                 n();
                             }
@@ -275,9 +326,11 @@ impl Terminal {
             .map_err(|e| e.to_string())?;
         Ok(Terminal {
             term,
-            writer,
-            master: pty.master,
-            tree,
+            behind: Behind::Here {
+                writer,
+                master: pty.master,
+                tree,
+            },
             events,
             exit,
             dirty,
@@ -291,13 +344,71 @@ impl Terminal {
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.tree.pid()
+        match &self.behind {
+            Behind::Here { tree, .. } => tree.pid(),
+            Behind::Kept(_) => None,
+        }
+    }
+
+    pub(crate) fn emulator(&self) -> Arc<FairMutex<Term<Listener>>> {
+        self.term.clone()
+    }
+
+    fn line(&self) -> Option<&Line> {
+        match &self.behind {
+            Behind::Here { .. } => None,
+            Behind::Kept(line) => Some(line),
+        }
+    }
+
+    /// Whether the program goes on without this window.
+    pub fn kept(&self) -> bool {
+        self.line().is_some()
+    }
+
+    /// Why there is no connection to its keeper (any more).
+    pub fn failed(&self) -> Option<String> {
+        self.line().and_then(Line::failed)
+    }
+
+    /// Something for the keeper to note.
+    pub fn note(&self, bytes: &[u8]) {
+        if let Some(line) = self.line() {
+            line.note(bytes);
+        }
+    }
+
+    /// This window is the one that is used now: a terminal shown in several gets its size.
+    pub fn claim(&self) {
+        if let Some(line) = self.line() {
+            line.claim();
+        }
+    }
+
+    /// The window closes the terminal for good. That ends the program, unless another window
+    /// shows it too.
+    pub fn close(&mut self) {
+        match &mut self.behind {
+            Behind::Here { tree, .. } => tree.kill(),
+            Behind::Kept(line) => line.close(false),
+        }
+    }
+
+    /// Forgets the lines above the screen.
+    pub fn clear_history(&self) {
+        self.term.lock().grid_mut().clear_history();
+        if let Some(line) = self.line() {
+            line.forget();
+        }
     }
 
     /// Sends bytes (keys, paste) to the program.
     pub fn write(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
-            self.writer.write(bytes, MOST_TYPED);
+            match &self.behind {
+                Behind::Here { writer, .. } => writer.write(bytes, MOST_TYPED),
+                Behind::Kept(line) => line.typed(bytes),
+            }
         }
     }
 
@@ -310,27 +421,38 @@ impl Terminal {
         *self.term.lock().mode()
     }
 
+    /// The size it has. If another window shows it too, that may be the size of that one.
     pub fn size(&self) -> (u16, u16) {
-        self.size
+        self.line().map_or(self.size, Line::size)
     }
 
-    /// Resizes the PTY (the program gets `SIGWINCH` / a ConPTY resize) and the grid.
+    /// Resizes the PTY (the program gets `SIGWINCH` / a ConPTY resize) and the grid. A keeper
+    /// is asked to, and the grid follows.
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.resize_then(cols, rows, || {});
+    }
+
+    /// `then` is called while the emulator is still locked.
+    pub(crate) fn resize_then(&mut self, cols: u16, rows: u16, then: impl FnOnce()) {
         let (cols, rows) = (cols.max(2), rows.max(1));
         if (cols, rows) == self.size {
             return;
         }
         self.size = (cols, rows);
-        let _ = self.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
-        self.term.lock().resize(Size {
-            cols: usize::from(cols),
-            rows: usize::from(rows),
-        });
+        match &self.behind {
+            Behind::Here { master, .. } => {
+                let _ = master.resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                });
+                let mut term = self.term.lock();
+                set_size(&mut term, (cols, rows));
+                then();
+            }
+            Behind::Kept(line) => line.resize((cols, rows)),
+        }
     }
 
     /// Scrolls the view through the scrollback (positive: up, into history).
@@ -358,9 +480,12 @@ impl Terminal {
         self.exit.lock().ok().and_then(|x| *x)
     }
 
-    /// Ends the process tree now (also done on drop).
+    /// Ends the process tree now (also done on drop, but for one with a keeper).
     pub fn kill(&mut self) {
-        self.tree.kill();
+        match &mut self.behind {
+            Behind::Here { tree, .. } => tree.kill(),
+            Behind::Kept(line) => line.close(true),
+        }
     }
 
     /// The visible screen as plain text, one line per row (trailing blanks trimmed).
@@ -383,8 +508,31 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        self.tree.kill();
+        if let Behind::Here { tree, .. } = &mut self.behind {
+            tree.kill();
+        }
     }
+}
+
+/// An empty emulator; `writer`: who gets the answers to a program's questions.
+pub(crate) fn emulator(size: (u16, u16), events: Events, writer: Option<Writer>) -> Term<Listener> {
+    let config = Config {
+        scrolling_history: SCROLLBACK,
+        osc52: Osc52::OnlyCopy,
+        ..Config::default()
+    };
+    let size = Size {
+        cols: usize::from(size.0),
+        rows: usize::from(size.1),
+    };
+    Term::new(config, &size, Listener { events, writer })
+}
+
+pub(crate) fn set_size(term: &mut Term<Listener>, (cols, rows): (u16, u16)) {
+    term.resize(Size {
+        cols: usize::from(cols),
+        rows: usize::from(rows),
+    });
 }
 
 /// Feeds bytes straight into an emulator (benchmarks and tests: no process).
@@ -397,20 +545,9 @@ pub type Events = Arc<Mutex<Vec<TermEvent>>>;
 
 /// An emulator with no process behind it (benchmarks and tests), and its event queue.
 pub fn detached(cols: usize, rows: usize) -> (Term<Listener>, Events) {
-    let events: Events = Arc::new(Mutex::new(Vec::new()));
-    let listener = Listener {
-        events: events.clone(),
-        writer: None,
-    };
-    let term = Term::new(
-        Config {
-            scrolling_history: SCROLLBACK,
-            ..Config::default()
-        },
-        &Size { cols, rows },
-        listener,
-    );
-    (term, events)
+    let events = Events::default();
+    let size = (cols as u16, rows as u16);
+    (emulator(size, events.clone(), None), events)
 }
 
 #[cfg(test)]

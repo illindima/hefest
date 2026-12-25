@@ -15,6 +15,8 @@ use ratatui::backend::TestBackend;
 
 use super::*;
 
+mod workplace;
+
 fn key(c: char, mods: KeyModifiers) -> io::Result<Event> {
     Ok(Event::Key(KeyEvent::new(KeyCode::Char(c), mods)))
 }
@@ -27,7 +29,7 @@ fn app(dir: &std::path::Path) -> App {
         Glyphs::unicode(),
         dir.join("layout.json"),
     );
-    app.trusted = Some(true);
+    app.trust_new = Some(true);
     app
 }
 
@@ -151,7 +153,6 @@ async fn pump_for(app: &mut App, what: &str, limit: Duration, done: impl Fn(&App
 }
 
 /// Processes background work for `time`, whatever happens.
-#[cfg(unix)]
 async fn settle(app: &mut App, time: Duration) {
     let deadline = Instant::now() + time;
     while Instant::now() < deadline {
@@ -227,7 +228,7 @@ fn repo() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn git_status(app: &App) -> Option<Arc<hefest_core::model::git::Status>> {
-    app.git.info().map(|i| i.status)
+    app.git_info().map(|i| i.status)
 }
 
 #[tokio::test]
@@ -353,7 +354,7 @@ async fn editor_gutter_marks_follow_edits() {
     std::fs::write(root.join("a.txt"), text).unwrap();
     let mut app = app(&root);
     app.open_workspace(root.clone());
-    pump(&mut app, "status", |a| a.git.info().is_some()).await;
+    pump(&mut app, "status", |a| a.git_info().is_some()).await;
     app.dispatch(Action::OpenFile {
         path: root.join("a.txt"),
         line: None,
@@ -386,7 +387,7 @@ async fn esc_and_close_button_close_views() {
     let (_dir, root) = repo();
     let mut app = app(&root);
     app.open_workspace(root.clone());
-    pump(&mut app, "status", |a| a.git.info().is_some()).await;
+    pump(&mut app, "status", |a| a.git_info().is_some()).await;
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
 
     // History, then a commit from it; esc closes the commit view, then the history.
@@ -907,7 +908,8 @@ async fn agents_run_claude_report_status_alert_and_resume() {
     })
     .await;
     let args = |dir: &std::path::Path| {
-        std::fs::read_to_string(dir.join(format!("{}.jsonl.args", agent.0))).unwrap_or_default()
+        std::fs::read_to_string(dir.join(agent.0.to_string()).join("events.jsonl.args"))
+            .unwrap_or_default()
     };
     let first = args(&state_dir.path().join("agents"));
     assert!(first.starts_with("--settings "), "{first}");
@@ -936,14 +938,14 @@ async fn agents_run_claude_report_status_alert_and_resume() {
     .await;
     assert!(!info(&a).seen);
     let status = a.state.status.as_ref().unwrap().text.clone();
-    assert_eq!(status, "claude 1 needs you: permission for Bash (ctrl+] 2)");
+    assert_eq!(status, "Hello needs you: permission for Bash (ctrl+] 2)");
     let s = screen(&mut a);
     assert!(s.contains("⚑ 1"), "status bar: {s}");
 
     // The overview lists it.
     a.dispatch(Action::OpenAgents);
     let s = screen(&mut a);
-    assert!(s.contains("claude 1"), "{s}");
+    assert!(s.contains("Hello"), "named after its first request: {s}");
     assert!(s.contains("needs you"), "{s}");
 
     // Sending code: a reference Claude Code reads itself, pasted into its prompt.
@@ -973,7 +975,7 @@ async fn agents_run_claude_report_status_alert_and_resume() {
     b.open_workspace(root.clone());
     assert!(b.resume_session(&root));
     let s2 = b.state.agents.get(&agent).map(|i| i.name.clone());
-    assert_eq!(s2.as_deref(), Some("claude 1"));
+    assert_eq!(s2.as_deref(), Some("Hello"));
     let b_dir = state_dir.path().join("agents-b");
     let mut found = String::new();
     for _ in 0..50 {
@@ -1092,7 +1094,7 @@ async fn a_folders_own_programs_start_only_after_a_yes() {
     std::fs::write(root.join(".hefest.yaml"), setup).unwrap();
     let mut a = app(&root);
     a.set_store_in_memory();
-    a.trusted = None;
+    a.trust_new = None;
     a.open_workspace(root.clone());
     let named = |a: &App| {
         a.state
@@ -1135,13 +1137,13 @@ async fn a_folders_own_programs_start_only_after_a_yes() {
     a.save_session_now();
     a.autosave();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    a.ask_trust();
+    a.ask_trust(root.clone());
     assert!(screen(&mut a).contains("starts these programs"));
     a.state.mode = hefest_core::Mode::Normal;
     assert!(a.resume_session(&root) && asks(&a));
     type_keys(&mut a, "3 enter");
     assert_eq!(starts(&a), 2);
-    a.trusted = Some(true);
+    a.trusts.say(&root, true).unwrap();
     assert!(a.resume_session(&root) && !asks(&a));
 
     // The user's own config.yaml is not asked about.
@@ -1164,7 +1166,7 @@ async fn git_asks_for_trust_before_it_could_run_something() {
         .status();
     assert!(made.unwrap().success());
     let mut a = app(&root);
-    a.trusted = None;
+    a.trust_new = None;
     a.open_workspace(root.clone());
     pump(&mut a, "status", |a| a.state.git.is_some()).await;
     let asks = |a: &App| matches!(a.state.mode, hefest_core::Mode::Choose(_));
@@ -1224,16 +1226,16 @@ async fn servers_wait_for_trust_in_the_folder() {
     open(&mut a, &second);
     pump(&mut a, "started", |_| started(&second)).await;
     assert!(!asks(&a));
-    a.dispatch(Action::Trust(false));
+    a.dispatch(Action::Trust(root.clone(), false));
     assert_eq!(hefest_sys::trust::answer(&answers, &root), Some(false));
     type_keys(&mut a, "x");
     assert!(!asks(&a) && a.lsp.client("rust-analyzer").is_none());
 
     // Its yes is not another folder's.
     let (_other, elsewhere) = workspace();
-    a.set_trust(true);
+    a.set_trust(&root, true);
     a.open_workspace(elsewhere);
-    assert_eq!(a.trusted, None);
+    assert_eq!(a.trusts.answer(a.index.root()), None);
 }
 
 #[tokio::test]
@@ -1694,6 +1696,7 @@ async fn a_task_started_twice_at_once_still_runs() {
         title: "Run it".into(),
         detail: String::new(),
         command: "go".into(),
+        folder: None,
     };
     a.start_task(task.clone());
     let first = a.state.focused();
@@ -1779,7 +1782,7 @@ async fn worktrees_of_all_repositories_with_diffs_agents_merge_and_remove() {
         "1 not committed",
         "1 ahead",
         "Fix the login",
-        "claude 1",
+        "fix-login",
     ];
     while !shows(&mut a, &seen) {
         assert!(Instant::now() < deadline, "{}", screen(&mut a));
@@ -1795,7 +1798,7 @@ async fn worktrees_of_all_repositories_with_diffs_agents_merge_and_remove() {
             .map(|s| s.text.clone())
             .unwrap_or_default()
     };
-    assert_eq!(said(&a), "claude 1 works there: close it first");
+    assert_eq!(said(&a), "fix-login works there: close it first");
     assert_eq!(a.state.mode, hefest_core::Mode::Normal);
 
     // Its diff has both files.
@@ -1819,7 +1822,7 @@ async fn worktrees_of_all_repositories_with_diffs_agents_merge_and_remove() {
     // The diff that is open follows, and the closed agent is gone.
     while !shows(&mut a, &["compared with main: nothing has changed"])
         || shows(&mut a, &["1 ahead"])
-        || shows(&mut a, &["claude 1  "])
+        || shows(&mut a, &["○ fix-login"])
     {
         assert!(Instant::now() < deadline, "{}", screen(&mut a));
         settle(&mut a, Duration::from_millis(50)).await;
@@ -1843,4 +1846,57 @@ async fn worktrees_of_all_repositories_with_diffs_agents_merge_and_remove() {
     .await;
     assert!(!tree.exists());
     assert!(!git(&root, &["branch"]).contains("fix-login"));
+}
+
+#[tokio::test]
+async fn a_preview_follows_its_text_and_its_links() {
+    let (_dir, root) = workspace();
+    std::fs::create_dir(root.join("docs")).unwrap();
+    std::fs::write(
+        root.join("a.md"),
+        "# One\n\nSee [the plan](docs/plan.md#later).\n",
+    )
+    .unwrap();
+    let plan = "# Plan\n\n".to_string() + &"now\n\n".repeat(60) + "## Later\n\nthen\n";
+    std::fs::write(root.join("docs/plan.md"), plan).unwrap();
+    let mut a = app(&root);
+    a.open_workspace(root.clone());
+    a.dispatch(Action::OpenFile {
+        path: root.join("a.md"),
+        line: None,
+    });
+    pump(&mut a, "load", |a| editor_text(a).is_some()).await;
+    type_keys(&mut a, "ctrl+] v");
+    let preview = a.state.focused();
+    assert_eq!(a.state.kind_of(preview), Some(PaneKind::Preview));
+    settle(&mut a, Duration::from_millis(300)).await;
+    let shown = screen(&mut a);
+    assert!(
+        shown.contains("━━━") && shown.contains("See the plan."),
+        "{shown}"
+    );
+    // What is typed shows before it is saved.
+    type_keys(&mut a, "e end e d");
+    assert!(editor_text(&a).unwrap().starts_with("# Oneed"));
+    screen(&mut a);
+    settle(&mut a, Duration::from_millis(300)).await;
+    let shown = screen(&mut a);
+    assert_eq!(shown.matches("Oneed").count(), 2, "{shown}");
+    // To the heading a link names, in the same pane.
+    type_keys(&mut a, "ctrl+] v tab enter");
+    assert_eq!(a.state.focused(), preview);
+    assert_eq!(a.state.paths[&preview], root.join("docs/plan.md"));
+    settle(&mut a, Duration::from_millis(300)).await;
+    let shown = screen(&mut a);
+    assert!(
+        shown.contains("Later") && !shown.contains("Plan\n"),
+        "{shown}"
+    );
+    // Nothing outside of the folder.
+    a.on_pane_outcome(
+        preview,
+        hefest_ui::PaneOutcome::Request(hefest_ui::Request::Follow("../../secret.md".into())),
+    );
+    assert_eq!(a.state.paths[&preview], root.join("docs/plan.md"));
+    assert_eq!(a.state.status.as_ref().unwrap().level, StatusLevel::Warn);
 }

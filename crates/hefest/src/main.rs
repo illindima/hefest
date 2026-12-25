@@ -1,5 +1,6 @@
 //! `hefest`: a cross-platform terminal workspace for AI-driven development.
 
+mod agents;
 mod app;
 mod args;
 mod keys;
@@ -67,16 +68,21 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         }
         Mode::Hook => {
             // Claude Code waits for this: no logging setup, nothing printed.
-            let mut input = String::new();
-            let _ = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut input);
-            let events = std::env::var_os("HEFEST_AGENT_EVENTS").map(std::path::PathBuf::from);
-            app::agent::run_hook(&input, events.as_deref());
+            hefest_agents::hooks::main();
+            return Ok(());
+        }
+        Mode::Look(kind) => {
+            hefest_preview::main(&kind);
+            return Ok(());
+        }
+        Mode::Keep(folder) => {
+            hefest_agents::live::main(&folder);
             return Ok(());
         }
         Mode::Update => return update::run(),
-        Mode::Ui => return update::ui(args.workspace.as_deref()),
+        Mode::Ui => return update::ui(args.workspace.as_deref(), &args.more),
         Mode::Run | Mode::StartupProbe | Mode::PrintPaths | Mode::Mcp | Mode::Keys => {}
-        Mode::Plugin(_) => {}
+        Mode::Plugin(_) | Mode::Agents(_) => {}
     }
 
     let paths = Paths::detect()?;
@@ -93,6 +99,10 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         let config = load_config(&config_path, args.config.is_some())?.0;
         let folder = hefest_plugins::folder(&paths.data_dir);
         return plugins::run(words, &folder, &config.plugins);
+    }
+
+    if let Mode::Agents(words) = &args.mode {
+        return agents::run(words, &agents::host(&paths, None));
     }
 
     let _log_guard = logging::init(&paths.log_dir());
@@ -153,6 +163,8 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
     let check_updates = config.ui.check_updates;
 
     let workspace = resolve_workspace(args.workspace.as_deref())?;
+    let more = args.more.iter().map(|f| resolve_workspace(Some(f)));
+    let more: Vec<std::path::PathBuf> = more.collect::<Result<_, _>>()?;
     let open_tree = args.workspace.is_some();
     paths.make_private();
     hefest_sys::process::leave_folder();
@@ -198,6 +210,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
     let result = runtime.block_on(async {
         let mut app = App::new(state, theme, glyphs, paths.layout_file());
         app.set_trust_file(hefest_sys::trust::file(&paths.data_dir));
+        app.set_workplaces_file(hefest_sys::workplaces::file(&paths.data_dir));
         app.set_repos_file(hefest_sys::repos::file(&paths.data_dir));
         app.set_sources_dir(paths.state_dir.join("sources"));
         app.set_recent_file(paths.data_dir.join("recent.json"));
@@ -207,6 +220,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         app.set_store(&app::session::database_path(&paths.data_dir));
         app.set_brain_dir(paths.brain_dir.clone(), paths.data_dir.clone());
         app.set_agent_dir(agent_dir.clone(), true);
+        app.keep_agents(agents::host(&paths, Some(agent_dir.clone())));
         if open_tree {
             app.remember_workspace(workspace.clone());
         }
@@ -216,10 +230,14 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
             // Opening a folder explicitly starts with its file tree, focused.
             app.dispatch(hefest_core::Action::ToggleFileTree);
         }
+        for folder in more {
+            app.add_folder(folder);
+        }
         let result = app::run_loop(&mut terminal, &mut app, EventStream::new(), opts).await;
         app.save_session_now();
-        result
+        (result, app.agents_left())
     });
+    let (result, left) = result;
     let first_frame = started.elapsed();
     let _ = std::fs::remove_dir_all(&agent_dir);
 
@@ -233,6 +251,9 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
             "time to first frame: {:.1} ms",
             first_frame.as_secs_f64() * 1000.0
         );
+    }
+    if args.mode == Mode::Run && left > 0 {
+        println!("{}", agents::left(left));
     }
     tracing::info!("exiting");
     Ok(())

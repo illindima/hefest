@@ -45,6 +45,38 @@ pub fn keep(file: &Path, root: &Path, trusted: bool) -> io::Result<()> {
     })
 }
 
+/// The answers about the folders that are open together: each has its own.
+#[derive(Debug, Clone, Default)]
+pub struct Trusts {
+    file: Option<PathBuf>,
+    said: BTreeMap<PathBuf, bool>,
+}
+
+impl Trusts {
+    /// With what was said before. Without a file nothing is known, or kept.
+    pub fn of<'a>(file: Option<PathBuf>, folders: impl Iterator<Item = &'a Path>) -> Self {
+        let known = |f: &Path| Some((f.to_path_buf(), answer(file.as_ref()?, f)?));
+        let said = folders.filter_map(known).collect();
+        Self { file, said }
+    }
+
+    /// About one of the open folders. What was said about others: [`answer`].
+    pub fn answer(&self, folder: &Path) -> Option<bool> {
+        self.said.get(folder).copied()
+    }
+
+    pub fn yes(&self, folder: &Path) -> bool {
+        self.answer(folder) == Some(true)
+    }
+
+    /// Counts from now on, also when it cannot be kept for the next time.
+    pub fn say(&mut self, folder: &Path, trusted: bool) -> io::Result<()> {
+        self.said.insert(folder.to_path_buf(), trusted);
+        let file = self.file.as_ref();
+        file.map_or(Ok(()), |file| keep(file, folder, trusted))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -63,6 +95,20 @@ mod tests {
         keep(&file, &inside, false).unwrap();
         keep(&file, &a, false).unwrap();
         assert_eq!(answer(&file, &a), Some(false));
+        // Of folders that are open together, each has its own too.
+        let both = [a.as_path(), inside.as_path()];
+        keep(&file, &a, true).unwrap();
+        let mut trusts = Trusts::of(Some(file.clone()), both.into_iter());
+        assert!(trusts.yes(&a) && !trusts.yes(&inside));
+        trusts.say(&a, false).unwrap();
+        assert_eq!(
+            (trusts.answer(&a), answer(&file, &a)),
+            (Some(false), Some(false))
+        );
+        assert_eq!(trusts.answer(dir.path()), None);
+        let mut lost = Trusts::default();
+        lost.say(&a, true).unwrap();
+        assert!(lost.yes(&a));
         // Nothing is trusted by a file that is broken, and it is left alone.
         std::fs::write(&file, "{").unwrap();
         assert_eq!(answer(&file, &a), None);

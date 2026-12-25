@@ -42,6 +42,8 @@ impl App {
                     self.start_terminal(pane);
                 }
             }
+            PaneOutcome::Request(Request::Follow(link)) => self.follow_link(pane, &link),
+            PaneOutcome::Request(Request::OpenOutside) => self.preview_outside(pane),
             PaneOutcome::Request(Request::Bell) => self.agent_bell(pane),
             PaneOutcome::Request(Request::Brain(req)) => self.brain_request(pane, req),
             PaneOutcome::Request(Request::Copy(text)) => {
@@ -58,6 +60,7 @@ impl App {
     pub fn on_msg(&mut self, msg: AppMsg) -> bool {
         match msg {
             AppMsg::Redraw => {}
+            AppMsg::Preview(reply) => self.on_preview(reply),
             AppMsg::TerminalActivity(pane) => {
                 self.send_to(pane, PaneMsg::TerminalActivity);
                 self.agent_output(pane);
@@ -67,7 +70,9 @@ impl App {
                 result,
                 stale,
             } => self.brain_loaded(root, result, stale),
-            AppMsg::Git(reply) => self.on_git(reply),
+            AppMsg::Agents(look) => return self.on_look(look),
+            AppMsg::AgentStopped { name, result } => self.agent_stopped(&name, result),
+            AppMsg::Git(id, reply) => self.on_git(id, reply),
             AppMsg::Trees(reply) => return self.on_trees(reply),
             AppMsg::NewRelease(version) => self.dispatch(Action::NewRelease(version)),
             AppMsg::Recent(list) => {
@@ -78,7 +83,7 @@ impl App {
                 self.dispatch(Action::SetRecent(recent));
             }
             // A scan of a folder left meanwhile.
-            AppMsg::Indexed(index) if index.root() != self.index.root() => {}
+            AppMsg::Indexed(index) if index.places() != self.index.places() => {}
             AppMsg::Indexed(index) => {
                 let index_mut = Arc::make_mut(&mut self.index);
                 if self.indexed {
@@ -89,7 +94,7 @@ impl App {
                 self.indexed = true;
                 self.scan_ended();
             }
-            AppMsg::WatcherStarted(root, _) if root != self.index.root() => {}
+            AppMsg::WatcherStarted(places, _) if places != *self.index.places() => {}
             AppMsg::WatcherStarted(_, result) => match result {
                 Ok(w) => {
                     // It scans again now.
@@ -118,7 +123,7 @@ impl App {
             AppMsg::TypeInto(pane, keys) => {
                 self.type_into(pane, keys.as_bytes());
             }
-            AppMsg::DirScanned { root, .. } if root != self.index.root() => {}
+            AppMsg::DirScanned { places, .. } if places != *self.index.places() => {}
             AppMsg::DirScanned { rel, files, .. } => {
                 Arc::make_mut(&mut self.index).replace_dir(&rel, files);
                 self.scan_ended();
@@ -257,12 +262,11 @@ impl App {
 
     fn scan_dir(&mut self, rel: String) {
         self.scans.begin();
-        let root = self.index.root().to_path_buf();
-        let dir = self.index.abs(&rel);
+        let places = self.index.places().clone();
         let tx = self.msg_tx.clone();
         tokio::task::spawn_blocking(move || {
-            let files = hefest_fs::scan_dir(&root, &dir);
-            let _ = tx.send(AppMsg::DirScanned { root, rel, files });
+            let files = hefest_fs::scan_again(&places, &rel);
+            let _ = tx.send(AppMsg::DirScanned { places, rel, files });
         });
     }
 
@@ -270,11 +274,12 @@ impl App {
         self.refresh_folder();
         match batch {
             FsBatch::Rescan => {
+                self.previews_changed(None);
                 self.scans.begin();
-                let root = self.index.root().to_path_buf();
+                let places = self.index.places().clone();
                 let tx = self.msg_tx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let _ = tx.send(AppMsg::Indexed(hefest_fs::scan(&root)));
+                    let _ = tx.send(AppMsg::Indexed(hefest_fs::scan(&places)));
                 });
             }
             FsBatch::Error(e) => {
@@ -294,6 +299,7 @@ impl App {
                         FsChange::File(rel) => {
                             self.brain_path_changed(&rel);
                             let abs = self.index.abs(&rel);
+                            self.previews_changed(Some(&abs));
                             if self.docs.get(&abs).is_some() {
                                 let tx = self.msg_tx.clone();
                                 tokio::task::spawn_blocking(move || {

@@ -263,8 +263,7 @@ impl Builder {
                     AgentSaved {
                         name: format!("{program} {n}"),
                         program,
-                        session: None,
-                        folder: None,
+                        ..AgentSaved::default()
                     },
                 ));
                 PaneKind::Agent

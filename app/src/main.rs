@@ -23,12 +23,15 @@ mod kept;
 mod keys;
 mod log_view;
 mod lsp;
+mod markdown_view;
 mod nav;
+mod others;
 mod panes;
 #[cfg(unix)]
 mod path;
 mod picker;
 mod platform;
+mod preview;
 mod search;
 mod session;
 mod settings;
@@ -72,7 +75,7 @@ impl AssetSource for Icons {
             "play" "play-big" "right" "down" "close" "plus" "file" "terminal" "sidebar" "branch" "search" "folder"
             "files" "agent" "copilot" "brain" "more" "check" "minus" "undo" "refresh" "up" "pull"
             "history" "split" "error" "warning" "note" "edit" "trash" "copy" "globe" "command"
-            "zoom" "commit" "comment" "fold" "pin" "keyboard" "file-text" "file-code" "file-image"
+            "zoom" "eye" "eye-small" "commit" "comment" "fold" "pin" "keyboard" "file-text" "file-code" "file-image"
             "folder-big" "search-big" "commit-big" "agent-big" "brain-big" "warning-big"
             "history-big" "terminal-big" "copilot-big" "file-big" "split-big" "pull-big"
             "command-big" "sliders" "sliders-big" "branch-big" "plus-small" "minus-small" "close-small" "down-small" "up-small" "pull-small" "undo-small" "more-small" "refresh-small" "fold-small" "unfold-small" "left-small" "right-small" "copy-small" "edit-small" "pin-small" "split-small" "zoom-small" "folder-small" "agent-small" "copilot-small"
@@ -169,14 +172,19 @@ fn ask_and_end(again: Option<Vec<OsString>>, cx: &mut App) {
     }
 }
 
-/// Runs as Claude Code's hook or as the brain's MCP server, both started by agents.
+/// Runs as an agent's hook or as the brain's MCP server, both started by agents, keeps an
+/// agent running, or reads a file for a preview.
 fn serve(what: &str) {
     match what {
-        "hook" => {
-            let mut input = String::new();
-            let _ = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut input);
-            if let Some(events) = std::env::var_os("HEFEST_AGENT_EVENTS") {
-                agents::run_hook(&input, &PathBuf::from(events));
+        "hook" => hefest_agents::hooks::main(),
+        "look" => {
+            if let Some(kind) = std::env::args().nth(2) {
+                hefest_preview::main(&kind);
+            }
+        }
+        "keep" => {
+            if let Some(folder) = std::env::args_os().nth(2) {
+                hefest_agents::live::main(&PathBuf::from(folder));
             }
         }
         _ => {
@@ -200,7 +208,7 @@ fn serve(what: &str) {
 
 fn main() {
     let started = Instant::now();
-    if let Some(what @ ("hook" | "mcp")) = std::env::args().nth(1).as_deref() {
+    if let Some(what @ ("hook" | "keep" | "look" | "mcp")) = std::env::args().nth(1).as_deref() {
         serve(what);
         return;
     }
@@ -246,7 +254,11 @@ fn main() {
             if let Some(id) = id {
                 show_agent(id, cx);
             }
+            if let Some(id) = response.tag.strip_prefix("live-") {
+                others::show(id, cx);
+            }
         });
+        others::start(&agents::host(paths.as_ref()), cx);
         let agents = paths.as_ref().map(agents::dir);
         cx.on_app_quit(move |cx| {
             for w in cx.windows() {
@@ -337,16 +349,18 @@ pub fn open_path(path: PathBuf, cx: &mut App) {
             .find(|w| w.read(cx).is_ok_and(is_it))
     };
     let folder = path.is_dir();
-    let holds = |w: &Workspace| match &w.root {
-        Some(root) if folder => *root == path,
-        Some(root) => path.starts_with(root),
-        None => false,
+    let is_main = |w: &Workspace| w.root.as_ref() == Some(&path);
+    let holds = |w: &Workspace| match folder {
+        true => w.folders().contains(&path),
+        false => w.folders().iter().any(|f| path.starts_with(f)),
     };
-    if let Some(w) = find(cx, &holds) {
+    if let Some(w) = find(cx, &is_main).or_else(|| find(cx, &holds)) {
         let _ = w.update(cx, |w, window, cx| {
             window.activate_window();
             if !folder {
                 w.open_file(&path, window, cx);
+            } else if w.root.as_ref() == Some(&path) {
+                w.add_kept(window, cx);
             }
         });
         return;

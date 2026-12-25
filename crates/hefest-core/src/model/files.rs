@@ -3,9 +3,143 @@
 
 use std::path::{Path, PathBuf};
 
+/// A folder that is open, by itself or with others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// What its paths begin with. No other place has it.
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// The folders that are open together: a workplace. The first is the main one, whose settings,
+/// notes and session are used. As long as it is alone, paths are relative to it. With others,
+/// they begin with the name of their folder: `web/src/a.ts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Places(Vec<Place>);
+
+impl Places {
+    pub fn one(root: PathBuf) -> Self {
+        Self::new(root, Vec::new())
+    }
+
+    /// Folders that lie in each other are left out: their files would be there twice.
+    pub fn new(main: PathBuf, others: Vec<PathBuf>) -> Self {
+        let mut places: Vec<Place> = Vec::new();
+        for path in std::iter::once(main).chain(others) {
+            let inside = |p: &Place| path.starts_with(&p.path) || p.path.starts_with(&path);
+            if places.iter().any(inside) {
+                continue;
+            }
+            let name = |p: Option<&Path>| {
+                let name = p.and_then(|p| p.file_name());
+                name.map(|n| n.to_string_lossy().into_owned())
+            };
+            let own = name(Some(&path)).unwrap_or_else(|| "folder".into());
+            let taken = |n: &String| places.iter().any(|p| p.name.eq_ignore_ascii_case(n));
+            // `api (shop)`, else `api 2`.
+            let longer = name(path.parent()).map(|p| format!("{own} ({p})"));
+            let mut names = std::iter::once(own.clone())
+                .chain(longer)
+                .chain((2..).map(|n| format!("{own} {n}")));
+            let name = names.find(|n| !taken(n)).unwrap_or(own);
+            places.push(Place { name, path });
+        }
+        Self(places)
+    }
+
+    pub fn main(&self) -> &Path {
+        &self.0[0].path
+    }
+
+    pub fn all(&self) -> &[Place] {
+        &self.0
+    }
+
+    /// Whether paths begin with the name of a folder.
+    pub fn many(&self) -> bool {
+        self.0.len() > 1
+    }
+
+    /// The folder a file is in.
+    pub fn of(&self, abs: &Path) -> Option<&Place> {
+        self.0.iter().find(|p| abs.starts_with(&p.path))
+    }
+
+    /// The folder of a relative path, and the path in it (empty: the folder itself).
+    pub fn split<'a>(&self, rel: &'a str) -> Option<(&Place, &'a str)> {
+        if !self.many() {
+            return Some((&self.0[0], rel));
+        }
+        let (name, rest) = rel.split_once('/').unwrap_or((rel, ""));
+        let place = self.0.iter().find(|p| p.name == name)?;
+        Some((place, rest))
+    }
+
+    /// A path in one of the folders, as it is called here.
+    pub fn join(&self, place: &Place, inner: &str) -> String {
+        match (self.many(), inner.is_empty()) {
+            (false, _) => inner.to_string(),
+            (true, true) => place.name.clone(),
+            (true, false) => format!("{}/{inner}", place.name),
+        }
+    }
+
+    /// The file of a relative path, or of an absolute one, as files elsewhere are shown.
+    pub fn abs(&self, rel: &str) -> PathBuf {
+        if Path::new(rel).is_absolute() {
+            return PathBuf::from(rel);
+        }
+        let (root, inner) = match self.split(rel) {
+            Some((place, inner)) => (&place.path, inner),
+            None => (&self.0[0].path, rel),
+        };
+        let parts = inner.split('/').filter(|p| !p.is_empty());
+        parts.fold(root.clone(), |p, c| p.join(c))
+    }
+
+    pub fn rel(&self, abs: &Path) -> Option<String> {
+        let place = self.of(abs)?;
+        match to_rel(&place.path, abs) {
+            Some(inner) => Some(self.join(place, &inner)),
+            None => (self.many() && abs == place.path).then(|| place.name.clone()),
+        }
+    }
+
+    /// How a file is shown: relative where that is possible.
+    pub fn show(&self, abs: &Path) -> String {
+        self.rel(abs).unwrap_or_else(|| abs.display().to_string())
+    }
+
+    /// A file's name, after that of its folder if there are several: `api: orders.rs`.
+    pub fn short(&self, rel: &str) -> String {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        match self.split(rel).filter(|_| self.many()) {
+            Some((place, _)) => format!("{}: {name}", place.name),
+            None => name.to_string(),
+        }
+    }
+
+    /// How an agent in the main folder calls a file.
+    pub fn mention(&self, abs: &Path) -> String {
+        let inner = to_rel(self.main(), abs);
+        inner.unwrap_or_else(|| abs.display().to_string())
+    }
+
+    /// A path from when other folders were open, as it is called now.
+    pub fn renamed(&self, before: &Places, rel: &str) -> Option<String> {
+        self.rel(&before.abs(rel))
+    }
+
+    /// What the workplace is called: `web + api`.
+    pub fn title(&self) -> String {
+        let names: Vec<&str> = self.0.iter().map(|p| p.name.as_str()).collect();
+        names.join(" + ")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FileIndex {
-    root: PathBuf,
+    places: Places,
     files: Vec<String>,
     version: u64,
 }
@@ -25,26 +159,35 @@ pub fn to_rel(root: &Path, path: &Path) -> Option<String> {
 
 impl FileIndex {
     pub fn empty(root: PathBuf) -> Self {
+        Self::of(Places::one(root))
+    }
+
+    pub fn of(places: Places) -> Self {
         Self {
-            root,
+            places,
             files: Vec::new(),
             version: 0,
         }
     }
 
-    /// An index of `files` (relative, `/`-separated) under `root`.
-    pub fn new(root: PathBuf, mut files: Vec<String>) -> Self {
+    /// An index of `files`, as they are called in `places`.
+    pub fn new(places: Places, mut files: Vec<String>) -> Self {
         files.sort_unstable();
         files.dedup();
         Self {
-            root,
+            places,
             files,
             version: 1,
         }
     }
 
+    pub fn places(&self) -> &Places {
+        &self.places
+    }
+
+    /// The main folder.
     pub fn root(&self) -> &Path {
-        &self.root
+        self.places.main()
     }
 
     pub fn files(&self) -> &[String] {
@@ -65,11 +208,11 @@ impl FileIndex {
     }
 
     pub fn abs(&self, rel: &str) -> PathBuf {
-        rel.split('/').fold(self.root.clone(), |p, c| p.join(c))
+        self.places.abs(rel)
     }
 
     pub fn rel(&self, abs: &Path) -> Option<String> {
-        to_rel(&self.root, abs)
+        self.places.rel(abs)
     }
 
     pub fn contains(&self, rel: &str) -> bool {
@@ -114,5 +257,50 @@ impl FileIndex {
     pub fn replace_all(&mut self, other: FileIndex) {
         self.files = other.files;
         self.version += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn one_folder_is_not_named_and_several_are() {
+        let one = Places::one("/w/web".into());
+        assert_eq!(one.rel(Path::new("/w/web/src/a.ts")).unwrap(), "src/a.ts");
+        assert_eq!(one.rel(Path::new("/w/web")), None);
+        assert_eq!(one.abs("src/a.ts"), Path::new("/w/web/src/a.ts"));
+
+        let two = Places::new("/w/web".into(), vec!["/w/api".into()]);
+        assert_eq!(two.title(), "web + api");
+        assert_eq!(
+            two.rel(Path::new("/w/api/src/a.rs")).unwrap(),
+            "api/src/a.rs"
+        );
+        assert_eq!(two.rel(Path::new("/w/api")).unwrap(), "api");
+        assert_eq!(two.rel(Path::new("/w/apis/x")), None);
+        for path in ["/w/web/src/a.ts", "/w/api/b", "/w/api"] {
+            let rel = two.rel(Path::new(path)).unwrap();
+            assert_eq!(two.abs(&rel), Path::new(path));
+        }
+        let (place, inner) = two.split("api/src/a.rs").unwrap();
+        assert_eq!((place.name.as_str(), inner), ("api", "src/a.rs"));
+        assert_eq!(two.short("api/src/a.rs"), "api: a.rs");
+        assert_eq!(one.short("src/a.ts"), "a.ts");
+        assert!(two.split("other/x").is_none());
+        // What is elsewhere is shown, and opened, by its whole path.
+        assert_eq!(two.show(Path::new("/x/c.rs")), "/x/c.rs");
+        assert_eq!(two.abs("/x/c.rs"), Path::new("/x/c.rs"));
+        assert_eq!(two.renamed(&one, "src/a.ts").unwrap(), "web/src/a.ts");
+        assert_eq!(one.renamed(&two, "api/b"), None);
+    }
+
+    #[test]
+    fn folders_have_names_of_their_own_and_do_not_overlap() {
+        let more = ["/b/api", "/c/b/api", "/a/api/src", "/a", "/a/api"];
+        let all = Places::new("/a/api".into(), more.map(PathBuf::from).to_vec());
+        assert_eq!(all.title(), "api + api (b) + api 2");
     }
 }

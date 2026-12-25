@@ -12,8 +12,8 @@ pub use find::{FindOutcome, FindPopup, FindSearch};
 pub use finder::{Finder, FinderOutcome};
 pub use pane::{
     Attachment, DiffContent, GitInfo, GitRequest, LineMarks, Pane, PaneMsg, PaneOutcome,
-    PaneStatus, Panes, RenderCtx, Request, SharedClipboard, Wish,
+    PaneStatus, Panes, PreviewMsg, RenderCtx, RepoTab, Request, SharedClipboard, Wish,
 };
-pub use panes::{BrainRequest, RepoView};
+pub use panes::{BrainRequest, Go, PreviewDoc, RepoView};
 pub use theme::{Glyphs, Theme};
 pub use view::{FrameLayout, Overlay, chrome_areas, render, render_with};

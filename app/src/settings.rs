@@ -137,7 +137,9 @@ impl Workspace {
         for i in self.items() {
             i.set_theme(theme, cx);
         }
-        self.git.set_theme(theme, cx);
+        for (_, git) in self.git.iter() {
+            git.set_theme(theme, cx);
+        }
         self.search.set_theme(theme, cx);
         self.brain.set_theme(theme, cx);
         if let Some((picker, ..)) = &self.picker {

@@ -14,6 +14,8 @@ pub enum PromptKind {
     NewBranch,
     StashMessage,
     OpenFolder,
+    /// A folder to open with the ones that are open.
+    AddFolder,
     /// The branch of a new worktree of the repository at `root`.
     NewTree {
         root: PathBuf,
@@ -48,6 +50,7 @@ impl PromptKind {
             PromptKind::NewBranch => "New branch name",
             PromptKind::StashMessage => "Stash message (optional)",
             PromptKind::OpenFolder => "Open folder",
+            PromptKind::AddFolder => "Add folder to the workplace",
             PromptKind::NewTree { .. } => "Branch for the new worktree",
             PromptKind::AddRepo => "Add repository: folder",
             PromptKind::TerminalShell => "New terminal with shell",

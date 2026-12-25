@@ -33,11 +33,15 @@ mistake. Hefest is built for that, not for writing code by vibes:
   blame, conflicts resolved with a key: the git you need to check an agent's work.
 - **A second brain.** Markdown notes (decisions, conventions, gotchas) that Claude Code
   searches before a task and adds to after it, per project and global, over MCP.
+- **Several repositories at once.** Open a front end and its API in one window: search, agents
+  and language servers cover both, and each keeps its own git.
 - **Folders come back.** Tabs, splits, terminals and agents (with their conversations)
   reopen as you left them, or as a folder's `.hefest.yaml` describes.
 - **Light.** One binary, ~0% CPU when idle, a full 200×60 frame drawn in about 0.3 ms.
 
 ## A closer look
+
+![The worktrees of a repository as cards: who works in each, what it changed, what is not pushed, and whether it would merge](docs/images/app-worktrees.png)
 
 | | |
 |---|---|
@@ -69,7 +73,7 @@ arm64, static, so any distribution; Windows x64), checks its SHA-256 and puts `h
 `HEFEST_VERSION=v0.1.0` installs a given release, `HEFEST_INSTALL_DIR` puts it elsewhere. Prefer to download by hand? Every archive and its checksum are on the
 [releases page](https://github.com/illindima/hefest/releases).
 
-**From source** (Rust 1.85+):
+**From source** (Rust 1.92+):
 
 ```sh
 cargo install --git https://github.com/illindima/hefest hefest --locked
@@ -109,6 +113,7 @@ lists, and the global brain in `~/.hefest`.
 ```sh
 hefest ~/code/my-project    # opens the folder with its file tree
 hefest                      # the current folder, on the welcome screen
+hefest web api              # two folders together, each with its own git
 ```
 
 The welcome screen is a dashboard: pick a row with the arrows (or click it) and press
@@ -171,6 +176,8 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+]` `m` | Move mode: arrows (or `h j k l`) keep moving the pane, `esc` ends |
 | `ctrl+]` `x` / `shift+x` / `z` | Close the pane / the tab / zoom (again to restore) |
 | `ctrl+]` `a` / `c` / `o` / `s` | New Claude Code / Copilot CLI / agents overview / send the selection |
+| `ctrl+]` `i` / `r` / `d` | Next agent that needs you / past conversations / leave an agent running and close its pane |
+| `ctrl+]` `v` | Preview Markdown or SVG, or go back to the text |
 | `ctrl+]` `t` `g` `w` `e` `b` `f` `p` `?` | Terminal, git, worktrees, files, brain, open file, palette, all shortcuts |
 | `ctrl+]` `n` / `tab` / `shift+tab` | New tab / next / previous tab (`ctrl+pageup/pagedown` too) |
 | `ctrl+]` `<` `>` `+` `_` | Resize: narrower, wider, taller, shorter |
@@ -326,6 +333,38 @@ The answer counts for that folder only, and is kept in Hefest's data folder. To 
 shown and asked about each time they would start. What you start yourself (a terminal, an agent, a build
 or a test) is not asked about. To have no language servers at all, set `lsp.enabled: false`.
 
+### Several folders at once
+
+A change often touches more than one repository. Open them together: `hefest web api`, `hefest ui
+web api`, or **Workplace: add a folder…** in the palette (in the app also in the menu of the
+project's name). The first folder is the main one: its `.hefest.yaml` and its saved tabs are used.
+The others come along each time you open it, until you take one out.
+
+- The file tree shows each folder, and paths begin with its name: `web/src/cart.ts`.
+- Go to file, Find in Files, usages, definitions, problems and running or testing projects cover all
+  of them. Every folder has its own language servers.
+- **Git stays separate.** Source control has a tab for each repository with its number of changes
+  (`[` and `]` in the terminal version). Branch, history, blame and commits are those of the
+  repository shown, which follows the file you are in.
+- Agents start in the main folder. Claude Code and Copilot may read and change the others too, if you
+  trust them.
+- Trust is asked for each folder. Notes are read from the brains of all, and a new one goes to
+  the folder of the file you are in.
+- A folder inside another open one cannot be added: it is there already.
+
+### Previews
+
+Markdown, pictures (PNG, JPEG, GIF, WebP, BMP, ICO, TIFF), SVG and PDF show as what they are. Pictures and
+PDF open that way; for Markdown and SVG, `ctrl+] v` (`⇧⌘V` in the app) switches between text and
+preview, which follows what you type.
+
+`+` and `-` zoom, `0` fits it again. The app draws at full resolution. The terminal version draws with
+half blocks, two dots to a character, which is enough to recognize a picture but not to read a
+PDF's text, and it shows pictures in Markdown as links.
+
+Pictures, SVG and PDF are read by a separate process, so a broken or hostile file cannot
+take Hefest down. Nothing is ever fetched from the internet for a preview.
+
 ### Running and testing
 
 In a folder with .NET projects, `F5` runs one and `shift+F5` tests one; *Project: build* is in the
@@ -455,12 +494,24 @@ see at a glance which one is working, which is done and which is waiting for you
   `c` Copilot, `r` renames.
 - **Send code** ("Agent: send the selection"): the selection or the file and line goes
   into the agent's prompt as `@src/main.rs#L12-20`, ready for your question.
-- **They come back:** reopening the folder restarts its agents, and Claude Code continues
+- **Names:** an agent is named after your first request, so a list of them can be read. `r` in the
+  overview gives it another name.
+- **Who waits for you:** `ctrl+] i` goes to the agent that has waited longest, and again to the
+  next one. In the app that is `⌥⌘A` or the button in the title bar, across all windows.
+- **They keep running:** quitting Hefest leaves its agents at work, and opening the folder
+  again shows them where they are now. `ctrl+] d` closes a pane and leaves its agent running.
+  Closing an agent's pane with `ctrl+] x` ends it. `hefest agents` lists those that run and
+  `hefest agents stop ID` (or `all`) ends them. One that nobody has looked at and that has been quiet for 24 hours ends
+  by itself if its conversation can be continued. `agents.keep_running: false` ends agents with Hefest.
+- **Past conversations** (`ctrl+] r`, `⌥⌘R`): those you had in Hefest, searchable, with what
+  you asked and when. Choosing one continues it. Conversations from before version 0.8 are not in it.
+- **After a restart of the computer** the folder starts its agents again, and Claude Code continues
   each conversation (`claude --resume`). When an agent's program ends, `enter` starts it
   again.
 - How the status works: Hefest starts `claude` with hook settings (`--settings`) whose
   hooks run `hefest hook`, which reports each event to Hefest. Your own Claude Code settings
-  and hooks still apply. Copilot and custom agents get their status from terminal
+  and hooks still apply. Copilot gets the same from a small plugin (`--plugin-dir`); that has been
+  tried with a stand-in, not yet with the real program. Custom agents get their status from terminal
   activity: output means working, quiet after work means done, a bell means it wants you.
 - Settings under `agents:`: `claude` / `copilot` (program paths), `model`,
   `permission_mode`, `notify`, and `custom.<name>` (`command`, `args`) for any other
@@ -473,8 +524,13 @@ repository on another branch, in another folder. **Worktrees** (`⌥⌘W` in the
 the terminal version) shows all of them, of every repository you work with, and keeps itself up to
 date:
 
-- For each worktree: the agents in it and what they are doing, how many commits it is ahead of
-  and behind the main branch, the files it changed with their lines, and what is not committed.
+- For each worktree: the agents in it and what they are doing, the files it changed with their
+  lines, what is not committed and when it was last edited.
+- Its last commits and who made them, how many it is ahead of and behind the main branch, and how many
+  are not pushed yet, or that the branch is not published.
+- **What would happen on a merge**, before you try: "merges cleanly" or "2 files would conflict".
+  And which files another worktree changes as well, so two agents do not get in each other's way
+  unnoticed.
 - **Changes** (`enter`) shows all that is different from the main branch, committed or not, in
   one diff. It follows while the agent works. In the app a click on a file goes to that file.
 - **New worktree** (`n`) asks for a branch and who works there, makes the folder beside the

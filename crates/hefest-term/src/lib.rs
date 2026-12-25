@@ -4,6 +4,8 @@
 //! and signals the UI once per batch (never per byte).
 
 pub mod input;
+pub mod keep;
+pub mod replay;
 pub mod terminal;
 
 pub use alacritty_terminal;

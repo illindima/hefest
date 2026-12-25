@@ -4,11 +4,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hefest_core::model::agent::ago;
+use hefest_core::model::agent::{AgentSaved, ago};
 use hefest_core::model::git::{RepoTrees, TreeFile, TreeState, home_of};
 use hefest_core::{
-    Action, AppState, DiffTarget, Key, KeyCode, Mouse, MouseButton, MouseKind, PaneId, PaneKind,
-    PromptKind, TreeCommand,
+    Action, AgentStatus, AppState, DiffTarget, Key, KeyCode, Mouse, MouseButton, MouseKind, PaneId,
+    PaneKind, PromptKind, TreeCommand,
 };
 use hefest_diff::FileStatus;
 use ratatui::buffer::Buffer;
@@ -38,13 +38,15 @@ enum Hit {
     None,
     Tree(PathBuf),
     Agent(PaneId),
+    /// One that runs in no pane here.
+    Also(AgentSaved),
 }
 
 #[derive(Debug, Default)]
 pub struct WorktreesPane {
     repos: Arc<Vec<RepoView>>,
-    /// The folder that is open.
-    here: PathBuf,
+    /// The open folders, the main one first.
+    here: Vec<PathBuf>,
     selected: Option<PathBuf>,
     /// The first agent of the selected worktree, for `g`.
     agent: Option<PaneId>,
@@ -93,9 +95,9 @@ impl WorktreesPane {
             .agents
             .iter()
             .filter(|(_, a)| {
-                let folder = a.folder.as_deref().unwrap_or(&self.here);
+                let folder = a.folder.as_ref().or(self.here.first());
                 let trees = self.trees().map(|(_, t)| t.tree.path.as_path());
-                home_of(folder, trees) == Some(path)
+                folder.is_some_and(|f| home_of(f, trees) == Some(path))
             })
             .map(|(id, a)| (!a.status.wants_you(), *id))
             .collect();
@@ -115,7 +117,7 @@ impl WorktreesPane {
         let path = &s.tree.path;
         let selected = self.selected.as_ref() == Some(path);
         let hit = || Hit::Tree(path.clone());
-        let on_base = s.tree.branch.is_some() && s.tree.branch == repo.base;
+        let on_base = repo.on_base(s);
         let mark = if selected { "› " } else { "  " };
         let mark = if ctx.glyphs.unicode { mark } else { "> " };
         let mark = if selected { mark } else { "  " };
@@ -132,6 +134,9 @@ impl WorktreesPane {
         };
         if s.gone.is_some() {
             say("missing".into(), Style::new().fg(t.removed));
+        }
+        if s.tree.locked {
+            say("locked".into(), t.dimmed());
         }
         if s.conflicts > 0 {
             say("conflicts".into(), Style::new().fg(t.removed));
@@ -167,7 +172,13 @@ impl WorktreesPane {
                 t.dimmed(),
             );
         }
-        if *path == self.here {
+        if let Some((text, well)) = s.merging() {
+            say(
+                text,
+                Style::new().fg(if well { t.added } else { t.removed }),
+            );
+        }
+        if self.here.contains(path) {
             say("open here".into(), t.dimmed());
         }
         let mut line = Line::from(head);
@@ -195,6 +206,25 @@ impl WorktreesPane {
             spans.push(Span::styled(a.detail.clone(), t.dimmed()));
             out.push((Line::from(spans), Hit::Agent(id)));
         }
+        for b in &ctx.state.background {
+            let trees = self.trees().map(|(_, t)| t.tree.path.as_path());
+            if home_of(&b.folder, trees) != Some(path) {
+                continue;
+            }
+            let status = b.status.unwrap_or(AgentStatus::Idle);
+            let style = status_style(t, status);
+            let label = b.status.map_or("running", AgentStatus::label);
+            let spans = vec![
+                Span::raw("    "),
+                Span::styled(format!("{} ", status.mark(ctx.glyphs.unicode)), style),
+                Span::styled(format!("{}  ", b.name), t.text()),
+                Span::styled(format!("{label}  "), style),
+                Span::styled(format!("{}  ", ago(b.since, now())), t.dimmed()),
+                Span::styled("in the background  ", t.dimmed()),
+                Span::styled(b.detail.clone(), t.dimmed()),
+            ];
+            out.push((Line::from(spans), Hit::Also(b.saved())));
+        }
         if !selected {
             return;
         }
@@ -208,8 +238,45 @@ impl WorktreesPane {
             } else {
                 String::new()
             };
-            let text = format!("    {}  {when}", s.summary);
+            let text = format!("    {}  {}  {when}", s.summary, s.author);
             out.push((Line::styled(text, t.dimmed()), hit()));
+        }
+        for text in &s.earlier {
+            out.push((Line::styled(format!("    {text}"), t.dimmed()), hit()));
+        }
+        if let more @ 1.. = (s.ahead as usize).saturating_sub(1 + s.earlier.len()) {
+            let text = format!("    and {more} earlier");
+            out.push((Line::styled(text, t.dimmed()), hit()));
+        }
+        let edited = s.edited.map(|at| {
+            let at = u64::try_from(at).unwrap_or(0);
+            format!("edited {} ago", ago(at, now()))
+        });
+        // The line above ends where the pane does.
+        let stands = repo.stands(s).map(|text| match s.merging() {
+            Some((merging, _)) => format!("{text}, {merging}"),
+            None => text,
+        });
+        if let Some(text) = stands {
+            out.push((Line::styled(format!("    {text}"), t.dimmed()), hit()));
+        }
+        // Beside the main one, as `shop.worktrees/fix-login`.
+        let beside = repo.root.parent().unwrap_or(&repo.root);
+        let folder = (!s.main).then(|| {
+            let folder = path.strip_prefix(beside).unwrap_or(path);
+            folder.display().to_string()
+        });
+        let about: Vec<String> = [repo.published(s), edited, folder]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !about.is_empty() {
+            let text = format!("    {}", about.join("  "));
+            out.push((Line::styled(text, t.dimmed()), hit()));
+        }
+        for o in repo.overlaps(s) {
+            let style = Style::new().fg(t.modified);
+            out.push((Line::styled(format!("    {}", o.says()), style), hit()));
         }
         // The largest changes say most.
         let mut files: Vec<&TreeFile> = s.files.iter().collect();
@@ -300,7 +367,7 @@ impl Pane for WorktreesPane {
             // The one that is open, else the first. The open repository is listed first: until
             // it is read, nothing is selected, or keys would go to another one.
             let read = self.repos.first().is_some_and(|r| r.trees.is_some());
-            let open = self.trees().find(|(_, s)| s.tree.path == self.here);
+            let open = self.trees().find(|(_, s)| self.here.contains(&s.tree.path));
             let first = open.or_else(|| self.trees().next()).filter(|_| read);
             self.selected = first.map(|(_, s)| s.tree.path.clone());
         }
@@ -321,7 +388,7 @@ impl Pane for WorktreesPane {
             let name = r.root.file_name().unwrap_or(r.root.as_os_str());
             let title = vec![
                 Span::styled(format!("{}  ", name.to_string_lossy()), t.heading()),
-                Span::styled(r.root.display().to_string(), t.dimmed()),
+                Span::styled(super::welcome::tilde(&r.root), t.dimmed()),
             ];
             lines.push((Line::from(title), Hit::None));
             match trees {
@@ -410,6 +477,7 @@ impl Pane for WorktreesPane {
                 let hit = self.hits.get(usize::from(mouse.y - self.first_y));
                 match hit.cloned() {
                     Some(Hit::Agent(id)) => return PaneOutcome::Action(Action::FocusPane(id)),
+                    Some(Hit::Also(a)) => return PaneOutcome::Action(Action::OpenAgent(a)),
                     Some(Hit::Tree(path)) => {
                         self.selected = Some(path.clone());
                         // One click selects, a double click shows what it changed.
@@ -468,6 +536,7 @@ mod tests {
             locked: false,
         };
         let trees = RepoTrees {
+            remote: false,
             name: name.into(),
             root: root.clone(),
             base: Some("main".into()),
@@ -485,7 +554,7 @@ mod tests {
         let show = |p: &mut WorktreesPane, open_is_read| {
             p.on_message(PaneMsg::Trees {
                 repos: Arc::new(vec![repo("open", open_is_read), repo("small", true)]),
-                here: "open".into(),
+                here: vec!["open".into()],
             });
             draw(p);
         };

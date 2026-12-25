@@ -7,7 +7,7 @@ use crate::app::choose::Choose;
 use crate::app::keymap::Keymap;
 use crate::app::palette::PaletteState;
 use crate::config::Config;
-use crate::model::agent::{AgentInfo, AgentSaved};
+use crate::model::agent::{AgentInfo, Background, Past};
 use crate::model::key::Key;
 use crate::model::layout::{LayoutSnapshot, Node, PaneId, PaneKind, TabSnapshot};
 use crate::model::task::Task;
@@ -101,6 +101,10 @@ pub struct AppState {
     pub terminal_tasks: BTreeMap<PaneId, Task>,
     /// Agent panes: what they run and what they are doing.
     pub agents: BTreeMap<PaneId, AgentInfo>,
+    /// Agents that run in no pane of this Hefest.
+    pub background: Vec<Background>,
+    /// Conversations that can be continued, the latest first.
+    pub past: Vec<Past>,
     /// The open folder (none until the app has looked at it).
     pub folder: Option<Folder>,
     /// A newer Hefest release, once the app has found one.
@@ -148,6 +152,8 @@ impl AppState {
             new_release: None,
             update_command: None,
             agents: BTreeMap::new(),
+            background: Vec::new(),
+            past: Vec::new(),
             quit: false,
             next_pane: 2,
             next_status: 1,
@@ -213,15 +219,7 @@ impl AppState {
                 runs: pick(&leaves, &self.terminal_runs),
                 agent_panes: pick(&leaves, &self.agents)
                     .into_iter()
-                    .map(|(id, a)| {
-                        let saved = AgentSaved {
-                            program: a.program,
-                            name: a.name,
-                            session: a.session,
-                            folder: a.folder,
-                        };
-                        (id, saved)
-                    })
+                    .map(|(id, a)| (id, a.saved()))
                     .collect(),
             }
         };
@@ -254,10 +252,7 @@ impl AppState {
             self.terminal_shells.extend(tab.shells.iter().cloned());
             self.terminal_runs.extend(tab.runs.iter().cloned());
             for (id, a) in &tab.agent_panes {
-                let mut info = AgentInfo::new(&a.program, a.name.clone());
-                info.session = a.session.clone();
-                info.folder = a.folder.clone();
-                self.agents.insert(*id, info);
+                self.agents.insert(*id, AgentInfo::restored(a.clone()));
             }
             let last_main = tab
                 .panes

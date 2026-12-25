@@ -3,8 +3,10 @@
 //!
 //! Keys say what they do: `s` stage, `u` unstage, `space` toggles, `d` discard (press
 //! twice), `c` commit (`shift+c` amends), `f` fetch, `p` pull, `shift+p` push, `b` branches,
-//! `l` history, `enter` shows the diff, `o` opens the file. `tab` cycles the views.
+//! `l` history, `enter` shows the diff, `o` opens the file. `tab` cycles the views. With
+//! several repositories open, `[` and `]` go from one to the next.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use hefest_core::model::git::{Branch, Change, Entry, Stash, Status, Worktree};
@@ -18,7 +20,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
-use crate::pane::{GitInfo, GitRequest, Pane, PaneMsg, PaneOutcome, RenderCtx, Request};
+use crate::pane::{GitInfo, GitRequest, Pane, PaneMsg, PaneOutcome, RenderCtx, RepoTab, Request};
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +131,14 @@ impl Composer {
     }
 }
 
+/// A message for a repository that is not shown, and what was in the box when an agent began
+/// to write it.
+#[derive(Debug, Default)]
+struct Draft {
+    composer: Option<Composer>,
+    writing: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct GitPane {
     info: Option<GitInfo>,
@@ -140,6 +150,10 @@ pub struct GitPane {
     selected: usize,
     scroll: usize,
     list_area: Rect,
+    /// Where the other repositories' names are, to click on them.
+    tabs: Vec<(Rect, u64)>,
+    /// The messages begun for the repositories that are not shown.
+    drafts: HashMap<u64, Draft>,
     composer: Option<Composer>,
     /// Typing goes to the commit box.
     composing: bool,
@@ -276,6 +290,99 @@ impl GitPane {
         } else {
             PaneOutcome::Request(Request::Git(GitRequest::LoadRefs))
         }
+    }
+
+    /// The repository after or before the one that is shown.
+    fn next_repo(&mut self, forward: bool) -> PaneOutcome {
+        let next = self.info.as_ref().and_then(|info| {
+            let n = info.repos.len();
+            let at = info.repos.iter().position(|r| r.id == info.repo)?;
+            let step = if forward { 1 } else { n - 1 };
+            info.repos.get((at + step) % n)
+        });
+        match next {
+            Some(r) => PaneOutcome::Request(Request::Git(GitRequest::ShowRepo(r.id))),
+            None => PaneOutcome::Ignored,
+        }
+    }
+
+    /// Another repository is shown: what was begun for the one before waits.
+    fn turn_to(&mut self, info: Option<GitInfo>) -> PaneOutcome {
+        let (from, to) = (self.info.as_ref(), info.as_ref());
+        let (from, to) = (from.map(|i| i.repo), to.map(|i| i.repo));
+        self.info = info;
+        if from == to || from.is_none() {
+            self.rebuild();
+            return PaneOutcome::Consumed;
+        }
+        let draft = Draft {
+            composer: self.composer.take(),
+            writing: self.writing.take(),
+        };
+        if let Some(from) = from {
+            self.drafts.insert(from, draft);
+        }
+        let draft = to.and_then(|id| self.drafts.remove(&id));
+        let draft = draft.unwrap_or_default();
+        (self.composer, self.writing) = (draft.composer, draft.writing);
+        self.composing = false;
+        self.confirm = None;
+        self.working = false;
+        self.branches.clear();
+        self.stashes.clear();
+        self.worktrees.clear();
+        self.set_view(self.view())
+    }
+
+    /// One row with the open repositories, the shown one marked.
+    fn render_tabs(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderCtx<'_>) -> u16 {
+        self.tabs.clear();
+        let Some(info) = self.info.as_ref().filter(|i| i.repos.len() > 1) else {
+            return 0;
+        };
+        let t = ctx.theme;
+        // The shown one is always in sight.
+        let widths: Vec<u16> = info.repos.iter().map(tab_width).collect();
+        let shown = info.repos.iter().position(|r| r.id == info.repo);
+        let shown = shown.unwrap_or(0);
+        let mut first = 0;
+        while first < shown && widths[first..=shown].iter().sum::<u16>() > area.width {
+            first += 1;
+        }
+        let mut x = area.x;
+        for (r, w) in info.repos.iter().zip(&widths).skip(first) {
+            let w = (*w).min(area.right().saturating_sub(x));
+            if w == 0 {
+                break;
+            }
+            let on = r.id == info.repo;
+            let base = if on {
+                Style::new().bg(t.selection_bg).fg(t.fg)
+            } else {
+                t.dimmed()
+            };
+            let place = Rect::new(x, area.y, w, 1);
+            buf.set_style(place, base);
+            let bold = if on {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            };
+            let mut spans = vec![Span::styled(
+                format!(" {}", r.name),
+                base.add_modifier(bold),
+            )];
+            if r.conflicts > 0 {
+                spans.push(Span::styled(format!(" {}!", r.conflicts), base.fg(t.error)));
+            }
+            if r.changes > 0 {
+                spans.push(Span::styled(format!(" {}", r.changes), base.fg(t.modified)));
+            }
+            Line::from(spans).render(place, buf);
+            self.tabs.push((place, r.id));
+            x += w;
+        }
+        1
     }
 
     fn git(&mut self, req: GitRequest) -> PaneOutcome {
@@ -813,6 +920,16 @@ impl GitPane {
     }
 }
 
+fn tab_width(r: &RepoTab) -> u16 {
+    let number = |n: usize, sign: usize| match n {
+        0 => 0,
+        n => 1 + n.to_string().len() + sign,
+    };
+    let name = r.name.chars().count();
+    let all = 1 + name + number(r.conflicts, 1) + number(r.changes, 0) + 1;
+    u16::try_from(all).unwrap_or(u16::MAX)
+}
+
 /// "3m", "5h", "2d", "4w", "8mo", "2y" since `time` (seconds since the epoch).
 pub(crate) fn ago(time: i64) -> String {
     let now = std::time::SystemTime::now()
@@ -879,6 +996,7 @@ impl Pane for GitPane {
             return;
         }
         let mut y = area.y;
+        y += self.render_tabs(area, buf, ctx);
         self.header(ctx)
             .render(Rect::new(area.x, y, area.width, 1), buf);
         y += 1;
@@ -964,6 +1082,8 @@ impl Pane for GitPane {
             }
             KeyCode::Esc if self.view() != View::Changes => return self.set_view(View::Changes),
             KeyCode::Esc => return PaneOutcome::Request(Request::Close),
+            KeyCode::Char(']') => return self.next_repo(true),
+            KeyCode::Char('[') => return self.next_repo(false),
             KeyCode::Char('b') => return self.set_view(View::Branches),
             KeyCode::Char('l') => return PaneOutcome::Action(Action::OpenLog),
             KeyCode::Char('f') => return self.git(GitRequest::Command(GitCommand::Fetch)),
@@ -1013,6 +1133,18 @@ impl Pane for GitPane {
                     }
                 }
             }
+            MouseKind::Down(MouseButton::Left)
+                if self
+                    .tabs
+                    .iter()
+                    .any(|(r, _)| r.contains((mouse.x, mouse.y).into())) =>
+            {
+                let mut tabs = self.tabs.iter();
+                let hit = tabs.find(|(r, _)| r.contains((mouse.x, mouse.y).into()));
+                if let Some((_, id)) = hit {
+                    return PaneOutcome::Request(Request::Git(GitRequest::ShowRepo(*id)));
+                }
+            }
             MouseKind::Down(MouseButton::Left) if self.composer.is_some() => {
                 self.composing = true;
             }
@@ -1025,8 +1157,7 @@ impl Pane for GitPane {
         match msg {
             PaneMsg::GitStatus(info) => {
                 self.loaded = true;
-                self.info = info;
-                self.rebuild();
+                return self.turn_to(info);
             }
             PaneMsg::GitRefs {
                 branches,
@@ -1054,9 +1185,25 @@ impl Pane for GitPane {
             }
             PaneMsg::GitShowBranches => return self.set_view(View::Branches),
             PaneMsg::GitWrite => return self.write_message(),
-            PaneMsg::GitWritten(message) => return self.written(message),
+            PaneMsg::GitWritten(repo, message) => {
+                if self.info.as_ref().is_some_and(|i| i.repo == repo) {
+                    return self.written(message);
+                }
+                if let Some(d) = self.drafts.get_mut(&repo) {
+                    let was = d.writing.take();
+                    if let (Some(c), Some(text)) = (&mut d.composer, message)
+                        && was.as_ref() == Some(&c.text)
+                    {
+                        c.text = text;
+                        c.cursor = 0;
+                    }
+                }
+            }
             PaneMsg::GitDone => self.working = false,
-            PaneMsg::GitCommitted => {
+            PaneMsg::GitCommitted(repo) if self.info.as_ref().is_some_and(|i| i.repo != repo) => {
+                self.drafts.remove(&repo);
+            }
+            PaneMsg::GitCommitted(_) => {
                 self.working = false;
                 self.composer = None;
                 self.composing = false;
@@ -1082,6 +1229,8 @@ mod tests {
 
     fn status(entries: Vec<Entry>) -> PaneMsg {
         PaneMsg::GitStatus(Some(GitInfo {
+            repo: 0,
+            repos: Arc::default(),
             workdir: PathBuf::from("/repo"),
             status: Arc::new(Status {
                 head: Head::Branch("main".into()),
@@ -1166,19 +1315,19 @@ mod tests {
             }))
         };
         assert_eq!(p.handle_key(Key::char('w')), ask(""));
-        p.on_message(PaneMsg::GitWritten(Some("Add a".into())));
+        p.on_message(PaneMsg::GitWritten(0, Some("Add a".into())));
         assert_eq!(p.composer.as_ref().unwrap().text, "Add a");
         // What is there already is a note for the agent, and typing meanwhile wins.
         let again = || Key::new(KeyCode::Char('w'), hefest_core::Mods::ALT);
         assert_eq!(p.handle_key(again()), ask("Add a"));
         p.handle_key(Key::char('!'));
-        p.on_message(PaneMsg::GitWritten(Some("Other".into())));
+        p.on_message(PaneMsg::GitWritten(0, Some("Other".into())));
         assert_eq!(p.composer.as_ref().unwrap().text, "!Add a");
         // The same key stops it, and what still comes is not taken.
         p.handle_key(again());
         let stop = PaneOutcome::Request(Request::Git(GitRequest::StopWriting));
         assert_eq!(p.handle_key(again()), stop);
-        p.on_message(PaneMsg::GitWritten(Some("Late".into())));
+        p.on_message(PaneMsg::GitWritten(0, Some("Late".into())));
         assert_eq!(p.composer.as_ref().unwrap().text, "!Add a");
     }
 
@@ -1231,5 +1380,57 @@ mod tests {
         assert_eq!(ago(now), "now");
         assert_eq!(ago(now - 7200), "2h");
         assert_eq!(ago(now - 3 * 86_400), "3d");
+    }
+
+    #[test]
+    fn each_repository_keeps_the_message_begun_for_it() {
+        let tab = |id, name: &str, changes| RepoTab {
+            id,
+            name: name.into(),
+            branch: "main".into(),
+            changes,
+            conflicts: 0,
+            ahead: 0,
+            behind: 0,
+        };
+        let tabs = Arc::new(vec![tab(3, "web", 1), tab(5, "api", 0)]);
+        let show = |id: u64| {
+            let PaneMsg::GitStatus(Some(mut info)) =
+                status(vec![e("a.rs", Some(Change::Modified), None)])
+            else {
+                unreachable!()
+            };
+            (info.repo, info.repos) = (id, tabs.clone());
+            PaneMsg::GitStatus(Some(info))
+        };
+        let text = |p: &GitPane| p.composer.as_ref().map(|c| c.text.clone());
+        let mut p = GitPane::new();
+        p.on_message(show(3));
+        let to = |id| PaneOutcome::Request(Request::Git(GitRequest::ShowRepo(id)));
+        assert_eq!(key(&mut p, "]"), to(5));
+        assert_eq!(key(&mut p, "["), to(5));
+        p.on_message(PaneMsg::GitCompose {
+            amend: false,
+            message: "For web".into(),
+        });
+        p.on_message(show(5));
+        assert_eq!(text(&p), None, "nothing is committed to the wrong one");
+        p.on_message(PaneMsg::GitCompose {
+            amend: false,
+            message: "For api".into(),
+        });
+        // What an agent writes for one arrives while the other one is shown.
+        p.write_message();
+        p.on_message(show(3));
+        assert_eq!(text(&p).as_deref(), Some("For web"));
+        p.on_message(PaneMsg::GitWritten(5, Some("Written for api".into())));
+        assert_eq!(text(&p).as_deref(), Some("For web"));
+        p.on_message(show(5));
+        assert_eq!(text(&p).as_deref(), Some("Written for api"));
+        // A commit that is done closes the box of its own repository only.
+        p.on_message(PaneMsg::GitCommitted(3));
+        assert_eq!(text(&p).as_deref(), Some("Written for api"));
+        p.on_message(show(3));
+        assert_eq!(text(&p), None);
     }
 }

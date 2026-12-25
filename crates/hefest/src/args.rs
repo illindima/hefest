@@ -9,6 +9,8 @@ pub struct Args {
     pub mode: Mode,
     /// The workspace folder (default: the current directory).
     pub workspace: Option<PathBuf>,
+    /// Folders to open with it.
+    pub more: Vec<PathBuf>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -25,6 +27,12 @@ pub enum Mode {
     Mcp,
     /// A Claude Code hook: report the event on stdin to Hefest (`hefest hook`).
     Hook,
+    /// Keeps the agent described in this folder running, for Hefest itself (`hefest keep`).
+    Keep(PathBuf),
+    /// Reads a file for a preview, for Hefest itself (`hefest look`).
+    Look(String),
+    /// List or end the agents that run in the background: the words after `hefest agents`.
+    Agents(Vec<String>),
     /// Show each key as Hefest reads it (`hefest keys`).
     Keys,
     /// Install the newest release over this program (`hefest update`).
@@ -39,20 +47,24 @@ pub const USAGE: &str = "\
 hefest: a terminal workspace for AI-driven development
 
 USAGE:
-    hefest [OPTIONS] [FOLDER]
+    hefest [OPTIONS] [FOLDER] [MORE FOLDERS]
     hefest mcp [--workspace FOLDER]   Serve the notes (second brain) as an MCP server on
                                      stdin/stdout, for Claude Code, Copilot CLI…
     hefest hook                       Used by Claude Code hooks to report agent status
+    hefest agents [stop ID|all]       List the agents that run in the background, or end them
     hefest keys                       Show each key as Hefest receives it (esc twice quits):
                                      to check what your terminal sends
-    hefest ui [FOLDER OR FILE]        Open it in the app for macOS and Windows, installed the first time
+    hefest ui [FOLDER OR FILE]        Open it in the app for macOS and Windows, installed the first
+                                     time; several folders open together in one window
     hefest plugin [add ADDRESS]       List the plugins, or install one after showing what it
                                      runs (`hefest plugin help` for the rest)
     hefest update                     Install the newest release in place of this hefest, and
                                      the app of the same release
 
 ARGS:
-    [FOLDER]                   Workspace folder to open (default: current directory)
+    [FOLDER]                   Workspace folder to open (default: current directory). With
+                               several, search, files, git and agents work across them, and
+                               they are open together the next time too
 
 OPTIONS:
     -c, --config <PATH>        Use this config file instead of the default location
@@ -96,6 +108,18 @@ impl Args {
                 "hook" if out.workspace.is_none() && out.mode == Mode::Run => {
                     set_mode(&mut out, Mode::Hook)?;
                 }
+                "keep" if out.workspace.is_none() && out.mode == Mode::Run => {
+                    let folder = it.next().ok_or("keep needs a folder")?;
+                    out.mode = Mode::Keep(PathBuf::from(folder));
+                }
+                "look" if out.workspace.is_none() && out.mode == Mode::Run => {
+                    let kind = it.next().ok_or("look needs a kind of file")?;
+                    out.mode = Mode::Look(kind.to_string_lossy().into_owned());
+                }
+                "agents" if out.workspace.is_none() && out.mode == Mode::Run => {
+                    let words = it.by_ref().map(|a| a.to_string_lossy().into_owned());
+                    out.mode = Mode::Agents(words.collect());
+                }
                 "keys" if out.workspace.is_none() && out.mode == Mode::Run => {
                     set_mode(&mut out, Mode::Keys)?;
                 }
@@ -125,6 +149,8 @@ impl Args {
                         out.config = Some(PathBuf::from(path));
                     } else if other.starts_with('-') && other != "-" {
                         return Err(format!("unknown argument `{other}`"));
+                    } else if out.workspace.is_some() && matches!(out.mode, Mode::Run | Mode::Ui) {
+                        out.more.push(PathBuf::from(arg));
                     } else if out.workspace.is_some() {
                         return Err("only one workspace folder can be given".to_string());
                     } else {
@@ -175,6 +201,15 @@ mod tests {
     }
 
     #[test]
+    fn takes_several_folders_to_open_together() {
+        let a = parse(&["web", "api", "docs"]).unwrap();
+        assert_eq!(a.workspace, Some(PathBuf::from("web")));
+        assert_eq!(a.more, [PathBuf::from("api"), PathBuf::from("docs")]);
+        assert_eq!(parse(&["ui", "web", "api"]).unwrap().more.len(), 1);
+        assert!(parse(&["mcp", "-w", "web", "api"]).is_err());
+    }
+
+    #[test]
     fn parses_mcp() {
         let a = parse(&["mcp", "--workspace", "/w"]).unwrap();
         assert_eq!(a.mode, Mode::Mcp);
@@ -188,6 +223,5 @@ mod tests {
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["--config"]).is_err());
         assert!(parse(&["-h", "-V"]).is_err());
-        assert!(parse(&["a", "b"]).is_err());
     }
 }

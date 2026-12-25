@@ -245,7 +245,7 @@ impl Workspace {
             return div().into_any_element();
         };
         let hit = &self.search.found[f].1[h];
-        let name = hit.rel.rsplit('/').next().unwrap_or(&hit.rel);
+        let name = self.index.places().short(&hit.rel);
         let on = i == self.search.selected;
         let line = div()
             .id(i)
@@ -274,7 +274,7 @@ impl Workspace {
                     .gap_1()
                     .max_w(px(280.))
                     .text_color(t.dim)
-                    .child(div().min_w_0().truncate().child(name.to_string()))
+                    .child(div().min_w_0().truncate().child(name))
                     .child(div().text_color(t.faint).child(hit.line.to_string())),
             )
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {

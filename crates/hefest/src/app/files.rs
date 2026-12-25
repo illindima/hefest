@@ -5,6 +5,7 @@
 use std::io;
 use std::path::Path;
 
+use hefest_core::model::files::Places;
 use hefest_core::{Action, PromptKind, StatusLevel};
 use hefest_fs::FsBatch;
 use hefest_fs::ops::{self, Done};
@@ -12,39 +13,39 @@ use hefest_fs::ops::{self, Done};
 use super::App;
 use crate::services::AppMsg;
 
-/// An operation to run off the UI thread, given the workspace root.
-type Op = Box<dyn FnOnce(&Path) -> io::Result<Done> + Send>;
+/// An operation to run off the UI thread, given the open folders.
+type Op = Box<dyn FnOnce(&Places) -> io::Result<Done> + Send>;
 
 impl App {
     pub(super) fn file_op(&mut self, kind: PromptKind, text: String) {
-        let root = self.index.root().to_path_buf();
+        let places = self.index.places().clone();
         let op: Op = match kind {
-            PromptKind::NewFile => Box::new(move |root| ops::create(root, &text)),
+            PromptKind::NewFile => Box::new(move |p| ops::create(p, &text)),
             PromptKind::DeletePath { rel } => {
                 if !matches!(text.to_lowercase().as_str(), "y" | "yes") {
                     self.set_status(format!("Kept {rel}"), StatusLevel::Info);
                     return;
                 }
-                if self.refuse_unsaved(&root.join(&rel), "deleting") {
+                if self.refuse_unsaved(&places.abs(&rel), "deleting") {
                     return;
                 }
-                Box::new(move |root| ops::delete(root, &rel))
+                Box::new(move |p| ops::delete(p, &rel))
             }
             PromptKind::MovePath { from } => {
                 if text.trim_end_matches('/') == from {
                     return;
                 }
-                if self.refuse_unsaved(&root.join(&from), "moving") {
+                if self.refuse_unsaved(&places.abs(&from), "moving") {
                     return;
                 }
-                Box::new(move |root| ops::rename(root, &from, &text))
+                Box::new(move |p| ops::rename(p, &from, &text))
             }
-            PromptKind::CopyPath { from } => Box::new(move |root| ops::copy(root, &from, &text)),
+            PromptKind::CopyPath { from } => Box::new(move |p| ops::copy(p, &from, &text)),
             _ => return,
         };
         let tx = self.msg_tx.clone();
         tokio::task::spawn_blocking(move || {
-            let result = op(&root).map_err(|e| e.to_string());
+            let result = op(&places).map_err(|e| e.to_string());
             let _ = tx.send(AppMsg::FileOp(result));
         });
     }

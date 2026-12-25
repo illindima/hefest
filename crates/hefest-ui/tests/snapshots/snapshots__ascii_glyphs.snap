@@ -1,6 +1,5 @@
 ---
 source: crates/hefest-ui/tests/snapshots.rs
-assertion_line: 224
 expression: "h.draw(80, 18)"
 ---
 " 1:Scratch 2 +1                                                          hefest "
@@ -16,8 +15,8 @@ expression: "h.draw(80, 18)"
 "|    Find in files          ctrl+] F   ||                                      |"
 "|    File explorer          ctrl+] e   ||                                      |"
 "|    Terminal               ctrl+] t   ||                                      |"
+"|    Worktrees              ctrl+] w   ||                                      |"
 "|    Source control         ctrl+] g   ||                                      |"
 "|    Create a brain                    ||                                      |"
-"|    Write a setup                     ||                                      |"
 "+--------------------------------------+#======================================#"
 " NORMAL                       ctrl+p commands - ctrl+q quit - tab 1/1 - 2 panes "

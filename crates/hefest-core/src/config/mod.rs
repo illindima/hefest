@@ -124,6 +124,8 @@ pub struct AgentsConfig {
     /// Alert when an agent you are not looking at needs you or finishes: a bell and a
     /// desktop notification through the terminal (where it supports them).
     pub notify: bool,
+    /// Agents go on when Hefest is closed, or another folder is opened, until you close them.
+    pub keep_running: bool,
     /// Who writes commit messages when asked: `claude`, `copilot`, or empty for the first of
     /// them that is installed.
     pub commit: String,
@@ -141,6 +143,7 @@ impl Default for AgentsConfig {
             model: String::new(),
             permission_mode: String::new(),
             notify: true,
+            keep_running: true,
             commit: String::new(),
             commit_model: "haiku".into(),
             custom: BTreeMap::new(),
@@ -396,6 +399,7 @@ agents:
   model: ""            # e.g. opus; empty: Claude Code's default
   permission_mode: ""  # default (ask) | acceptEdits | plan | bypassPermissions
   notify: true         # bell + desktop notification when an agent out of sight needs you
+  keep_running: true   # agents go on when Hefest is closed; `hefest agents` lists them
   commit: ""           # who writes commit messages: claude | copilot; empty: the first one found
   commit_model: haiku  # the model Claude Code writes them with; empty: its default
   custom: {}

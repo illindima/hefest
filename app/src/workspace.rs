@@ -15,8 +15,10 @@ use gpui::{
 };
 use hefest_core::AgentStatus;
 use hefest_core::config::{Config, KeymapMode};
-use hefest_core::model::files::FileIndex;
+use hefest_core::model::each::Each;
+use hefest_core::model::files::{FileIndex, Places};
 use hefest_core::model::find::Hit;
+use hefest_core::model::preview::Preview;
 use hefest_core::model::task::What;
 use hefest_core::plugin::Plugins;
 use hefest_core::{Action, Axis, Dir, Node, PaneCommand, PaneId};
@@ -24,6 +26,8 @@ use hefest_editor::syntax::Parsed;
 use hefest_editor::{DocId, SyntaxWorker};
 use hefest_fs::{FsBatch, FsChange, Scans, Watcher};
 use hefest_sys::Paths;
+use hefest_sys::trust::Trusts;
+use hefest_sys::workplaces;
 
 use crate::actions::*;
 use crate::agents::Agents;
@@ -52,7 +56,7 @@ pub enum Msg {
     Lsp(u64, String, hefest_lsp::Event),
     Hits(u64, Vec<Hit>),
     /// The latest line of a fetch, pull, push or clone.
-    Progress(String),
+    Progress(u64, String),
 }
 
 struct Toast {
@@ -61,12 +65,16 @@ struct Toast {
     bad: bool,
 }
 
+/// What a question leads to.
+type Then = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
 pub struct Workspace {
     /// Reads `Msg`s. First, so it is gone before the threads that send them.
     _inbox: Task<()>,
     pub send: mpsc::UnboundedSender<Msg>,
     pub window: AnyWindowHandle,
 
+    /// The open folder: the main one, if others were added to it (`folders`).
     pub root: Option<PathBuf>,
     pub index: FileIndex,
     scans: Scans,
@@ -75,9 +83,9 @@ pub struct Workspace {
     pub recent: Vec<PathBuf>,
     pub config: Config,
     pub plugins: Plugins,
-    /// Whether the folder may run programs of its own; none: not answered.
-    pub trusted: Option<bool>,
-    pub trust_asked: bool,
+    /// Which of the folders may run programs of their own, and which this was asked about.
+    pub trusts: Trusts,
+    pub trust_asked: HashSet<PathBuf>,
     pub paths: Option<Paths>,
 
     pub tree: Node,
@@ -99,7 +107,11 @@ pub struct Workspace {
     pub sidebar_width: f32,
     pub tree_scroll: UniformListScrollHandle,
 
-    pub git: Git,
+    pub git: Each<Git>,
+    /// The file whose repository was shown last because it came to the front.
+    pub followed: Option<PathBuf>,
+    /// Of the open files, whichever repository they are in.
+    pub marks: HashMap<DocId, crate::git::Marks>,
     pub search: Search,
     pub agents: Agents,
     pub brain: BrainState,
@@ -232,8 +244,8 @@ impl Workspace {
             agents: Agents::new(paths.as_ref()),
             config,
             plugins,
-            trusted: None,
-            trust_asked: false,
+            trusts: Trusts::default(),
+            trust_asked: HashSet::new(),
             paths,
             tree: Node::leaf(first),
             groups: HashMap::from([(first, Group::default()), (DOCK, Group::default())]),
@@ -250,7 +262,9 @@ impl Workspace {
             sidebar: true,
             sidebar_width: 300.,
             tree_scroll: UniformListScrollHandle::new(),
-            git: Git::new(theme, cx),
+            git: Each::new(Git::new(PathBuf::new(), theme, cx)),
+            followed: None,
+            marks: HashMap::new(),
             search: Search::new(theme, cx),
             lsp: Lsp::default(),
             started: Started::default(),
@@ -279,6 +293,7 @@ impl Workspace {
         this.follow_settings(window, cx);
         let updates = cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify());
         this.subscriptions.push(updates);
+        this.subscriptions.push(crate::others::observe(cx));
         // What had the keyboard is gone, or was never drawn: no key would work until a click.
         let lost = cx.on_focus_lost(window, |this, window, cx| {
             this.focus_pane(this.focused, window, cx);
@@ -312,12 +327,14 @@ impl Workspace {
             Msg::Fs(batch) => self.on_fs(batch, cx),
             Msg::Lsp(run, server, event) => self.on_lsp(run, server, event, cx),
             Msg::Hits(generation, hits) => self.on_hits(generation, hits, window, cx),
-            Msg::Progress(line) => {
-                // The last lines may come after the end.
-                if self.git.busy.is_some() {
-                    self.git.busy = Some(line);
-                    cx.notify();
-                }
+            Msg::Progress(of, line) => {
+                self.at_repo(of, |this| {
+                    // The last lines may come after the end.
+                    if this.git.busy.is_some() {
+                        this.git.busy = Some(line);
+                    }
+                });
+                cx.notify();
             }
         }
     }
@@ -338,6 +355,13 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// As if the folder was open, without reading or watching it.
+    #[cfg(test)]
+    pub fn be_in(&mut self, dir: &Path) {
+        self.root = Some(dir.to_path_buf());
+        self.index = FileIndex::empty(dir.to_path_buf());
     }
 
     pub fn is_empty(&self) -> bool {
@@ -372,35 +396,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.index = FileIndex::empty(root.clone());
         self.root = Some(root.clone());
-        self.scans = Scans::default();
-        self.trust_asked = false;
-        self.trusted = self.paths.as_ref().and_then(|p| {
-            let file = hefest_sys::trust::file(&p.data_dir);
-            hefest_sys::trust::answer(&file, &root)
-        });
-        self.scan(cx);
-        let (path, of, send) = (root.clone(), root.clone(), self.send.clone());
-        self.job(
-            move || {
-                Watcher::start(&path, move |batch| {
-                    let _ = send.unbounded_send(Msg::Fs(batch));
-                })
-            },
-            move |this, watcher, _, cx| match watcher {
-                _ if this.root.as_ref() != Some(&of) => {}
-                Ok(w) => {
-                    this.watcher = Some(w);
-                    // What came before it watched.
-                    this.scan(cx);
-                }
-                Err(e) => this.warn(format!("Changes on disk will not show: {e}"), cx),
-            },
-            cx,
-        );
-        self.find_repo(root.clone(), cx);
-        self.load_brain(cx);
+        self.trust_asked.clear();
+        let file = self.workplaces_file();
+        let others = file.map(|f| workplaces::others(&f, &root));
+        let places = Places::new(root.clone(), others.unwrap_or_default());
+        let trusts = self.paths.as_ref();
+        let trusts = trusts.map(|p| hefest_sys::trust::file(&p.data_dir));
+        self.trusts = Trusts::of(trusts, places.all().iter().map(|p| p.path.as_path()));
+        if places.many() {
+            let names = places.all().iter().map(|p| p.name.clone());
+            self.open_folders.extend(names);
+        }
+        self.watch(places, cx);
+        self.find_repos(cx);
         // A folder opened only for one of its files keeps the state it had.
         if restore {
             self.remember(root, cx);
@@ -413,14 +422,217 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Reads and watches these folders from now on.
+    fn watch(&mut self, places: Places, cx: &mut Context<Self>) {
+        self.index = FileIndex::of(places.clone());
+        self.scans = Scans::default();
+        self.watcher = None;
+        self.scan(cx);
+        self.load_brain(cx);
+        // Its threads would wake a test's window.
+        if cfg!(test) {
+            return;
+        }
+        let (of, send) = (places.clone(), self.send.clone());
+        self.job(
+            move || {
+                Watcher::start(&places, move |batch| {
+                    let _ = send.unbounded_send(Msg::Fs(batch));
+                })
+            },
+            move |this, watcher, _, cx| match watcher {
+                _ if *this.index.places() != of => {}
+                Ok(w) => {
+                    this.watcher = Some(w);
+                    // What came before it watched.
+                    this.scan(cx);
+                }
+                Err(e) => this.warn(format!("Changes on disk will not show: {e}"), cx),
+            },
+            cx,
+        );
+    }
+
+    /// The open folders, the main one first.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        if self.root.is_none() {
+            return Vec::new();
+        }
+        let all = self.index.places().all().iter();
+        all.map(|p| p.path.clone()).collect()
+    }
+
+    /// The folder the file in front is in, else the main one.
+    pub fn folder_here(&self, cx: &App) -> Option<PathBuf> {
+        let main = self.root.clone()?;
+        let place = self.file_in_front(cx);
+        let place = place.and_then(|p| Some(self.index.places().of(&p)?.path.clone()));
+        Some(place.unwrap_or(main))
+    }
+
+    fn workplaces_file(&self) -> Option<PathBuf> {
+        let paths = self.paths.as_ref();
+        paths.map(|p| workplaces::file(&p.data_dir))
+    }
+
+    /// Opens another folder with those that are open.
+    pub fn add_folder(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if self.root.is_none() {
+            return self.open(&path, window, cx);
+        }
+        let before = self.index.places().clone();
+        if let Some(place) = before.of(&path) {
+            let said = match place.path == path {
+                true => format!("{} is open already", place.name),
+                false => format!("That is in {}, which is open", place.name),
+            };
+            return self.say(said, cx);
+        }
+        if before.all().iter().any(|p| p.path.starts_with(&path)) {
+            let said = "That folder has an open one inside. Open it in a window of its own";
+            return self.warn(said.into(), cx);
+        }
+        let others = before.all()[1..].iter().map(|p| p.path.clone());
+        let others: Vec<PathBuf> = others.chain([path.clone()]).collect();
+        let known = self.paths.as_ref();
+        let known = known.map(|p| hefest_sys::trust::file(&p.data_dir));
+        if let Some(yes) = known.and_then(|f| hefest_sys::trust::answer(&f, &path)) {
+            // It was said before, and is kept already.
+            let _ = self.trusts.say(&path, yes);
+        }
+        self.set_places(Places::new(before.main().to_path_buf(), others), cx);
+        self.find_repo_of(&path, cx);
+        self.retitle(window, cx);
+        self.say(
+            format!("Open together: {}", self.index.places().title()),
+            cx,
+        );
+        if self.trusts.answer(&path).is_none() {
+            self.ask_trust(path, window, cx);
+        }
+    }
+
+    /// Folders that were added to this one elsewhere, as by `hefest ui web api`.
+    pub fn add_kept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(root), Some(file)) = (self.root.clone(), self.workplaces_file()) else {
+            return;
+        };
+        let here = self.folders();
+        let new = workplaces::others(&file, &root).into_iter();
+        for folder in new.filter(|f| !here.contains(f)).collect::<Vec<_>>() {
+            self.add_folder(&folder, window, cx);
+        }
+    }
+
+    /// Takes a folder out of the workplace; nothing happens to its files.
+    pub fn remove_folder(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let places = self.index.places().clone();
+        let dirty = self.unsaved(cx).into_iter().find_map(|e| {
+            let doc = e.read(cx).doc();
+            let inside = doc.path.as_ref().is_some_and(|p| p.starts_with(path));
+            inside.then(|| doc.display_name())
+        });
+        if let Some(name) = dirty {
+            let said = format!("{name} has unsaved changes. Save or close it first");
+            return self.warn(said, cx);
+        }
+        let others = places.all()[1..].iter().map(|p| p.path.clone());
+        let others: Vec<PathBuf> = others.filter(|p| p != path).collect();
+        if others.len() + 1 == places.all().len() {
+            return;
+        }
+        self.set_places(Places::new(places.main().to_path_buf(), others), cx);
+        self.forget_repo_of(path, cx);
+        // Its servers have nothing left to do.
+        self.restart_lsp(cx);
+        self.retitle(window, cx);
+        self.say(format!("Open now: {}", self.index.places().title()), cx);
+    }
+
+    fn set_places(&mut self, places: Places, cx: &mut Context<Self>) {
+        if let Some(file) = self.workplaces_file() {
+            let others = places.all()[1..].iter().map(|p| p.path.clone());
+            let others: Vec<PathBuf> = others.collect();
+            if let Err(e) = workplaces::keep(&file, places.main(), &others) {
+                self.warn(format!("Only until this window closes: {e}"), cx);
+            }
+        }
+        // What is found or unfolded is called differently now.
+        self.stop_search();
+        let before = self.index.places().clone();
+        let folders = std::mem::take(&mut self.open_folders);
+        let folders = folders.iter().filter_map(|f| places.renamed(&before, f));
+        self.open_folders = folders.collect();
+        if places.many() {
+            let new = places.all().iter();
+            let new = new.filter(|p| !before.many() || !before.all().contains(p));
+            self.open_folders.extend(new.map(|p| p.name.clone()));
+        }
+        self.watch(places, cx);
+        self.search_soon(cx);
+    }
+
+    /// Chooses folders to open with this one.
+    pub fn choose_more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                for path in paths {
+                    this.add_folder(&path, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The ways to take a folder out again: all but the main one.
+    pub fn removals(&self) -> Vec<Choice> {
+        let added = self.index.places().all().iter().skip(1);
+        let one = |p: &hefest_core::model::files::Place| {
+            let path = p.path.clone();
+            Choice::new(
+                "close",
+                format!("Take {} out", p.name),
+                move |w, window, cx| {
+                    w.remove_folder(&path, window, cx);
+                },
+            )
+        };
+        added.map(one).collect()
+    }
+
+    fn pick_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choices = self.removals();
+        if choices.is_empty() {
+            let said = "Only one folder is open here. “Workplace: Add a folder…” adds another";
+            return self.say(said.into(), cx);
+        }
+        self.open_picker(
+            "Take which folder out? Its files stay",
+            Source::Choices(choices),
+            window,
+            cx,
+        );
+    }
+
     fn scan(&mut self, cx: &mut Context<Self>) {
-        if let Some(root) = self.root.clone() {
+        if self.root.is_some() {
+            let places = self.index.places().clone();
             self.scans.begin();
             self.job(
-                move || hefest_fs::scan(&root),
+                move || hefest_fs::scan(&places),
                 |this, index, _, cx| {
-                    // Another folder may be open by now.
-                    if this.root.as_deref() != Some(index.root()) {
+                    // Other folders may be open by now.
+                    if this.index.places() != index.places() {
                         return;
                     }
                     this.index.replace_all(index);
@@ -435,7 +647,7 @@ impl Workspace {
     }
 
     pub fn relist(&mut self, cx: &mut Context<Self>) {
-        self.rows = tree::rows(self.index.files(), &self.open_folders);
+        self.rows = tree::rows(self.index.places(), self.index.files(), &self.open_folders);
         cx.notify();
     }
 
@@ -457,15 +669,21 @@ impl Workspace {
         self.scans.changed(&changes);
         let before = self.index.version();
         let mut notes = false;
+        let places = self.index.places().clone();
+        let of_notes = |rel: &str| {
+            let inner = places.split(rel).map_or(rel, |(_, inner)| inner);
+            inner.starts_with(".hefest/brain")
+        };
         for change in changes {
             match change {
                 FsChange::File(rel) => {
-                    notes |= rel.starts_with(".hefest/brain/");
+                    notes |= of_notes(&rel);
                     self.reload(&self.index.abs(&rel), cx);
+                    self.preview_changes(&self.index.abs(&rel), cx);
                     self.index.insert(rel);
                 }
                 FsChange::Removed(rel) => {
-                    notes |= rel.starts_with(".hefest/brain");
+                    notes |= of_notes(&rel);
                     self.index.remove(&rel);
                 }
                 FsChange::Dir(_) => self.scan(cx),
@@ -536,12 +754,16 @@ impl Workspace {
         self.toast(text, true, cx);
     }
 
-    /// Asks whether the folder may run programs of its own.
-    pub fn ask_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
-            return self.say("Open a folder first".into(), cx);
-        };
-        self.trust_asked = true;
+    fn ask_trust_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.folder_here(cx) {
+            Some(folder) => self.ask_trust(folder, window, cx),
+            None => self.say("Open a folder first".into(), cx),
+        }
+    }
+
+    /// Asks whether one of the open folders may run programs of its own.
+    pub fn ask_trust(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.trust_asked.insert(root.clone());
         let name = root.file_name().unwrap_or(root.as_os_str());
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -563,15 +785,12 @@ impl Workspace {
     }
 
     fn set_trust(&mut self, root: &Path, yes: bool, cx: &mut Context<Self>) {
-        if self.root.as_deref() != Some(root) {
+        if !self.folders().iter().any(|f| f == root) {
             return;
         }
-        self.trusted = Some(yes);
-        let file = self.paths.as_ref();
-        let file = file.map(|p| hefest_sys::trust::file(&p.data_dir));
-        let kept = file.map_or(Ok(()), |f| hefest_sys::trust::keep(&f, root, yes));
+        let kept = self.trusts.say(root, yes);
         self.restart_lsp(cx);
-        self.find_repo(root.to_path_buf(), cx);
+        self.find_repo_of(root, cx);
         match kept {
             Err(e) => self.warn(format!("Only until this window closes: {e}"), cx),
             Ok(()) if yes => self.say("This folder is trusted".into(), cx),
@@ -593,17 +812,38 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Done to the repository that this is asked about.
+        let of = self.asked_of();
+        let then = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.answered(of, |this| then(this, window, cx));
+        };
+        self.ask(question, detail, vec![(yes, Box::new(then))], window, cx);
+    }
+
+    /// Asks which of these to do, or nothing.
+    fn ask(
+        &self,
+        question: &str,
+        detail: &str,
+        mut then: Vec<(&str, Then)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The system's own dialog, which a script cannot press.
         #[cfg(feature = "drive")]
         if crate::drive::says_yes(question, detail) {
-            cx.defer_in(window, then);
+            cx.defer_in(window, then.remove(0).1);
             return;
         }
-        let answers = [yes, "Cancel"];
+        let answers = then.iter().map(|t| t.0).chain(["Cancel"]);
+        let answers: Vec<&str> = answers.collect();
         let answer = window.prompt(PromptLevel::Warning, question, Some(detail), &answers, cx);
+        let mut then: Vec<Then> = then.drain(..).map(|t| t.1).collect();
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update_in(cx, then);
+            if let Ok(i) = answer.await
+                && i < then.len()
+            {
+                let _ = this.update_in(cx, then.swap_remove(i));
             }
         })
         .detach();
@@ -652,12 +892,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What is chosen is done to the repository that is worked on now.
+        let of = self.asked_of();
         // One picker may lead to another: focus still goes back to where it all began.
         let back = match self.picker.take() {
             Some((_, _, back)) => back,
             None => window.focused(cx),
         };
-        let events = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
+        let events = cx.subscribe_in(&picker, window, move |this, _, event, window, cx| {
             if let PickerEvent::Peek(text) = event {
                 return this.peek(text.clone(), cx);
             }
@@ -665,7 +907,9 @@ impl Workspace {
             this.close_picker(window, cx);
             match event {
                 PickerEvent::Close | PickerEvent::Peek(_) => {}
-                PickerEvent::Run(run) => run(this, window, cx),
+                PickerEvent::Run(run) => {
+                    this.answered(of, |this| run(this, window, cx));
+                }
                 PickerEvent::Open(rel, line) => {
                     this.push_nav(cx);
                     let path = this.index.abs(rel);
@@ -690,7 +934,9 @@ impl Workspace {
                         });
                     }
                 }
-                PickerEvent::Text(answer, text) => answer(text.clone(), this, window, cx),
+                PickerEvent::Text(answer, text) => {
+                    this.answered(of, |this| answer(text.clone(), this, window, cx));
+                }
             }
         });
         window.focus(&picker.focus_handle(cx), cx);
@@ -744,22 +990,35 @@ impl Workspace {
 
     // ---- editors -----------------------------------------------------------------------
 
-    pub fn retitle(&self, window: &mut Window, cx: &App) {
-        let folder = self
-            .root
-            .as_ref()
-            .and_then(|r| r.file_name())
-            .map(|n| n.to_string_lossy().into_owned());
+    /// The window's title follows what is in front, and so does the repository that is shown.
+    pub fn retitle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_repo(cx);
+        let folder = self.project();
         let editor = self.editor().map(|e| e.read(cx));
-        let file = editor.map(|e| e.doc().display_name());
+        let shown = self.file_in_front(cx);
+        let name = shown.as_ref().and_then(|p| p.file_name());
+        let name = name.map(|n| n.to_string_lossy().into_owned());
+        let file = name.or_else(|| editor.map(|e| e.doc().display_name()));
         let title: Vec<String> = [file, folder].into_iter().flatten().collect();
         let title = title.join(" — ");
         window.set_window_title(if title.is_empty() { "Hefest" } else { &title });
-        window.set_document_path(editor.and_then(|e| e.path()).map(PathBuf::as_path));
+        window.set_document_path(shown.as_deref());
         window.set_window_edited(!self.unsaved(cx).is_empty());
     }
 
+    /// Opens a file as what it is: a picture as a picture, all else as text.
     pub fn open_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if !Preview::of(path).is_some_and(Preview::comes_first) {
+            return self.open_text(path, window, cx);
+        }
+        if let Some(open) = self.preview_of(path, cx) {
+            return self.show(&open, window, cx);
+        }
+        let pane = self.main_pane();
+        self.open_preview_in(path, pane, window, cx);
+    }
+
+    pub fn open_text(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let is_it = |i: &&Item| match i {
             Item::Editor(e) => e.read(cx).path().is_some_and(|p| p == path),
             _ => false,
@@ -873,6 +1132,9 @@ impl Workspace {
                 e.update(cx, |e, cx| e.follow(cx));
             }
         }
+        if let Some(path) = editor.read(cx).path().cloned() {
+            self.preview_edits(&path, cx);
+        }
         self.sync_lsp(cx);
         self.tune_typing(editor, cx);
         self.mark_changes(editor, cx);
@@ -973,14 +1235,33 @@ impl Workspace {
             [one] => format!("Stop “{one}”?"),
             many => format!("Stop {} agents?", many.len()),
         };
-        self.confirm(
-            &question,
-            "It has not finished. Closing its tab ends its program.",
+        let agent = |i: &Item| match i {
+            Item::Terminal(v) => self.agents.of(v).filter(|a| a.stays()).map(|a| a.id),
+            _ => None,
+        };
+        let agents: Vec<u64> = items.iter().filter_map(agent).collect();
+        let stop = items.clone();
+        let mut then = vec![(
             "Stop and Close",
-            move |this, window, cx| this.close_idle(items, window, cx),
-            window,
-            cx,
-        );
+            Box::new(
+                move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.close_idle(stop, window, cx);
+                },
+            ) as Then,
+        )];
+        if agents.len() == busy.len() {
+            let leave = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                for id in agents {
+                    this.leave_agent(id, window, cx);
+                }
+                let open: Vec<Item> = this.items().cloned().collect();
+                let left = items.into_iter().filter(|i| open.contains(i));
+                this.close_idle(left.collect(), window, cx);
+            };
+            then.push(("Leave in the Background", Box::new(leave)));
+        }
+        let detail = "It has not finished. Closing its tab ends its program.";
+        self.ask(&question, detail, then, window, cx);
     }
 
     /// The name of the agent in a tab, if it is in the middle of something.
@@ -1021,14 +1302,15 @@ impl Workspace {
                 let id = e.read(cx).doc().id;
                 if self.views(id, cx).len() <= 1 {
                     self.worker.forget(id);
-                    self.git.forget(id);
+                    self.marks.remove(&id);
                 }
             }
             Item::Terminal(v) => {
+                self.end_agent(v, cx);
                 self.agents.forget(v);
                 self.tell_board(cx);
             }
-            Item::Diff(_) | Item::Log(_) | Item::Board(_) => {}
+            Item::Diff(_) | Item::Log(_) | Item::Board(_) | Item::Preview(_) => {}
         }
     }
 
@@ -1076,8 +1358,8 @@ impl Workspace {
     }
 
     fn new_terminal_in(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let home = self.home();
-        self.shell_in(home, pane, window, cx);
+        let folder = self.folder_here(cx).unwrap_or_else(|| self.home());
+        self.shell_in(folder, pane, window, cx);
     }
 
     pub fn terminal_in(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -1103,7 +1385,8 @@ impl Workspace {
             .map(|p| {
                 let program = p.program.display().to_string();
                 Choice::new("terminal", p.name.clone(), move |this, window, cx| {
-                    let spawn = terminal_view::shell(Some(p.clone()), this.home());
+                    let folder = this.folder_here(cx).unwrap_or_else(|| this.home());
+                    let spawn = terminal_view::shell(Some(p.clone()), folder);
                     this.add_terminal(spawn, DOCK, window, cx);
                 })
                 .detail(program)
@@ -1257,7 +1540,9 @@ impl Workspace {
 
     fn draw_status(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let place = self.editor().map(|e| {
+        // A preview has no line and column.
+        let editor = self.editor().filter(|_| !self.on_preview());
+        let place = editor.map(|e| {
             let e = e.read(cx);
             let (line, col) = e.place();
             let mut parts = vec![format!("Ln {}, Col {}", line + 1, col + 1)];
@@ -1303,14 +1588,21 @@ impl Workspace {
                     .overflow_hidden()
                     .children(self.draw_path(cx)),
             )
-            .children(self.git.busy.clone().map(|b| {
-                item("busy")
-                    .max_w(px(360.))
-                    .tooltip(tip("Click to stop", "", t))
-                    .child(small("refresh", t.ember))
-                    .child(div().truncate().child(b))
-                    .on_click(cx.listener(|this, _, _, _| this.git.stop()))
-            }))
+            .children(
+                self.git
+                    .iter()
+                    .find_map(|(id, g)| Some((id, g.busy.clone()?)))
+                    .map(|(of, b)| {
+                        item("busy")
+                            .max_w(px(360.))
+                            .tooltip(tip("Click to stop", "", t))
+                            .child(small("refresh", t.ember))
+                            .child(div().truncate().child(b))
+                            .on_click(cx.listener(move |this, _, _, _| {
+                                this.at_repo(of, |this| this.git.stop());
+                            }))
+                    }),
+            )
             .when(errors + warnings > 0, |d| {
                 d.child(
                     item("problems")
@@ -1454,6 +1746,8 @@ impl Render for Workspace {
             ShowHelp => |this, w, cx| this.show_help(w, cx);
             ShowGit => |this, w, cx| this.show_section(Section::Git, w, cx);
             ShowAgents => |this, w, cx| this.show_section(Section::Agents, w, cx);
+            NextAgent => |this, w, cx| this.show_waiting(w, cx);
+            PastConversations => |this, w, cx| this.pick_past(w, cx);
             ShowBrain => |this, w, cx| this.show_section(Section::Brain, w, cx);
             NewTerminal => |this, w, cx| this.new_terminal(w, cx);
             NextTab => |this, w, cx| this.step(1, w, cx);
@@ -1461,6 +1755,7 @@ impl Render for Workspace {
             SplitRight => |this, w, cx| this.split(Axis::Horizontal, w, cx);
             SplitDown => |this, w, cx| this.split(Axis::Vertical, w, cx);
             ClosePane => |this, w, cx| this.close_pane(w, cx);
+            TogglePreview => |this, w, cx| this.toggle_preview(w, cx);
             ZoomPane => |this, _w, cx| { this.zoomed = !this.zoomed; cx.notify() };
             FocusLeft => |this, w, cx| this.focus_dir(Dir::Left, w, cx);
             FocusRight => |this, w, cx| this.focus_dir(Dir::Right, w, cx);
@@ -1506,7 +1801,9 @@ impl Render for Workspace {
             CloneRepo => |this, w, cx| this.clone_repo(w, cx);
             RefreshGit => |this, _w, cx| this.refresh_git(cx);
             Blame => |this, _w, cx| this.toggle_blame(cx);
-            TrustFolder => |this, w, cx| this.ask_trust(w, cx);
+            TrustFolder => |this, w, cx| this.ask_trust_here(w, cx);
+            AddFolder => |this, w, cx| this.choose_more(w, cx);
+            RemoveFolder => |this, w, cx| this.pick_removal(w, cx);
             OpenSetup => |this, w, cx| this.open_setup(true, w, cx);
             CreateSetup => |this, w, cx| this.create_setup(w, cx);
         );
@@ -1674,6 +1971,42 @@ mod tests {
         cx.simulate_prompt_answer("Don't Save");
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(file).unwrap(), "one\n");
+    }
+
+    #[gpui::test]
+    fn files_open_as_what_they_are_and_a_text_beside_its_preview(cx: &mut TestAppContext) {
+        let (view, file) = edited("preview", cx);
+        let (text, picture) = (file.with_file_name("b.md"), file.with_file_name("c.png"));
+        std::fs::write(&text, "# One\n\n[two](#two)\n\n## Two\n").unwrap();
+        std::fs::write(&picture, "").unwrap();
+        let mut cx = window(cx);
+        view.update_in(&mut cx, |w, window, cx| w.open_file(&picture, window, cx));
+        cx.run_until_parked();
+        view.read_with(&cx, |w, cx| {
+            assert!(matches!(w.current(), Some(Item::Preview(_))));
+            assert_eq!(w.file_in_front(cx), Some(picture.clone()));
+        });
+        view.update_in(&mut cx, |w, window, cx| w.open_file(&text, window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-shift-v");
+        cx.run_until_parked();
+        let blocks = |w: &Workspace, cx: &App| match w.preview_of(&text, cx) {
+            Some(Item::Preview(p)) => p.read(cx).doc.blocks.len(),
+            _ => panic!("no preview"),
+        };
+        view.read_with(&cx, |w, cx| {
+            assert_eq!(w.tree.leaves().len(), 2);
+            assert!(matches!(w.current(), Some(Item::Preview(_))));
+            assert_eq!(blocks(w, cx), 3);
+        });
+        // Back to the text. The preview follows what is typed.
+        cx.simulate_keystrokes("cmd-shift-v");
+        cx.simulate_input("New\n\n");
+        cx.run_until_parked();
+        view.read_with(&cx, |w, cx| {
+            assert!(matches!(w.current(), Some(Item::Editor(_))));
+            assert_eq!(blocks(w, cx), 4);
+        });
     }
 
     #[gpui::test]
@@ -2022,7 +2355,7 @@ mod tests {
         ] {
             std::fs::write(dir.join(".hefest.yaml"), setup).unwrap();
             view.update_in(cx, |w, window, cx| {
-                w.root = Some(dir.clone());
+                w.be_in(&dir);
                 w.open_setup(true, window, cx);
             });
             let (_, detail) = cx.pending_prompt().unwrap();
@@ -2046,7 +2379,7 @@ mod tests {
         let fake = hefest_lsp::fake::Server::start(|_, _| Vec::new());
         let seen = fake.clone();
         view.update_in(cx, |w, window, cx| {
-            w.root = Some(dir.clone());
+            w.be_in(&dir);
             w.lsp.fake = Some(fake);
             w.open_file(&dir.join("a.ts"), window, cx);
         });
@@ -2058,14 +2391,15 @@ mod tests {
             cx.run_until_parked();
         }
         assert!(cx.has_pending_prompt());
-        assert!(view.read_with(cx, |w, _| w.lsp.held && w.trusted.is_none()));
+        let answer = |w: &Workspace| w.trusts.answer(&dir);
+        assert!(view.read_with(cx, |w, _| w.lsp.held.contains(&dir) && answer(w).is_none()));
         assert!(seen.methods().is_empty(), "nothing runs before the answer");
         cx.simulate_prompt_answer("Don’t Trust");
         cx.run_until_parked();
-        assert_eq!(view.read_with(cx, |w, _| w.trusted), Some(false));
+        assert_eq!(view.read_with(cx, |w, _| answer(w)), Some(false));
         assert!(!cx.has_pending_prompt() && seen.methods().is_empty());
         // Asked for again from the commands.
-        view.update_in(cx, |w, window, cx| w.ask_trust(window, cx));
+        view.update_in(cx, |w, window, cx| w.ask_trust_here(window, cx));
         cx.simulate_prompt_answer("Trust");
         for _ in 0..200 {
             cx.run_until_parked();
@@ -2143,9 +2477,9 @@ mod tests {
             _ => None,
         });
         view.update_in(cx, |w, window, cx| {
-            w.root = Some(dir.clone());
+            w.be_in(&dir);
             w.lsp.fake = Some(fake);
-            w.trusted = Some(true);
+            w.trusts.say(&dir, true).unwrap();
             w.config.editor.format_on_save = true;
             w.open_file(&dir.join("a.ts"), window, cx);
         });
@@ -2268,9 +2602,9 @@ mod tests {
             _ => None,
         });
         view.update_in(cx, |w, window, cx| {
-            w.root = Some(dir.clone());
+            w.be_in(&dir);
             w.lsp.fake = Some(fake);
-            w.trusted = Some(true);
+            w.trusts.say(&dir, true).unwrap();
             w.open_file(&dir.join("a.ts"), window, cx);
         });
         let text = |w: &Workspace, cx: &App| w.editor().unwrap().read(cx).doc().text().to_string();
@@ -2349,7 +2683,9 @@ mod tests {
         }
         let code = "namespace N;\nclass C {\n  [Fact] void M() { }\n}\n";
         std::fs::write(dir.join("T/C.cs"), code).unwrap();
-        view.update_in(cx, |w, _, _| w.index = hefest_fs::index::scan(&dir));
+        view.update_in(cx, |w, _, _| {
+            w.index = hefest_fs::scan(&Places::one(dir.clone()))
+        });
         let choices = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             view.read_with(cx, |w, cx| {
@@ -2391,7 +2727,9 @@ mod tests {
         std::fs::write(dir.join("b.txt"), "zero\n  the anvil rings\n").unwrap();
         // Has the letters in its name, but not the word.
         std::fs::write(dir.join("a-n-v-i-l.txt"), "").unwrap();
-        view.update_in(&mut cx, |w, _, _| w.index = hefest_fs::index::scan(dir));
+        view.update_in(&mut cx, |w, _, _| {
+            w.index = hefest_fs::scan(&Places::one(dir.into()))
+        });
         cx.simulate_modifiers_change(gpui::Modifiers::shift());
         cx.simulate_modifiers_change(gpui::Modifiers::default());
         cx.simulate_modifiers_change(gpui::Modifiers::shift());
@@ -2477,5 +2815,193 @@ mod tests {
             assert!(w.search.popup.is_some());
             assert_eq!(w.search.input.read(cx).text(), "one");
         });
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let id = ["-c", "user.name=T", "-c", "user.email=t@t"];
+        let out = std::process::Command::new("git")
+            .args(id)
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// `web` and `api`, each with a commit and a change, and `docs`, which is no repository.
+    fn repos(dir: &Path) -> [PathBuf; 3] {
+        let dir = dir.canonicalize().unwrap();
+        let all = ["web", "api", "docs"].map(|n| dir.join(n));
+        for (path, name) in all.iter().zip(["web", "api", "docs"]) {
+            std::fs::create_dir(path).unwrap();
+            std::fs::write(path.join("a.rs"), format!("fn of_{name}() {{}}\n")).unwrap();
+            if name != "docs" {
+                git(path, &["init", "-q", "-b", name]);
+                git(path, &["config", "user.name", "T"]);
+                git(path, &["config", "user.email", "t@t"]);
+                git(path, &["add", "."]);
+                git(path, &["commit", "-qm", &format!("Begin {name}")]);
+                std::fs::write(path.join("new.rs"), "fn main() { of_api(); }\n").unwrap();
+            }
+        }
+        all
+    }
+
+    fn opened(dir: &Path, folder: &Path, cx: &mut TestAppContext) -> Entity<Workspace> {
+        cx.update(crate::actions::bind);
+        let paths = Paths {
+            config_dir: dir.join("config"),
+            data_dir: dir.join("data"),
+            state_dir: dir.join("state"),
+            brain_dir: dir.join("brain"),
+        };
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut w = Workspace::new(None, window, cx);
+            w.paths = Some(paths);
+            w.open_folder(folder.to_path_buf(), false, window, cx);
+            w
+        });
+        cx.run_until_parked();
+        view
+    }
+
+    fn labels(w: &Workspace) -> Vec<String> {
+        let label = |g: &Git| g.status.as_ref().map(|s| s.head.label());
+        w.repos().filter_map(|(_, g)| label(g)).collect()
+    }
+
+    #[gpui::test]
+    fn two_repositories_in_one_window(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [web, api, _] = repos(dir.path());
+        let view = opened(dir.path(), &web, cx);
+        let cx = &mut window(cx);
+        let rows = |w: &Workspace| w.rows.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        view.read_with(cx, |w, _| assert_eq!(rows(w), ["a.rs", "new.rs"]));
+        view.update_in(cx, |w, window, cx| {
+            w.trusts.say(&web, true).unwrap();
+            w.find_repo_of(&web, cx);
+            w.add_folder(&api, window, cx);
+        });
+        assert!(cx.pending_prompt().unwrap().0.contains("api"));
+        cx.simulate_prompt_answer("Trust");
+        cx.run_until_parked();
+        view.read_with(cx, |w, _| {
+            let all = [
+                "web",
+                "web/a.rs",
+                "web/new.rs",
+                "api",
+                "api/a.rs",
+                "api/new.rs",
+            ];
+            assert_eq!(rows(w), all);
+            assert_eq!(w.project().as_deref(), Some("web + api"));
+            assert_eq!(labels(w), ["web", "api"]);
+            assert_eq!(w.branch_label().as_deref(), Some("web"));
+            for new in ["web/new.rs", "api/new.rs"] {
+                assert!(w.change_of(new).is_some(), "{new}");
+            }
+        });
+        // A name in one is defined in the other.
+        let from = web.join("new.rs");
+        view.update_in(cx, |w, window, cx| {
+            w.open_file(&from, window, cx);
+            w.search_definition("of_api".into(), (from.clone(), 0, 14), cx);
+        });
+        wait_for(&view, "the definition", cx, &|w, cx| {
+            w.file_in_front(cx) == Some(api.join("a.rs"))
+        });
+        // The repository follows the file, and what is done stays with it.
+        view.update_in(cx, |w, window, cx| {
+            assert_eq!(w.branch_label().as_deref(), Some("api"));
+            w.show_section(Section::Git, window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Add main");
+        view.update_in(cx, |w, window, cx| w.commit(window, cx));
+        cx.run_until_parked();
+        assert_eq!(git(&api, &["log", "-1", "--format=%s"]).trim(), "Add main");
+        assert_eq!(git(&web, &["log", "-1", "--format=%s"]).trim(), "Begin web");
+        view.read_with(cx, |w, _| {
+            assert!(w.change_of("api/new.rs").is_none());
+            assert!(w.change_of("web/new.rs").is_some());
+        });
+        // Clicked: the other one is shown, with a message of its own.
+        let tab = cx.debug_bounds("repo-web").unwrap().center();
+        cx.simulate_click(tab, gpui::Modifiers::default());
+        view.read_with(cx, |w, _| {
+            assert_eq!(w.branch_label().as_deref(), Some("web"))
+        });
+        cx.run_until_parked();
+        // A question about one is still about it when another one is shown.
+        let ids: Vec<u64> = view.read_with(cx, |w, _| w.repos().map(|r| r.0).collect());
+        view.update_in(cx, |w, window, cx| {
+            w.new_branch(window, cx);
+            w.show_repo(ids[1], cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("topic");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |w, _| assert_eq!(labels(w), ["topic", "api"]));
+    }
+
+    #[gpui::test]
+    fn a_change_and_who_wrote_it_are_of_its_repository(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [web, api, docs] = repos(dir.path());
+        std::fs::write(api.join("a.rs"), "fn of_api() { 1; }\n").unwrap();
+        let list = workplaces::file(&dir.path().join("data"));
+        workplaces::keep(&list, &web, &[docs.clone(), api.clone()]).unwrap();
+        let view = opened(dir.path(), &web, cx);
+        let cx = &mut window(cx);
+        cx.run_until_parked();
+        view.read_with(cx, |w, _| {
+            assert_eq!(w.folders(), [web.clone(), docs.clone(), api.clone()]);
+            assert_eq!(labels(w), ["web", "api"], "a folder without one has no tab");
+        });
+        view.update_in(cx, |w, window, cx| {
+            w.open_file(&api.join("a.rs"), window, cx)
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |w, _, cx| w.toggle_blame(cx));
+        wait_for(&view, "who wrote it", cx, &|w, cx| {
+            let e = w.editor().unwrap().read(cx);
+            e.blame.is_some() && !e.marks.is_empty()
+        });
+        let ids: Vec<u64> = view.read_with(cx, |w, _| w.repos().map(|r| r.0).collect());
+        view.update_in(cx, |w, window, cx| {
+            let target = hefest_core::DiffTarget::File {
+                path: "a.rs".into(),
+                staged: false,
+            };
+            w.at_repo(ids[1], |w| w.open_diff(target, window, cx));
+            w.show_repo(ids[0], cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |w, cx| {
+            let Some(Item::Diff(d)) = w.current() else {
+                panic!("no diff");
+            };
+            assert_eq!(d.read(cx).repo, ids[1]);
+            assert_eq!(w.path_of_diff(d.read(cx), "a.rs"), "api/a.rs");
+            let far = api.join("a.rs").display().to_string();
+            assert_eq!(w.mention_of_diff(d.read(cx), "a.rs"), far);
+        });
+        // Taken out: it is gone here, its files are not, and it stays out.
+        view.update_in(cx, |w, window, cx| {
+            w.remove_folder(&api, window, cx);
+            assert_eq!(w.folders(), [web.clone(), docs.clone()]);
+            w.remove_folder(&docs, window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |w, _| {
+            assert_eq!(labels(w), ["web"]);
+            assert_eq!(w.rows[0].path, "a.rs");
+        });
+        assert!(api.join("a.rs").exists());
+        assert!(workplaces::others(&list, &web).is_empty());
     }
 }

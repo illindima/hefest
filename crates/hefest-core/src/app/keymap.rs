@@ -101,6 +101,9 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("ctrl+] c", "agent.copilot"),
     ("ctrl+] o", "agents.open"),
     ("ctrl+] s", "agent.attach"),
+    ("ctrl+] i", "agents.next"),
+    ("ctrl+] r", "agents.history"),
+    ("ctrl+] d", "agent.leave"),
     // The main views, by the same letters as their own keys.
     ("ctrl+] t", "terminal.new"),
     ("ctrl+] g", "git.open"),
@@ -108,6 +111,7 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("ctrl+] e", "filetree.toggle"),
     ("ctrl+] b", "brain.open"),
     ("ctrl+] f", "file.find"),
+    ("ctrl+] v", "file.preview"),
     ("ctrl+] p", "palette.open"),
     ("ctrl+] ?", "help.open"),
     ("ctrl+] [", "terminal.copy_mode"),

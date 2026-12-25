@@ -21,6 +21,8 @@ pub struct LogPane {
     graph: Vec<String>,
     builder: GraphBuilder,
     all: bool,
+    /// The repository whose history this is.
+    repo: Option<u64>,
     loading: bool,
     end: bool,
     /// Asked for the first page.
@@ -50,6 +52,7 @@ impl LogPane {
     fn reset(&mut self) -> PaneOutcome {
         *self = Self {
             all: self.all,
+            repo: self.repo,
             started: true,
             ..Self::default()
         };
@@ -239,7 +242,11 @@ impl Pane for LogPane {
     fn on_message(&mut self, msg: PaneMsg) -> PaneOutcome {
         match msg {
             // The first status message means the repository is known: load history.
-            PaneMsg::GitStatus(Some(_)) if !self.started => {
+            PaneMsg::GitStatus(Some(info)) if self.repo != Some(info.repo) => {
+                // Or another one is shown.
+                if self.repo.replace(info.repo).is_some() {
+                    return self.reset();
+                }
                 self.started = true;
                 return self.load_more().unwrap_or(PaneOutcome::Consumed);
             }

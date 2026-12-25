@@ -23,6 +23,8 @@ pub struct LogView {
     commits: Vec<Commit>,
     graph: Vec<String>,
     builder: GraphBuilder,
+    /// The repository it is of (`Each`).
+    pub repo: u64,
     /// Every branch, not only this one.
     pub all: bool,
     loading: bool,
@@ -42,11 +44,12 @@ impl Focusable for LogView {
 }
 
 impl LogView {
-    pub fn new(theme: Theme, cx: &mut Context<Self>) -> Self {
+    pub fn new(repo: u64, theme: Theme, cx: &mut Context<Self>) -> Self {
         Self {
             commits: Vec::new(),
             graph: Vec::new(),
             builder: GraphBuilder::new(),
+            repo,
             all: false,
             loading: false,
             end: false,
@@ -60,6 +63,15 @@ impl LogView {
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
+    }
+
+    /// Shows the history of this repository from now on.
+    pub fn of(&mut self, repo: u64, cx: &mut Context<Self>) {
+        if self.repo != repo {
+            self.repo = repo;
+            self.selected = 0;
+            self.reload(cx);
+        }
     }
 
     /// Starts over from the newest commit.

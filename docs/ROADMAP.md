@@ -347,6 +347,18 @@ is delete-word in shells and Claude Code). One leader replaces them.
 - Fixed: text pasted into a prompt went to the pane behind it, and closed agents stayed in the
   overview until the next one was started.
 
+## 0.8.0: agents that stay, previews, several repositories (2026-12-25) ✅
+
+- Agents go on when Hefest is closed, each in a small process of its own (`hefest agents`).
+- Past conversations to continue, agents named after the first request, and a key that goes to the
+  one that has waited longest.
+- Previews of Markdown, pictures, SVG and PDF, read in a separate process.
+- Several folders in one window: files, search, language servers, tasks, agents and notes across
+  all of them, and git for each repository.
+- Worktrees show more: the last commits and who made them, what is not pushed, whether a merge would
+  conflict, files that another worktree changes too, and when one was last edited. In the app they
+  have a button on the rail.
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

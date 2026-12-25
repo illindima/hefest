@@ -216,6 +216,7 @@ fn start(state: &AppState) -> Vec<Entry> {
         ),
     );
     let mut parts = Vec::new();
+    let waiting = waiting + state.background.iter().filter(|b| b.needs_you()).count();
     if waiting > 0 {
         parts.push(format!("{waiting} need you"));
     }
@@ -224,6 +225,9 @@ fn start(state: &AppState) -> Vec<Entry> {
     }
     if done > 0 {
         parts.push(format!("{done} done"));
+    }
+    if !state.background.is_empty() {
+        parts.push(format!("{} in the background", state.background.len()));
     }
     let tone = if waiting > 0 {
         Tone::Warn
@@ -277,6 +281,21 @@ fn start(state: &AppState) -> Vec<Entry> {
         )
         .detail("browse the folder", Tone::Dim),
     );
+    if !state.past.is_empty() {
+        let n = state.past.len();
+        out.push(
+            Entry::command(
+                state,
+                "agents.history",
+                "Past conversations",
+                "Search the conversations with agents, in all folders, and continue one.",
+            )
+            .detail(
+                format!("{n} conversation{}", if n == 1 { "" } else { "s" }),
+                Tone::Dim,
+            ),
+        );
+    }
     let shell = state.config.terminal.shell.trim();
     out.push(
         Entry::command(
@@ -324,6 +343,15 @@ fn start(state: &AppState) -> Vec<Entry> {
             (s, tone)
         }
     };
+    out.push(
+        Entry::command(
+            state,
+            "worktrees.open",
+            "Worktrees",
+            "Every worktree of your repositories: changes, commits, and who works there.",
+        )
+        .detail("each branch in a folder of its own", Tone::Dim),
+    );
     out.push(
         Entry::command(
             state,
@@ -549,7 +577,7 @@ impl WelcomePane {
 }
 
 /// `~/x` for paths under the home folder.
-fn tilde(path: &std::path::Path) -> String {
+pub(super) fn tilde(path: &std::path::Path) -> String {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     match home.map(PathBuf::from) {
         Some(h) if path.starts_with(&h) && h.as_os_str().len() > 1 => {

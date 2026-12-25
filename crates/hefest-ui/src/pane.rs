@@ -23,7 +23,7 @@ use ratatui::layout::{Position, Rect};
 
 use crate::panes::{
     AgentsPane, BrainPane, DiffPane, EditorPane, FileTreePane, GitPane, HelpPane, LogPane,
-    ScratchPane, SearchPane, TerminalPane, WelcomePane, WorktreesPane,
+    PreviewPane, ScratchPane, SearchPane, TerminalPane, WelcomePane, WorktreesPane,
 };
 use crate::theme::{Glyphs, Theme};
 
@@ -57,6 +57,10 @@ pub enum Request {
     /// The terminal's program rang the bell (agents: it wants you).
     Bell,
     Brain(crate::panes::BrainRequest),
+    /// A link in a preview was chosen.
+    Follow(String),
+    /// Show the preview's file in the program the system has for it.
+    OpenOutside,
 }
 
 /// Git work a pane asks for. Paths are repo-relative. The app runs these off the UI thread,
@@ -105,6 +109,8 @@ pub enum GitRequest {
     StashApply(String),
     StashDrop(String),
     LoadRefs,
+    /// Shows another of the open repositories.
+    ShowRepo(u64),
     /// The next page of history (answered with [`PaneMsg::LogPage`]).
     LoadLog {
         skip: usize,
@@ -128,9 +134,25 @@ pub enum GitRequest {
 /// Gutter change marks: 0-based line ranges of the document and their kind.
 pub type LineMarks = Arc<Vec<(std::ops::Range<u32>, Mark)>>;
 
+/// One of several open repositories.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoTab {
+    pub id: u64,
+    pub name: String,
+    pub branch: String,
+    pub changes: usize,
+    pub conflicts: usize,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
 /// A repository's status and where its work tree is (to open files by absolute path).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GitInfo {
+    /// Which of the open repositories it is.
+    pub repo: u64,
+    /// All of them, if there are several.
+    pub repos: Arc<Vec<RepoTab>>,
     pub workdir: PathBuf,
     pub status: Arc<Status>,
 }
@@ -175,6 +197,26 @@ pub struct Attachment {
     pub text: Option<String>,
 }
 
+/// What a preview gets.
+#[derive(Debug)]
+pub enum PreviewMsg {
+    /// It shows another file from now on. Its content follows.
+    Open {
+        path: PathBuf,
+        kind: hefest_core::model::preview::Preview,
+    },
+    Text(Arc<crate::panes::PreviewDoc>),
+    /// The sizes of its pages: in points, or in pixels.
+    Pages(Vec<(f32, f32)>),
+    /// A page, `width` pixels of which were asked for.
+    Painted {
+        page: usize,
+        width: u32,
+        picture: hefest_preview::Picture,
+    },
+    Go(crate::panes::Go),
+}
+
 /// Data the app delivers to a pane.
 #[derive(Debug)]
 pub enum PaneMsg {
@@ -206,6 +248,7 @@ pub enum PaneMsg {
         path: PathBuf,
         error: String,
     },
+    Preview(PreviewMsg),
     /// Editor: every problem the language server reports in the shown file.
     Diagnostics(Arc<Vec<hefest_core::model::diagnostic::Diagnostic>>),
     /// The workspace file index changed.
@@ -234,17 +277,17 @@ pub enum PaneMsg {
     GitShowBranches,
     /// Ask for a message by an agent, or stop the one that is asked for.
     GitWrite,
-    /// The agent's message; `None`: there is none.
-    GitWritten(Option<String>),
+    /// The agent's message for this repository; `None`: there is none.
+    GitWritten(u64, Option<String>),
     /// The worktrees view: every repository, and the folder that is open.
     Trees {
         repos: Arc<Vec<crate::panes::RepoView>>,
-        here: PathBuf,
+        here: Vec<PathBuf>,
     },
     /// A git operation finished (successfully or not): clears "working" state.
     GitDone,
-    /// A commit went through: the message box closes.
-    GitCommitted,
+    /// A commit went through in this repository: its message box closes.
+    GitCommitted(u64),
     Diff {
         workdir: PathBuf,
         content: DiffContent,
@@ -410,6 +453,11 @@ pub trait Pane: std::fmt::Debug {
         false
     }
 
+    /// Preview: the page it has to show and does not have yet, and how wide in pixels.
+    fn wants_page(&self) -> Option<(usize, u32)> {
+        None
+    }
+
     /// The pointer is over this cell with no button held: just now, or resting there.
     /// Returns whether the screen changes.
     fn pointed(&mut self, _x: u16, _y: u16, _rests: bool) -> bool {
@@ -422,10 +470,22 @@ pub trait Pane: std::fmt::Debug {
         None
     }
 
-    /// What `agent.attach` sends from this pane: the selection, and where it is.
     /// A terminal whose program ended.
     fn exited(&self) -> bool {
         false
+    }
+
+    /// Why there is no connection to the process that keeps this pane's program.
+    fn failed(&self) -> Option<String> {
+        None
+    }
+
+    /// The user closes the pane for good.
+    fn close(&mut self) {}
+
+    /// The terminal in it.
+    fn as_terminal(&self) -> Option<&hefest_term::Terminal> {
+        None
     }
 
     fn attachment(&self) -> Option<Attachment> {
@@ -482,6 +542,7 @@ impl Panes {
                 self.auto_close,
                 self.clipboard.clone(),
             )),
+            PaneKind::Preview => Box::new(PreviewPane::new()),
             PaneKind::FileTree => Box::new(FileTreePane::new()),
             PaneKind::Search => Box::new(SearchPane::new()),
             PaneKind::Git => Box::new(GitPane::new()),
@@ -500,6 +561,14 @@ impl Panes {
         self.map.insert(id, pane);
     }
 
+    /// The user closed the pane: what runs in it ends.
+    pub fn close_pane(&mut self, id: PaneId) {
+        if let Some(mut pane) = self.map.remove(&id) {
+            pane.close();
+        }
+    }
+
+    /// The pane goes. A program that has a process of its own to keep it goes on.
     pub fn drop_pane(&mut self, id: PaneId) {
         self.map.remove(&id);
     }

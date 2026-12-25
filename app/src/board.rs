@@ -12,7 +12,7 @@ use gpui::{
     MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, ScrollHandle, Subscription,
     Window, WindowId, div, prelude::*, px, relative,
 };
-use hefest_core::model::agent::ago;
+use hefest_core::model::agent::{AgentSaved, ago};
 use hefest_core::model::git::{RepoTrees, TreeFile, TreeState, home_of};
 use hefest_core::{AgentStatus, DiffTarget};
 use hefest_diff::FileStatus;
@@ -33,6 +33,9 @@ const LOOK: Duration = Duration::from_millis(2500);
 const LOOK_BEHIND: Duration = Duration::from_secs(10);
 /// Files named on a card. The diff has them all.
 const NAMED: usize = 4;
+/// Commits before the last one that are named on it, and other worktrees with the same files.
+const EARLIER: usize = 2;
+const OVERLAPS: usize = 2;
 /// Around the cards, and between them.
 const MARGIN: f32 = 16.;
 const GAP: f32 = 12.;
@@ -47,6 +50,11 @@ pub struct Running {
     pub detail: String,
     pub since: u64,
     pub folder: PathBuf,
+    pub session: Option<String>,
+    /// The process it runs in, if that is its own.
+    pub live: Option<String>,
+    /// It runs in no window, and this shows it.
+    pub also: Option<AgentSaved>,
 }
 
 /// The agents of every window.
@@ -65,19 +73,42 @@ impl AllRunning {
         cx.default_global::<Self>().0.insert(window, agents);
     }
 
-    fn all(cx: &App) -> Vec<Running> {
-        // A closed window takes its agents along.
+    fn windows(cx: &App) -> impl Iterator<Item = &Running> {
         let open: HashSet<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
-        let Some(all) = cx.try_global::<Self>() else {
-            return Vec::new();
-        };
-        let mut out: Vec<Running> = all
-            .0
-            .iter()
-            .filter(|(w, _)| open.contains(w))
-            .flat_map(|(_, a)| a.iter().cloned())
-            .collect();
+        let all = cx.try_global::<Self>().into_iter();
+        all.flat_map(|a| a.0.iter())
+            .filter(move |(w, _)| open.contains(w))
+            .flat_map(|(_, a)| a)
+    }
+
+    /// The processes of those that are in a window.
+    pub fn shown(cx: &App) -> HashSet<String> {
+        Self::windows(cx).filter_map(|a| a.live.clone()).collect()
+    }
+
+    /// The conversations that are open in a window.
+    pub fn sessions(cx: &App) -> HashSet<String> {
+        let live = Self::windows(cx).filter(|a| a.status != AgentStatus::Exited);
+        live.filter_map(|a| a.session.clone()).collect()
+    }
+
+    /// Those without a window come last.
+    pub fn all(cx: &App) -> Vec<Running> {
+        let mut out: Vec<Running> = Self::windows(cx).cloned().collect();
         out.sort_by_key(|a| a.id);
+        out.extend(crate::others::background(cx).iter().map(|b| Running {
+            // As good a number as any, and far from the others.
+            id: u64::from_str_radix(&b.id, 16).unwrap_or(u64::MAX),
+            name: b.name.clone(),
+            status: b.status.unwrap_or(AgentStatus::Idle),
+            seen: true,
+            detail: b.detail.clone(),
+            since: b.since,
+            folder: b.folder.clone(),
+            session: b.session.clone(),
+            live: Some(b.id.clone()),
+            also: Some(b.saved()),
+        }));
         out
     }
 }
@@ -86,6 +117,8 @@ pub enum BoardEvent {
     Diff(PathBuf, Option<String>),
     Open(PathBuf),
     Agent(u64),
+    /// One that runs in no window.
+    Also(AgentSaved),
     /// Start one in this folder.
     Start(PathBuf, Point<Pixels>),
     More(PathBuf, Point<Pixels>),
@@ -105,12 +138,14 @@ pub struct Shown {
 pub struct BoardView {
     pub repos: Vec<Shown>,
     /// The folder of the window it is in.
-    here: Option<PathBuf>,
+    /// The folders that are open in this window, and the repositories they are in.
+    here: Vec<PathBuf>,
+    own: Vec<PathBuf>,
     picked: Option<PathBuf>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     theme: Theme,
-    _agents: Subscription,
+    _agents: [Subscription; 2],
 }
 
 impl EventEmitter<BoardEvent> for BoardView {}
@@ -122,16 +157,20 @@ impl Focusable for BoardView {
 }
 
 impl BoardView {
-    pub fn new(here: Option<PathBuf>, theme: Theme, cx: &mut Context<Self>) -> Self {
+    pub fn new(here: Vec<PathBuf>, theme: Theme, cx: &mut Context<Self>) -> Self {
         cx.default_global::<AllRunning>();
         Self {
             repos: Vec::new(),
             here,
+            own: Vec::new(),
             picked: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             theme,
-            _agents: cx.observe_global::<AllRunning>(|_, cx| cx.notify()),
+            _agents: [
+                cx.observe_global::<AllRunning>(|_, cx| cx.notify()),
+                crate::others::observe(cx),
+            ],
         }
     }
 
@@ -292,7 +331,7 @@ impl BoardView {
                             .truncate()
                             .text_size(px(t.size.small))
                             .text_color(t.faint)
-                            .child(repo.root.display().to_string()),
+                            .child(crate::welcome::tilde(&repo.root)),
                     )
                     .child(
                         button("new", "", false, t)
@@ -333,7 +372,7 @@ impl BoardView {
         let path = s.tree.path.clone();
         let agents = self.at_work(&path, all);
         let picked = self.picked.as_ref() == Some(&path);
-        let here = self.here.as_ref() == Some(&path);
+        let here = self.here.contains(&path);
         // What matters most is said in one word.
         let word = if s.gone.is_some() {
             Some(("Missing", t.removed))
@@ -375,6 +414,7 @@ impl BoardView {
                             .child(s.name()),
                     )
                     .children(word.map(|(w, c)| chip(w, c, t)))
+                    .when(s.tree.locked, |d| d.child(chip("Locked", t.dim, t)))
                     .child(div().flex_1())
                     .when(here, |d| {
                         d.child(
@@ -412,9 +452,11 @@ impl BoardView {
 
     fn draw_agent(&self, a: &Running, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let id = a.id;
+        let (id, also) = (a.id, a.also.clone());
         let doing = match a.status {
-            AgentStatus::Working | AgentStatus::NeedsYou if !a.detail.trim().is_empty() => {
+            AgentStatus::Starting | AgentStatus::Working | AgentStatus::NeedsYou
+                if !a.detail.trim().is_empty() =>
+            {
                 a.detail.trim().to_string()
             }
             s => title_case(s.label()).to_string(),
@@ -456,7 +498,10 @@ impl BoardView {
             )
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
-                cx.emit(BoardEvent::Agent(id));
+                cx.emit(match &also {
+                    Some(saved) => BoardEvent::Also(saved.clone()),
+                    None => BoardEvent::Agent(id),
+                });
             }))
     }
 
@@ -473,15 +518,25 @@ impl BoardView {
         };
         let time = u64::try_from(s.time).unwrap_or(0);
         let (added, removed) = s.lines();
-        let base = repo.base.clone().unwrap_or_default();
-        let on_base = s.tree.branch.is_some() && s.tree.branch == repo.base;
-        let stands = match (s.ahead, s.behind) {
-            _ if on_base => None,
-            (0, 0) => Some(format!("Level with {base}")),
-            (a, 0) => Some(format!("{a} ahead of {base}")),
-            (0, b) => Some(format!("{b} behind {base}")),
-            (a, b) => Some(format!("{a} ahead, {b} behind {base}")),
+        let on_base = repo.on_base(s);
+        let named = s.earlier.len().min(EARLIER);
+        let earlier = (s.ahead as usize).saturating_sub(1 + named);
+        let said = |text: String| {
+            let line = small().text_color(t.faint).pl_2();
+            line.child(div().min_w_0().truncate().child(text))
         };
+        let merging = s.merging().map(|(text, well)| {
+            let color = if well { t.added } else { t.removed };
+            div().text_color(color).child(text)
+        });
+        let published = repo.published(s);
+        let stands = repo.stands(s);
+        // Beside the main one, as `shop.worktrees/fix-login`.
+        let folder = (!s.main).then(|| {
+            let beside = repo.root.parent().unwrap_or(&repo.root);
+            let path = s.tree.path.strip_prefix(beside).unwrap_or(&s.tree.path);
+            path.display().to_string()
+        });
         div()
             .flex()
             .flex_col()
@@ -498,12 +553,33 @@ impl BoardView {
                     small()
                         .child(div().flex_1().min_w_0().truncate().child(s.summary.clone()))
                         .when(time > 0, |d| {
-                            let at = div().flex_none().text_color(t.faint);
-                            d.child(at.child(ago(time, now())))
+                            let at = div().flex_none().max_w(relative(0.5)).truncate();
+                            let when = ago(time, now());
+                            let by = match s.author.is_empty() {
+                                true => when,
+                                false => format!("{}, {when}", s.author),
+                            };
+                            d.child(at.text_color(t.faint).child(by))
                         }),
                 )
             })
-            .children(stands.map(|text| small().child(text)))
+            .children(s.earlier.iter().take(named).cloned().map(said))
+            .when(earlier > 0, |d| {
+                let s = if earlier == 1 { "" } else { "s" };
+                d.child(said(format!("and {earlier} earlier commit{s}")))
+            })
+            .when(stands.is_some() || published.is_some(), |d| {
+                d.child(
+                    small()
+                        .flex_wrap()
+                        .gap_y_0()
+                        // Alone, it begins the line.
+                        .when(stands.is_some(), |d| {
+                            d.children(stands).children(merging).child(div().flex_1())
+                        })
+                        .children(published.map(|p| div().text_color(t.faint).child(p))),
+                )
+            })
             .when(!s.files.is_empty(), |d| {
                 let n = s.files.len();
                 d.child(
@@ -526,12 +602,41 @@ impl BoardView {
                                     .text_color(t.modified)
                                     .child(format!("{} not committed", s.uncommitted)),
                             )
-                        }),
+                        })
+                        .children(s.edited.map(|at| {
+                            let at = ago(u64::try_from(at).unwrap_or(0), now());
+                            div()
+                                .flex()
+                                .flex_1()
+                                .justify_end()
+                                .text_color(t.faint)
+                                .child(format!("edited {at} ago"))
+                        })),
                 )
             })
+            .children(
+                repo.overlaps(s)
+                    .into_iter()
+                    .take(OVERLAPS)
+                    .enumerate()
+                    .map(|(i, o)| {
+                        small()
+                            .id(("overlap", i))
+                            .text_color(t.modified)
+                            .tooltip(tip(o.files.join("\n"), "", t))
+                            .child(div().min_w_0().truncate().child(o.says()))
+                    }),
+            )
             .when(s.files.is_empty() && s.gone.is_none() && on_base, |d| {
                 d.child(small().child("Nothing changed"))
             })
+            .children(folder.map(|f| {
+                small()
+                    .id("folder")
+                    .text_color(t.faint)
+                    .tooltip(tip(s.tree.path.display().to_string(), "", t))
+                    .child(div().min_w_0().truncate().child(f))
+            }))
     }
 
     fn draw_files(&self, s: &TreeState, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -827,7 +932,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (theme, here) = (self.theme, self.root.clone());
+        let (theme, here) = (self.theme, self.folders());
         let view = cx.new(|cx| BoardView::new(here, theme, cx));
         let events = cx.subscribe_in(&view, window, Self::on_board);
         self.subscriptions.push(events);
@@ -879,20 +984,25 @@ impl Workspace {
     fn look_at_board(&mut self, view: &Entity<BoardView>, cx: &mut Context<Self>) {
         let list = self.repos_file();
         let trusts = self.paths.as_ref().map(|p| trust::file(&p.data_dir));
-        let own = self.git.repo.clone();
+        let own: Vec<_> = self.repos().filter_map(|(_, g)| g.repo.clone()).collect();
+        let here = self.folders();
         let view = view.clone();
         self.job(
             move || {
                 let mut all = list.map(|f| repos::all(&f)).unwrap_or_default();
-                // The one that is open is always there, and first.
-                if let Some(root) = own.and_then(|r| r.main_tree().ok()) {
-                    all.retain(|p| *p != root);
-                    all.insert(0, root);
-                }
-                all
+                // Those that are open are always there, and first.
+                let mut own: Vec<PathBuf> = own.iter().filter_map(|r| r.main_tree().ok()).collect();
+                let mut seen = std::collections::HashSet::new();
+                own.retain(|p| seen.insert(p.clone()));
+                all.retain(|p| !own.contains(p));
+                all.splice(0..0, own.iter().cloned());
+                (all, own)
             },
-            move |this, all, _, cx| {
-                view.update(cx, |v, cx| v.set_repos(all, cx));
+            move |this, (all, own), _, cx| {
+                view.update(cx, |v, cx| {
+                    (v.here, v.own) = (here, own);
+                    v.set_repos(all, cx);
+                });
                 let due: Vec<(PathBuf, Arc<Mutex<Trees>>)> = view.update(cx, |v, _| {
                     let free = v.repos.iter_mut().filter(|r| !r.busy);
                     free.map(|r| {
@@ -904,7 +1014,7 @@ impl Workspace {
                 for (root, memory) in due {
                     let (trusts, of, view) = (trusts.clone(), root.clone(), view.clone());
                     // What this window was told holds here even if it could not be kept.
-                    let known = this.trusted.filter(|_| this.root.as_ref() == Some(&root));
+                    let known = this.trusts.answer(&root);
                     this.job(
                         move || {
                             let trusted = known.or_else(|| trust::answer(trusts.as_ref()?, &root));
@@ -958,6 +1068,7 @@ impl Workspace {
                     cx.defer(move |cx| crate::show_agent(id, cx));
                 }
             }
+            BoardEvent::Also(saved) => self.go_to_agent(saved.clone(), window, cx),
             BoardEvent::Start(path, at) => {
                 let menu = self.agent_choices_in(path);
                 self.open_menu(*at, menu, cx);
@@ -968,9 +1079,8 @@ impl Workspace {
             }
             BoardEvent::New(root) => self.new_tree(root.clone(), window, cx),
             BoardEvent::RepoMenu(root, at) => {
-                // The one that is open is always shown.
-                let first = view.read(cx).repos.first();
-                let own = self.git.repo.is_some() && first.is_some_and(|r| r.root == *root);
+                // Those that are open are always shown.
+                let own = view.read(cx).own.contains(root);
                 let menu = self.repo_menu(root, own);
                 self.open_menu(*at, menu, cx);
             }
@@ -1048,6 +1158,16 @@ impl Workspace {
         if own {
             return menu;
         }
+        if self.root.is_some() {
+            let more = root.to_path_buf();
+            menu.push(Choice::new(
+                "plus",
+                "Open with this folder",
+                move |w, window, cx| {
+                    w.add_folder(&more, window, cx);
+                },
+            ));
+        }
         menu.push(Choice::new(
             "close",
             "Take off this board",
@@ -1116,7 +1236,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let trusts = self.paths.as_ref().map(|p| trust::file(&p.data_dir));
-        let known = self.trusted.filter(|_| self.root.as_deref() == Some(root));
+        let known = self.trusts.answer(root);
         let root = root.to_path_buf();
         self.job(
             move || {
@@ -1253,7 +1373,12 @@ impl Workspace {
     ) {
         let live = |a: &Running| a.status != AgentStatus::Exited && a.folder.starts_with(path);
         if let Some(a) = AllRunning::all(cx).iter().find(|a| live(a)) {
-            return self.warn(format!("“{}” works there. Close it first", a.name), cx);
+            let what = if a.also.is_some() {
+                "works there in the background. Stop it first"
+            } else {
+                "works there. Close it first"
+            };
+            return self.warn(format!("“{}” {what}", a.name), cx);
         }
         let (detail, force) = removing;
         let (root, path, said) = (root.to_path_buf(), path.to_path_buf(), name.to_string());

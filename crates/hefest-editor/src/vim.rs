@@ -416,19 +416,21 @@ fn normal_key(
     }
 
     // Counts.
-    if let KeyCode::Char(c @ '0'..='9') = key.code {
-        if !ctrl && st.pending.is_none() && (c != '0' || st.count.is_some()) {
-            let d = c as usize - '0' as usize;
-            st.count = Some(
-                st.count
-                    .unwrap_or(0)
-                    .saturating_mul(10)
-                    .saturating_add(d)
-                    .min(100_000),
-            );
-            ed.vim = Some(st);
-            return Outcome::Consumed;
-        }
+    if let KeyCode::Char(c @ '0'..='9') = key.code
+        && !ctrl
+        && st.pending.is_none()
+        && (c != '0' || st.count.is_some())
+    {
+        let d = c as usize - '0' as usize;
+        st.count = Some(
+            st.count
+                .unwrap_or(0)
+                .saturating_mul(10)
+                .saturating_add(d)
+                .min(100_000),
+        );
+        ed.vim = Some(st);
+        return Outcome::Consumed;
     }
 
     let pending_g = st.pending == Some('g');
@@ -520,29 +522,30 @@ fn normal_key(
     } else {
         n
     };
-    if !ctrl && (pending_g && key.code == KeyCode::Char('g') || key.code != KeyCode::Char('g')) {
-        if let Some((target, kind)) = motion(rope, key, head, motion_count, pending_g, tab) {
-            ed.vim = Some(st);
-            if kind == Kind::Linewise
-                && matches!(
-                    key.code,
-                    KeyCode::Char('j' | 'k') | KeyCode::Up | KeyCode::Down
-                )
-            {
-                ed.move_vertical(
-                    doc,
-                    if matches!(key.code, KeyCode::Char('j') | KeyCode::Down) {
-                        n as isize
-                    } else {
-                        -(n as isize)
-                    },
-                    false,
-                );
-            } else {
-                ed.move_to(doc, false, |_, _| target);
-            }
-            return Outcome::Consumed;
+    if !ctrl
+        && (pending_g || key.code != KeyCode::Char('g'))
+        && let Some((target, kind)) = motion(rope, key, head, motion_count, pending_g, tab)
+    {
+        ed.vim = Some(st);
+        if kind == Kind::Linewise
+            && matches!(
+                key.code,
+                KeyCode::Char('j' | 'k') | KeyCode::Up | KeyCode::Down
+            )
+        {
+            ed.move_vertical(
+                doc,
+                if matches!(key.code, KeyCode::Char('j') | KeyCode::Down) {
+                    n as isize
+                } else {
+                    -(n as isize)
+                },
+                false,
+            );
+        } else {
+            ed.move_to(doc, false, |_, _| target);
         }
+        return Outcome::Consumed;
     }
 
     let mut st_out = st.clone();

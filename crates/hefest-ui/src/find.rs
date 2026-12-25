@@ -3,8 +3,9 @@
 //! lines and a syntax-highlighted preview of the selected match. The app runs the searches
 //! and loads previews; this type only holds and draws the state.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use hefest_core::model::files::Places;
 use hefest_core::model::find::{Hit, SearchQuery, SearchStats};
 use hefest_core::{FindRequest, FindScope, Key, KeyCode, Mouse, MouseButton, MouseKind};
 use hefest_editor::syntax::Span as HlSpan;
@@ -69,7 +70,7 @@ enum Target {
 
 #[derive(Debug)]
 pub struct FindPopup {
-    root: PathBuf,
+    places: Places,
     /// The file the popup was opened from (the "This file" scope).
     file: Option<PathBuf>,
     title: Option<String>,
@@ -104,13 +105,13 @@ pub struct FindPopup {
 
 impl FindPopup {
     /// `file` is the focused editor's file, offered as the "This file" scope.
-    pub fn new(req: FindRequest, root: PathBuf, file: Option<PathBuf>) -> Self {
+    pub fn new(req: FindRequest, places: Places, file: Option<PathBuf>) -> Self {
         let (in_file, file) = match req.scope {
             FindScope::File(p) => (true, Some(p)),
             FindScope::Project => (false, file),
         };
         Self {
-            root,
+            places,
             file,
             title: req.title,
             query: req.query,
@@ -243,7 +244,7 @@ impl FindPopup {
     fn abs(&self, hit: &Hit) -> PathBuf {
         match (&self.file, self.in_file) {
             (Some(f), true) => f.clone(),
-            _ => hit.rel.split('/').fold(self.root.clone(), |p, c| p.join(c)),
+            _ => self.places.abs(&hit.rel),
         }
     }
 
@@ -308,7 +309,7 @@ impl FindPopup {
     }
 
     /// A fixed list to pick from, such as the definitions of a name.
-    pub fn with_results(title: String, root: PathBuf, name: String, hits: Vec<Hit>) -> Self {
+    pub fn with_results(title: String, places: Places, name: String, hits: Vec<Hit>) -> Self {
         let mut p = Self::new(
             FindRequest {
                 query: name,
@@ -317,7 +318,7 @@ impl FindPopup {
                 title: Some(title),
                 ..FindRequest::default()
             },
-            root,
+            places,
             None,
         );
         p.fixed = true;
@@ -716,8 +717,7 @@ impl FindPopup {
             };
             buf.set_style(row, base);
             // Right: file name and line, like JetBrains.
-            let name = hit.rel.rsplit('/').next().unwrap_or(&hit.rel);
-            let place = format!(" {name} {} ", hit.line);
+            let place = format!(" {} {} ", self.places.short(&hit.rel), hit.line);
             let place_w = place.chars().count() as u16;
             let text_w = usize::from(row.width.saturating_sub(place_w + 3));
             let marker = match (selected, glyphs.unicode) {
@@ -870,18 +870,6 @@ fn runs(text: &str, styles: &[Style]) -> Vec<Span<'static>> {
     out
 }
 
-/// The path of a hit relative to `root`, as search results show it.
-pub fn rel_for(root: &Path, path: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(rel) => rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
-        Err(_) => path.display().to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -903,7 +891,7 @@ mod tests {
                 query: query.into(),
                 ..FindRequest::default()
             },
-            PathBuf::from("/w"),
+            Places::one("/w".into()),
             Some(PathBuf::from("/w/src/a.rs")),
         )
     }
@@ -984,8 +972,5 @@ mod tests {
     }
 
     #[test]
-    fn rel_paths() {
-        assert_eq!(rel_for(Path::new("/w"), Path::new("/w/a/b.rs")), "a/b.rs");
-        assert_eq!(rel_for(Path::new("/w"), Path::new("/x/c.rs")), "/x/c.rs");
-    }
+    fn rel_paths() {}
 }

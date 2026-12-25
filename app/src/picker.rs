@@ -9,6 +9,7 @@ use gpui::{
     ScrollStrategy, SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
+use hefest_core::model::files::Places;
 use hefest_core::model::find::Hit;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -42,6 +43,8 @@ pub struct Choice {
     pub hint: String,
     /// What it does, in the bottom line while it is selected.
     pub help: SharedString,
+    /// Words it is also found by, in lower case.
+    pub words: String,
     pub run: Run,
 }
 
@@ -57,6 +60,7 @@ impl Choice {
             detail: String::new(),
             hint: String::new(),
             help: SharedString::default(),
+            words: String::new(),
             run: Rc::new(run),
         }
     }
@@ -68,6 +72,11 @@ impl Choice {
 
     pub fn help(mut self, help: impl Into<SharedString>) -> Self {
         self.help = help.into();
+        self
+    }
+
+    pub fn words(mut self, words: &str) -> Self {
+        self.words = words.to_lowercase();
         self
     }
 
@@ -191,6 +200,8 @@ pub struct Picker {
     found: Vec<Found>,
     /// Lines of files with the query in them, and how many there are; `None` until known.
     texts: Vec<Hit>,
+    /// The folders they are in.
+    places: Option<Places>,
     total: Option<String>,
     selected: usize,
     scroll: UniformListScrollHandle,
@@ -283,6 +294,7 @@ impl Picker {
             from,
             found: Vec::new(),
             texts: Vec::new(),
+            places: None,
             total: None,
             selected: 0,
             scroll: UniformListScrollHandle::new(),
@@ -340,7 +352,14 @@ impl Picker {
     }
 
     /// What was found in files for the query as it is now.
-    pub fn show_texts(&mut self, texts: Vec<Hit>, total: String, cx: &mut Context<Self>) {
+    pub fn show_texts(
+        &mut self,
+        texts: Vec<Hit>,
+        total: String,
+        places: Places,
+        cx: &mut Context<Self>,
+    ) {
+        self.places = Some(places);
         // Rows move; whoever has gone to one stays on it.
         let on = self.found.get(self.selected).map(|f| f.what);
         let on = on.filter(|_| self.selected > 0);
@@ -363,7 +382,27 @@ impl Picker {
         };
         let choices = |c: &[Choice], limit| {
             let titles = c.iter().map(|c| c.title.as_str());
-            some(best(titles, &query, false, limit), What::Choice)
+            let mut found = best(titles, &query, false, limit);
+            // Then those that are found by their other words.
+            let asked = query.to_lowercase();
+            let asked: Vec<&str> = asked.split_whitespace().collect();
+            let has = |c: &Choice| {
+                let title = c.title.to_lowercase();
+                !c.words.is_empty()
+                    && asked
+                        .iter()
+                        .all(|a| c.words.contains(a) || title.contains(a))
+            };
+            if !asked.is_empty() {
+                let first: std::collections::HashSet<usize> = found.iter().map(|f| f.0).collect();
+                let others = c
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, c)| !first.contains(i) && has(c));
+                let room = limit.saturating_sub(found.len());
+                found.extend(others.map(|(i, _)| (i, Vec::new())).take(room));
+            }
+            some(found, What::Choice)
         };
         self.found = match &self.from {
             Source::Text(..) => vec![],
@@ -499,8 +538,9 @@ impl Picker {
             .on_click(cx.listener(move |this, _, _, cx| this.accept(i, cx)));
         if let What::Hit(at) = f.what {
             let hit = &self.texts[at];
-            let name = hit.rel.rsplit('/').next().unwrap_or(&hit.rel);
-            let (image, tint) = t.file(name);
+            let places = self.places.as_ref();
+            let name = places.map_or_else(|| hit.rel.clone(), |p| p.short(&hit.rel));
+            let (image, tint) = t.file(&hit.rel);
             let line = line
                 .child(icon(image, tint))
                 .child(
@@ -519,7 +559,7 @@ impl Picker {
                         .gap_1()
                         .max_w(px(280.))
                         .text_color(t.dim)
-                        .child(div().min_w_0().truncate().child(name.to_string()))
+                        .child(div().min_w_0().truncate().child(name))
                         .child(div().text_color(t.faint).child(hit.line.to_string())),
                 );
             return div().px_2().w_full().child(line);

@@ -96,11 +96,16 @@ impl App {
         if !panes.iter().any(|id| shown.contains(id)) {
             return;
         }
-        let (file, own) = (self.trees.file.clone(), self.git.repo.clone());
+        let own: Vec<_> = self
+            .git
+            .iter()
+            .filter_map(|(_, g)| g.repo.clone())
+            .collect();
+        let file = self.trees.file.clone();
         self.trees_job(move || {
             let mut all = file.map(|f| repos::all(&f)).unwrap_or_default();
-            // The one that is open is always there, and first.
-            if let Some(root) = own.and_then(|r| r.main_tree().ok()) {
+            // Those that are open are always there, and first.
+            for root in own.iter().rev().filter_map(|r| r.main_tree().ok()) {
                 all.retain(|p| *p != root);
                 all.insert(0, root);
             }
@@ -110,17 +115,15 @@ impl App {
 
     /// Whether the user trusts a repository, as told here or before.
     fn trusts(&self, root: &Path) -> bool {
-        if root == self.index.root() {
-            return self.trusted == Some(true);
-        }
         let file = self.trust_file.as_ref();
-        file.and_then(|f| trust::answer(f, root)) == Some(true)
+        let said = self.trusts.answer(root);
+        said.or_else(|| trust::answer(file?, root)) == Some(true)
     }
 
     pub(super) fn show_trees(&mut self) {
         let views = self.trees.known.iter().map(|k| k.view.clone()).collect();
         let repos = Arc::new(views);
-        let here = self.index.root().to_path_buf();
+        let here: Vec<PathBuf> = self.folders().cloned().collect();
         for id in self.tree_panes() {
             let (repos, here) = (Arc::clone(&repos), here.clone());
             self.send_to(id, PaneMsg::Trees { repos, here });
@@ -412,7 +415,12 @@ impl App {
             let text = format!("{} works there: close it first", a.name);
             return self.set_status(text, StatusLevel::Warn);
         }
-        if here.starts_with(&path) {
+        let mut others = self.state.background.iter();
+        if let Some(b) = others.find(|b| b.folder.starts_with(&path)) {
+            let text = format!("{} works there in the background: stop it first", b.name);
+            return self.set_status(text, StatusLevel::Warn);
+        }
+        if self.folders().any(|f| f.starts_with(&path)) {
             let text = "It is open here: open another folder first";
             return self.set_status(text, StatusLevel::Warn);
         }
@@ -429,7 +437,7 @@ impl App {
 
     /// All a worktree changed. It need not be of the repository that is open.
     pub(super) fn show_tree_diff(&mut self, pane: PaneId, folder: PathBuf) {
-        let tx = self.msg_tx.clone();
+        let (tx, id) = (self.msg_tx.clone(), self.git.id());
         tokio::task::spawn_blocking(move || {
             // Looking is all this does, for which nobody has to be trusted.
             let found = Repo::discover_as(&folder, false).map(|r| r.map(|r| r.tree_diff()));
@@ -445,12 +453,13 @@ impl App {
                 Ok(Some(Err(e))) | Err(e) => DiffContent::Error(e.to_string()),
                 Ok(None) => DiffContent::Error("The worktree is not there any more".into()),
             };
-            let _ = tx.send(AppMsg::Git(GitReply::Diff { pane, content }));
+            let _ = tx.send(AppMsg::Git(id, GitReply::Diff { pane, content }));
         });
     }
 
     fn refresh_tree_diffs(&mut self, changed: &[PathBuf]) {
-        for (pane, target) in self.git.diffs() {
+        let all: Vec<_> = self.git.iter().flat_map(|(_, g)| g.diffs()).collect();
+        for (pane, target) in all {
             if let DiffTarget::Tree(folder) = target
                 && changed.contains(&folder)
                 && self.state.panes.contains_key(&pane)

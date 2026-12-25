@@ -18,12 +18,14 @@ use crate::model::layout::{self, Axis, Node, PaneKind, VIRTUAL_AREA};
 use crate::model::task::Task;
 use crate::{GitCommand, Prompt, PromptKind, PromptOutcome};
 
-use agents::{agent_status, new_agent};
+use agents::{
+    agent_status, ask_to_stop, leave_agent, new_agent, next_waiting, open_agent, set_agents,
+};
 use keys::palette_key;
 pub use keys::{KeyResult, on_key};
 use panes::{
-    close_pane, close_tool, dismiss, find_kind, focus, focus_main, open_file, open_in_main,
-    open_side, show_git, split, toggle_file_tree,
+    close_pane, close_tool, dismiss, find_kind, focus, focus_main, go_to, open_as, open_file,
+    open_in_main, open_side, show_git, split, toggle_file_tree, toggle_preview,
 };
 use tabs::close_tab;
 
@@ -131,9 +133,7 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             tab.root.set_ratio(&path, ratio);
         }
         Action::FocusPane(id) => {
-            if state.tab().root.contains(id) {
-                focus(state, id);
-            }
+            go_to(state, id);
         }
         Action::ResizePane { axis, grow } => {
             let delta = if grow { RESIZE_STEP } else { -RESIZE_STEP };
@@ -188,6 +188,8 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
 
         Action::OpenFile { path, line } => open_file(state, path, line, &mut fx),
+        Action::OpenPreview(path) => open_as(state, PaneKind::Preview, path, None, &mut fx),
+        Action::TogglePreview => toggle_preview(state, &mut fx),
         Action::ShowFile(path) => {
             let from = state.focused();
             open_file(state, path, None, &mut fx);
@@ -256,7 +258,40 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
                 && !name.trim().is_empty()
             {
                 a.name = name.trim().to_string();
+                fx.push(Effect::AgentRenamed(pane));
             }
+        }
+        Action::OpenHistory => {
+            let pane = open_side(state, PaneKind::Agents, 0.6, &mut fx);
+            focus(state, pane);
+            fx.push(Effect::PaneCommand {
+                pane,
+                command: PaneCommand::SearchPast,
+            });
+        }
+        Action::OpenAgent(saved) => open_agent(state, saved, &mut fx),
+        Action::LeaveAgent(pane) => leave_agent(state, pane, &mut fx),
+        Action::NextWaiting => next_waiting(state, &mut fx),
+        Action::SetAgents { background, past } => set_agents(state, background, past, &mut fx),
+        Action::StopAgent { id, name, sure } => {
+            if sure {
+                fx.push(Effect::StopAgent(id));
+            } else {
+                ask_to_stop(state, id, name);
+            }
+        }
+        Action::RenamePast { session, name } => {
+            let name = name.trim().to_string();
+            if !name.is_empty() {
+                if let Some(p) = state.past.iter_mut().find(|p| p.session == session) {
+                    p.title.clone_from(&name);
+                }
+                fx.push(Effect::RenamePast { session, name });
+            }
+        }
+        Action::ForgetPast(session) => {
+            state.past.retain(|p| p.session != session);
+            fx.push(Effect::ForgetPast(session));
         }
         Action::OpenAgents => {
             let id = open_side(state, PaneKind::Agents, 0.6, &mut fx);
@@ -322,6 +357,7 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             GitCommand::Commit
             | GitCommand::WriteMessage
             | GitCommand::Amend
+            | GitCommand::NextRepo
             | GitCommand::Branches => {
                 show_git(state, &mut fx);
                 fx.push(Effect::Git(cmd));
@@ -393,6 +429,8 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::StartTask(task) => fx.push(Effect::StartTask(task)),
         Action::RunTask(task) => run_task(state, task, &mut fx),
         Action::OpenWorkspace(path) => fx.push(Effect::OpenWorkspace(path)),
+        Action::AddFolder(path) => fx.push(Effect::AddFolder(path)),
+        Action::RemoveFolder(path) => fx.push(Effect::RemoveFolder(path)),
         Action::FilesMoved { from, to } => {
             for (pane, path) in &mut state.paths {
                 if let Ok(rest) = path.strip_prefix(&from) {
@@ -411,7 +449,7 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::SetRecent(recent) => state.recent = recent,
         Action::WorkspaceOpened => {
-            fx.extend(state.panes.keys().map(|id| Effect::DropPane(*id)));
+            fx.extend(state.panes.keys().map(|id| Effect::LeavePane(*id)));
             state.panes.clear();
             state.paths.clear();
             state.git = None;
@@ -441,12 +479,12 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::OpenSetup => fx.push(Effect::OpenSetup),
         Action::AnswerSetup(answer) => fx.push(Effect::AnswerSetup(answer)),
         Action::AskTrust => fx.push(Effect::AskTrust),
-        Action::Trust(yes) => fx.push(Effect::Trust(yes)),
+        Action::Trust(folder, yes) => fx.push(Effect::Trust(folder, yes)),
         Action::CreateSetup => fx.push(Effect::CreateSetup),
         Action::SetFolder(folder) => state.folder = Some(folder),
         Action::ApplyLayout(snap) => match snap.validate() {
             Ok(()) => {
-                fx.extend(state.panes.keys().map(|id| Effect::DropPane(*id)));
+                fx.extend(state.panes.keys().map(|id| Effect::LeavePane(*id)));
                 state.restore(snap);
                 fx.extend(state.panes.iter().map(|(id, kind)| Effect::SpawnPane {
                     id: *id,

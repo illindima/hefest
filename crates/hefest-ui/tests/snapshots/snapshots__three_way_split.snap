@@ -1,6 +1,5 @@
 ---
 source: crates/hefest-ui/tests/snapshots.rs
-assertion_line: 189
 expression: "h.draw(100, 24)"
 ---
 " ╭──────────────╮                                                                                   "
@@ -20,10 +19,10 @@ expression: "h.draw(100, 24)"
 "│    Find in files          ctrl+] F  text or re │┃ Empty pane                                     ┃"
 "│    File explorer          ctrl+] e  browse the │┃ Editor, terminal and agent panes will live     ┃"
 "│    Terminal               ctrl+] t  your defau │┃ here.                                          ┃"
-"│    Source control         ctrl+] g  not a git  │┃ Open the command palette with ctrl+p.          ┃"
-"│    Create a brain                   notes Clau │┃                                                ┃"
-"│    Write a setup                    the tabs t │┃ Received: x y                                  ┃"
+"│    Worktrees              ctrl+] w  each branc │┃ Open the command palette with ctrl+p.          ┃"
+"│    Source control         ctrl+] g  not a git  │┃                                                ┃"
+"│    Create a brain                   notes Clau │┃ Received: x y                                  ┃"
+"│    Write a setup                    the tabs t │┃                                                ┃"
 "│    Open folder…           ctrl+] O  or pick a  │┃                                                ┃"
-"│    Clone a repository…              by URL     │┃                                                ┃"
 "╰────────────────────────────────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
 " NORMAL                                           ctrl+p commands · ctrl+q quit · tab 1/1 · 3 panes "

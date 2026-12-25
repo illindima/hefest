@@ -90,13 +90,21 @@ fn parse_new(text: &str) -> (Kind, String) {
 impl Workspace {
     pub fn brain_dirs(&self) -> Option<Dirs> {
         let global = self.brain.global.as_ref()?;
-        Some(Dirs::new(self.root.as_deref(), global))
+        let others = self.folders();
+        let others = others.iter().skip(1).map(PathBuf::as_path);
+        Some(Dirs::new(self.root.as_deref(), global).and(others))
     }
 
     /// For work in `root`, which may be another worktree or repository.
     pub fn brain_dirs_of(&self, root: &Path) -> Option<Dirs> {
         let global = self.brain.global.as_ref()?;
         Some(Dirs::new(Some(root), global))
+    }
+
+    /// What notes call a file: its path in the folder it belongs to.
+    fn name_in_folder(&self, path: &Path) -> Option<String> {
+        let place = self.index.places().of(path)?;
+        hefest_core::model::files::to_rel(&place.path, path)
     }
 
     /// Reads and indexes the notes again, off the main thread.
@@ -141,11 +149,11 @@ impl Workspace {
     fn query(&self, text: &str, limit: usize, cx: &App) -> Query {
         let open = self
             .editors()
-            .filter_map(|e| self.index.rel(e.read(cx).path()?));
+            .filter_map(|e| self.name_in_folder(e.read(cx).path()?));
         Query {
             text: text.to_string(),
             open_files: open.collect(),
-            changed_files: self.git.changes.keys().cloned().collect(),
+            changed_files: self.changed_files(),
             limit,
             ..Query::default()
         }
@@ -210,7 +218,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dirs) = self.brain_dirs() else {
+        // In the brain of the folder it is about.
+        let dirs = match self.folder_here(cx) {
+            Some(folder) => self.brain_dirs_of(&folder),
+            None => self.brain_dirs(),
+        };
+        let Some(dirs) = dirs else {
             self.warn("There is no home folder to keep notes in".into(), cx);
             return;
         };
@@ -252,7 +265,7 @@ impl Workspace {
                 let ext = path.extension().unwrap_or_default();
                 lang = ext.to_string_lossy().into_owned();
                 let line = e.selected_lines().0 + 1;
-                links.extend(self.index.rel(path).map(|rel| format!("{rel}:{line}")));
+                links.extend(self.name_in_folder(path).map(|rel| format!("{rel}:{line}")));
             }
         }
         if code.is_none() && links.is_empty() {
@@ -277,7 +290,7 @@ impl Workspace {
     /// `.hefest/brain/`, plus `.mcp.json` and a `CLAUDE.md` section, so every Claude Code in
     /// this folder uses it.
     pub fn create_brain(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.folder_here(cx) else {
             self.warn("Open a folder first".into(), cx);
             return;
         };
@@ -310,15 +323,14 @@ impl Workspace {
             && let Some(e) = self.editor()
         {
             let e = e.read(cx);
-            if let Some(rel) = e.path().and_then(|p| self.index.rel(p)) {
+            if let Some(rel) = e.path().and_then(|p| self.name_in_folder(p)) {
                 text = rel.replace(['/', '.', '_', '-'], " ") + " ";
             }
             let code = e.selected_text().unwrap_or_default();
             text.extend(code.chars().take(2000));
         }
         if text.trim().is_empty() {
-            let changed: Vec<&str> = self.git.changes.keys().map(String::as_str).collect();
-            text = changed.join(" ");
+            text = self.changed_files().join(" ");
         }
         let Some(brain) = self.brain.brain.clone() else {
             self.say("The notes are still loading".into(), cx);

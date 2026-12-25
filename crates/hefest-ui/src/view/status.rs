@@ -60,7 +60,8 @@ pub(super) fn render_status_bar(
         Span::raw(" "),
     ];
     // Agents at a glance: working, waiting for you, finished out of sight.
-    let (working, waiting, done) = hefest_core::model::agent::summary(state.agents.values());
+    let (working, mut waiting, done) = hefest_core::model::agent::summary(state.agents.values());
+    waiting += state.background.iter().filter(|b| b.needs_you()).count();
     let mut agent_spans = Vec::new();
     if working > 0 {
         agent_spans.push(Span::styled(

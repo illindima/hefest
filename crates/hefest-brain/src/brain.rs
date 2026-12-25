@@ -443,6 +443,10 @@ impl Brain {
                 why.push(format!("review was due on {d}"));
             }
             if n.scope == Scope::Repo || n.scope == Scope::Inbox {
+                // Links are in the folder the note belongs to.
+                let own = n.path.ancestors().find(|p| p.ends_with(".hefest/brain"));
+                let own = own.and_then(|p| p.parent()?.parent());
+                let workspace = own.filter(|_| n.scope == Scope::Repo).unwrap_or(workspace);
                 for link in n.file_links() {
                     let p = workspace.join(&link.path);
                     // Another computer's path is not even asked for.

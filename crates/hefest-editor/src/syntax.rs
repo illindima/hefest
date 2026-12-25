@@ -936,10 +936,39 @@ pub fn highlight_code(lang: &str, path: &std::path::Path, text: &str) -> Vec<Spa
     highlight(&rope, &tree, &config, 0..rope.len_bytes())
 }
 
+/// Like [`highlight_code`], for all of the code at once: the ranges do not overlap.
+pub fn color_code(lang: &str, text: &str) -> Vec<(std::ops::Range<usize>, Hl)> {
+    let mut looks: Vec<Option<Hl>> = vec![None; text.len()];
+    for s in highlight_code(lang, std::path::Path::new(""), text) {
+        let end = s.end.min(looks.len());
+        looks[s.start.min(end)..end].fill(Some(s.hl));
+    }
+    let mut at = 0;
+    let runs = looks.chunk_by(|a, b| a == b).filter_map(|run| {
+        let from = at;
+        at += run.len();
+        Some((from..at, run[0]?))
+    });
+    runs.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn code_gets_one_colour_at_each_place() {
+        let code = "let a = \"x\\n\"; // é";
+        let runs = color_code("rust", code);
+        assert!(runs.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+        assert_eq!(&code[runs[0].0.clone()], "let");
+        // The escape stands out in its string.
+        let escape = runs.iter().find(|r| r.1 == Hl::Escape).unwrap();
+        assert_eq!(&code[escape.0.clone()], "\\n");
+        assert_eq!(runs.last().unwrap().0.end, code.len());
+        assert!(color_code("no such language", code).is_empty());
+    }
 
     #[test]
     fn every_language_compiles_its_query() {

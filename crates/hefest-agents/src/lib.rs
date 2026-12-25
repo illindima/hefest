@@ -1,0 +1,34 @@
+//! Agents as Hefest knows them: programs with an interface of their own, such as Claude Code
+//! and Copilot CLI, run in a terminal. Here is what both versions of Hefest add to that.
+//!
+//! - [`start`]: the command that starts one, told to report what it does.
+//! - [`hooks`]: those reports. The agent runs this program with `hook` for each, which writes a
+//!   line to a file.
+//! - [`follow`]: reads the file, and says what the agent is doing.
+//! - [`live`]: agents that go on when Hefest is closed, each in a small process of its own.
+//! - [`Host`] starts an agent or finds it running; [`Track`] follows one that is shown.
+//! - [`Watch`]: looks at those now and then, for the windows of Hefest.
+//! - [`history`]: the conversations there have been.
+//! - [`names`]: what to call one.
+
+pub mod follow;
+pub mod history;
+pub mod hooks;
+mod host;
+pub mod live;
+pub mod names;
+pub mod start;
+mod watch;
+
+pub use follow::{Follow, News};
+pub use host::{BUSY, Begin, Change, Host, INITIAL, Track, With};
+pub use live::Keepers;
+pub use start::Start;
+pub use watch::{Look, Watch};
+
+/// Seconds since the Unix epoch.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}

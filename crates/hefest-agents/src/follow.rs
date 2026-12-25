@@ -1,0 +1,377 @@
+//! Reads what an agent reports, and says what it is doing.
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+
+use hefest_core::AgentStatus;
+use hefest_core::model::agent::is_session_id;
+use serde_json::Value;
+
+use crate::names;
+
+/// Something new about an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct News {
+    pub status: AgentStatus,
+    /// What it works on, or what it asks.
+    pub detail: String,
+    /// The conversation, to continue it later.
+    pub session: Option<String>,
+    /// When (seconds since the Unix epoch).
+    pub at: u64,
+}
+
+/// An agent's file of events, and what has been read of it.
+#[derive(Debug)]
+pub struct Follow {
+    path: PathBuf,
+    read: u64,
+    /// It reports, so its terminal need not be watched.
+    pub heard: bool,
+    /// The files it changed, with the lines it added and removed.
+    pub files: Vec<(String, usize, usize)>,
+    /// A name for the conversation, from its first request.
+    pub name: Option<String>,
+    status: AgentStatus,
+    /// The tool it wanted to use last.
+    tool: String,
+    /// It asked something that is known word for word.
+    asked: bool,
+}
+
+impl Follow {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            read: 0,
+            heard: false,
+            files: Vec::new(),
+            name: None,
+            status: AgentStatus::Starting,
+            tool: String::new(),
+            asked: false,
+        }
+    }
+
+    /// For an agent that has been running: everything until now, as one piece of news.
+    pub fn join(path: PathBuf) -> (Self, Option<News>) {
+        let mut follow = Self::new(path);
+        let all = follow.news();
+        let session = all.iter().rev().find_map(|n| n.session.clone());
+        // Since when, not when it was last said.
+        let last = all.last().map(|last| {
+            let same = all.iter().rev().take_while(|n| n.status == last.status);
+            News {
+                session,
+                at: same.last().map_or(last.at, |n| n.at),
+                ..last.clone()
+            }
+        });
+        (follow, last)
+    }
+
+    /// What happened since the last time.
+    pub fn news(&mut self) -> Vec<News> {
+        let lines = self.lines();
+        self.heard |= !lines.is_empty();
+        lines.iter().filter_map(|e| self.hear(e)).collect()
+    }
+
+    /// New whole lines; one being written is read next time.
+    fn lines(&mut self) -> Vec<Value> {
+        let read = || -> std::io::Result<Vec<u8>> {
+            let mut file = std::fs::File::open(&self.path)?;
+            file.seek(SeekFrom::Start(self.read))?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        let bytes = read().unwrap_or_default();
+        let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
+            return Vec::new();
+        };
+        self.read += end as u64 + 1;
+        let lines = bytes[..end].split(|b| *b == b'\n');
+        lines
+            .filter_map(|l| serde_json::from_slice(l).ok())
+            .collect()
+    }
+
+    fn hear(&mut self, event: &Value) -> Option<News> {
+        let s = |k: &str| event.get(k).and_then(Value::as_str).unwrap_or("");
+        let line = |text: &str| hefest_brain::one_line(text, 60);
+        let edits = event.get("edits").and_then(Value::as_array);
+        for edit in edits.into_iter().flatten() {
+            self.edited(edit);
+        }
+        let current = self.status;
+        let (status, detail) = match s("hook_event_name") {
+            "SessionStart" => (AgentStatus::Idle, String::new()),
+            "UserPromptSubmit" => {
+                if self.name.is_none() {
+                    self.name = names::from_request(s("prompt"));
+                }
+                (AgentStatus::Working, line(s("prompt")))
+            }
+            "PreToolUse" => {
+                let (tool, question) = (s("tool_name"), s("question"));
+                self.tool = tool_line(event);
+                self.asked = true;
+                match tool {
+                    _ if !question.is_empty() => (AgentStatus::NeedsYou, question.to_string()),
+                    "ask_user" | "AskUserQuestion" => {
+                        (AgentStatus::NeedsYou, "has a question".into())
+                    }
+                    "ExitPlanMode" => (
+                        AgentStatus::NeedsYou,
+                        "has a plan for you to approve".into(),
+                    ),
+                    _ => {
+                        self.asked = false;
+                        (AgentStatus::Working, self.tool.clone())
+                    }
+                }
+            }
+            // It was allowed to, or got its answer.
+            "PostToolUse" if current == AgentStatus::NeedsYou => {
+                (AgentStatus::Working, tool_line(event))
+            }
+            "Notification" => {
+                let text = s("message");
+                // Some only tell, such as that a command in the background ended.
+                let asks = ["permission", "elicitation", "idle"];
+                let kind = s("notification_type");
+                if !kind.is_empty() && !asks.iter().any(|a| kind.contains(a)) {
+                    return None;
+                }
+                // The reminder after a minute of waiting repeats what Stop already said.
+                if text.contains("waiting for your input") && current != AgentStatus::Working {
+                    return None;
+                }
+                // The question itself says more.
+                if current == AgentStatus::NeedsYou && self.asked {
+                    return None;
+                }
+                let text = text
+                    .trim_start_matches("Claude ")
+                    .trim_start_matches("Copilot ")
+                    .replace("needs your permission to use", "permission for");
+                let wanted = text.strip_prefix("permission for ");
+                match wanted.filter(|t| self.tool.starts_with(t.trim())) {
+                    // `Bash cargo test`, not only `Bash`.
+                    Some(_) => (
+                        AgentStatus::NeedsYou,
+                        format!("permission for {}", self.tool),
+                    ),
+                    None => (AgentStatus::NeedsYou, line(&text)),
+                }
+            }
+            "Stop" => (AgentStatus::Done, String::new()),
+            "SessionEnd" => (AgentStatus::Exited, String::new()),
+            _ => return None,
+        };
+        self.status = status;
+        let session = Some(s("session_id").to_string()).filter(|s| is_session_id(s));
+        let at = event.get("at").and_then(Value::as_u64);
+        Some(News {
+            status,
+            detail: detail.chars().filter(|c| !c.is_control()).collect(),
+            session,
+            at: at.unwrap_or_else(crate::now),
+        })
+    }
+
+    fn edited(&mut self, edit: &Value) {
+        let count = |i: usize| edit.get(i).and_then(Value::as_u64).map(|n| n as usize);
+        let path = edit.get(0).and_then(Value::as_str);
+        let (Some(path), Some(added), Some(removed)) = (path, count(1), count(2)) else {
+            return;
+        };
+        match self.files.iter_mut().find(|f| f.0 == path) {
+            Some(f) => {
+                f.1 += added;
+                f.2 += removed;
+            }
+            None => self.files.push((path.to_string(), added, removed)),
+        }
+    }
+}
+
+/// `Edit src/main.rs`, `Bash cargo test`, ...
+fn tool_line(event: &Value) -> String {
+    let tool = event.get("tool_name").and_then(Value::as_str);
+    let input = event.get("tool_input");
+    let keys = [
+        "file_path",
+        "command",
+        "pattern",
+        "url",
+        "query",
+        "description",
+        "path",
+    ];
+    let mut args = keys.iter().filter_map(|k| input?.get(*k)?.as_str());
+    let arg = hefest_brain::one_line(args.next().unwrap_or(""), 50);
+    // Copilot's names are small.
+    let mut name = tool.unwrap_or("Tool").chars();
+    let first = name.next().map(|c| c.to_ascii_uppercase());
+    let name: String = first.into_iter().chain(name).collect();
+    format!("{name} {arg}").trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+
+    use AgentStatus::{Done, Idle, NeedsYou, Working};
+
+    fn after(events: &[Value]) -> (Follow, Vec<Option<(AgentStatus, String)>>) {
+        let mut f = Follow::new(PathBuf::new());
+        let heard = events.iter().map(|e| {
+            let news = f.hear(e)?;
+            Some((news.status, news.detail))
+        });
+        let heard = heard.collect();
+        (f, heard)
+    }
+
+    fn event(name: &str, more: Value) -> Value {
+        let mut e = json!({"hook_event_name": name});
+        let more = more.as_object().unwrap().clone();
+        e.as_object_mut().unwrap().extend(more);
+        e
+    }
+
+    fn says(status: AgentStatus, detail: &str) -> Option<(AgentStatus, String)> {
+        Some((status, detail.into()))
+    }
+
+    #[test]
+    fn events_become_statuses() {
+        let (f, heard) = after(&[
+            event("SessionStart", json!({})),
+            event("UserPromptSubmit", json!({"prompt": "/clear"})),
+            event("UserPromptSubmit", json!({"prompt": "fix it\nnow"})),
+            event(
+                "PreToolUse",
+                json!({"tool_name": "Edit", "tool_input": {"file_path": "src/a.rs"}}),
+            ),
+            event("PostToolUse", json!({"edits": [["/w/a.rs", 2, 1]]})),
+            event("PostToolUse", json!({"edits": [["/w/a.rs", 1, 0]]})),
+            event("Stop", json!({})),
+            // Not news.
+            event(
+                "Notification",
+                json!({"message": "Claude is waiting for your input"}),
+            ),
+            event("Other", json!({})),
+        ]);
+        let want = [
+            says(Idle, ""),
+            says(Working, "/clear"),
+            says(Working, "fix it…"),
+            says(Working, "Edit src/a.rs"),
+            None,
+            None,
+            says(Done, ""),
+            None,
+            None,
+        ];
+        assert_eq!(heard, want);
+        assert_eq!(f.files, [("/w/a.rs".to_string(), 3, 1)]);
+        assert_eq!(f.name.as_deref(), Some("Fix it"));
+    }
+
+    #[test]
+    fn what_it_asks_is_told() {
+        let run = json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"}});
+        let may = json!({"message": "Claude needs your permission to use Bash"});
+        let (_, heard) = after(&[
+            event("Notification", may.clone()),
+            event("PreToolUse", run.clone()),
+            event("Notification", may.clone()),
+            event("PostToolUse", run),
+            event(
+                "PreToolUse",
+                json!({"tool_name": "AskUserQuestion", "question": "Which database?"}),
+            ),
+            // Says less than the question.
+            event(
+                "Notification",
+                json!({"message": "Claude needs your attention"}),
+            ),
+            event("PostToolUse", json!({"tool_name": "AskUserQuestion"})),
+            event("PreToolUse", json!({"tool_name": "ExitPlanMode"})),
+            event("PreToolUse", json!({"tool_name": "ask_user"})),
+        ]);
+        let want = [
+            says(NeedsYou, "permission for Bash"),
+            says(Working, "Bash cargo test"),
+            says(NeedsYou, "permission for Bash cargo test"),
+            says(Working, "Bash cargo test"),
+            says(NeedsYou, "Which database?"),
+            None,
+            says(Working, "AskUserQuestion"),
+            says(NeedsYou, "has a plan for you to approve"),
+            says(NeedsYou, "has a question"),
+        ];
+        assert_eq!(heard, want);
+    }
+
+    #[test]
+    fn copilots_events_are_the_same() {
+        let note = |kind: &str| {
+            let more = json!({"message": "x", "notification_type": kind});
+            event("Notification", more)
+        };
+        let run = json!({"tool_name": "bash", "tool_input": {"command": "ls"}});
+        let (_, heard) = after(&[
+            event("PreToolUse", run),
+            note("shell_completed"),
+            note("permission_prompt"),
+        ]);
+        assert_eq!(heard, [says(Working, "Bash ls"), None, says(NeedsYou, "x")]);
+    }
+
+    #[test]
+    fn a_session_id_cannot_be_an_option() {
+        let mut f = Follow::new(PathBuf::new());
+        let mut of = |id: &str| {
+            let news = f.hear(&event("Stop", json!({"session_id": id})));
+            news.unwrap().session
+        };
+        let real = "5f0c1a2e-8f7b-4c55-9a53-0d6c1b7e2f10";
+        assert_eq!(of(real).as_deref(), Some(real));
+        for bad in ["--dangerously-skip-permissions", "-c", "", "a b", "../x"] {
+            assert_eq!(of(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn one_that_has_been_running_is_joined() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        assert_eq!(Follow::join(path.clone()).1, None);
+        let mut file = std::fs::File::create(&path).unwrap();
+        for e in [
+            event("SessionStart", json!({"session_id": "s1", "at": 5})),
+            event("UserPromptSubmit", json!({"prompt": "go on", "at": 10})),
+            event("PreToolUse", json!({"tool_name": "Read", "at": 20})),
+        ] {
+            writeln!(file, "{e}").unwrap();
+        }
+        write!(file, "{{\"hook_event_name\":").unwrap();
+        let (mut f, now) = Follow::join(path);
+        let now = now.unwrap();
+        // It has been working since it was asked to.
+        assert_eq!((now.status, now.at), (Working, 10));
+        assert_eq!(now.session.as_deref(), Some("s1"));
+        assert_eq!(f.name.as_deref(), Some("Go on"));
+        assert!(f.news().is_empty());
+        writeln!(file, "\"Stop\"}}").unwrap();
+        assert_eq!(f.news().len(), 1);
+    }
+}

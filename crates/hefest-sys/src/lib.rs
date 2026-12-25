@@ -5,12 +5,15 @@
 pub mod caps;
 pub mod files;
 pub mod input;
+pub mod local;
+pub mod outside;
 pub mod paths;
 pub mod process;
 pub mod repos;
 pub mod shells;
 pub mod terminal;
 pub mod trust;
+pub mod workplaces;
 
 pub use caps::Capabilities;
 pub use paths::Paths;

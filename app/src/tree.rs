@@ -2,13 +2,17 @@
 
 use std::collections::HashSet;
 
+use hefest_core::model::files::Places;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// Relative to the open folder.
+    /// As the list of files calls it.
     pub path: String,
     pub depth: usize,
     /// For folders: whether it is open.
     pub folder: Option<bool>,
+    /// One of the folders that are open together.
+    pub place: bool,
 }
 
 impl Row {
@@ -17,10 +21,29 @@ impl Row {
     }
 }
 
-/// `files` must be sorted. Folders come first, then files, ignoring case.
-pub fn rows(files: &[String], open: &HashSet<String>) -> Vec<Row> {
+/// `files` must be sorted. Folders come first, then files, ignoring case. Folders that are open
+/// together are in the order they were added.
+pub fn rows(places: &Places, files: &[String], open: &HashSet<String>) -> Vec<Row> {
     let mut out = Vec::new();
-    level(files, "", 0, open, &mut out);
+    if !places.many() {
+        level(files, "", 0, open, &mut out);
+        return out;
+    }
+    for place in places.all() {
+        let is_open = open.contains(&place.name);
+        out.push(Row {
+            path: place.name.clone(),
+            depth: 0,
+            folder: Some(is_open),
+            place: true,
+        });
+        if is_open {
+            let prefix = format!("{}/", place.name);
+            let from = files.partition_point(|f| **f < *prefix);
+            let n = files[from..].partition_point(|f| f.starts_with(&prefix));
+            level(&files[from..from + n], &prefix, 1, open, &mut out);
+        }
+    }
     out
 }
 
@@ -52,6 +75,7 @@ fn level(files: &[String], prefix: &str, depth: usize, open: &HashSet<String>, o
             path,
             depth,
             folder: Some(is_open),
+            place: false,
         });
         if is_open {
             level(inside, folder, depth + 1, open, out);
@@ -61,6 +85,7 @@ fn level(files: &[String], prefix: &str, depth: usize, open: &HashSet<String>, o
         path: f.clone(),
         depth,
         folder: None,
+        place: false,
     }));
 }
 
@@ -83,7 +108,8 @@ mod tests {
         .into();
         files.sort_unstable();
         let open = HashSet::from(["src".to_string()]);
-        let shown: Vec<_> = rows(&files, &open)
+        let alone = Places::one("/web".into());
+        let shown: Vec<_> = rows(&alone, &files, &open)
             .into_iter()
             .map(|r| (r.path, r.depth, r.folder))
             .collect();
@@ -100,5 +126,24 @@ mod tests {
                 row("src.txt", 0, None),
             ]
         );
+    }
+
+    #[test]
+    fn folders_open_together_keep_their_order_and_show_when_empty() {
+        let places = Places::new("/web".into(), vec!["/api".into(), "/new".into()]);
+        let mut files = ["web/b", "api/src/a", "api/c", "web-old/x"].map(String::from);
+        files.sort_unstable();
+        let open = ["web", "api", "new"].map(String::from).into();
+        let shown = rows(&places, &files, &open);
+        let shown: Vec<_> = shown.iter().map(|r| (&*r.path, r.depth, r.place)).collect();
+        let want = [
+            ("web", 0, true),
+            ("web/b", 1, false),
+            ("api", 0, true),
+            ("api/src", 1, false),
+            ("api/c", 1, false),
+            ("new", 0, true),
+        ];
+        assert_eq!(shown, want);
     }
 }

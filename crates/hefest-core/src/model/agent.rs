@@ -76,6 +76,8 @@ pub struct AgentInfo {
     pub seen: bool,
     /// Where it works, if not in the folder that is open: another worktree or repository.
     pub folder: Option<PathBuf>,
+    /// The process that keeps it running when Hefest is closed, if it has one.
+    pub live: Option<String>,
 }
 
 impl AgentInfo {
@@ -89,6 +91,44 @@ impl AgentInfo {
             session: None,
             seen: true,
             folder: None,
+            live: None,
+        }
+    }
+
+    /// One that was saved, or is found running.
+    pub fn restored(saved: AgentSaved) -> Self {
+        AgentInfo {
+            session: saved.session,
+            folder: saved.folder,
+            live: saved.live,
+            // What happened since is news.
+            since: saved.seen,
+            ..Self::new(&saved.program, saved.name)
+        }
+    }
+
+    /// Asking something, or done and not looked at yet.
+    pub fn waits(&self) -> bool {
+        match self.status {
+            AgentStatus::NeedsYou => true,
+            AgentStatus::Done => !self.seen,
+            _ => false,
+        }
+    }
+
+    /// What a saved layout keeps of it.
+    pub fn saved(&self) -> AgentSaved {
+        AgentSaved {
+            program: self.program.clone(),
+            name: self.name.clone(),
+            session: self.session.clone(),
+            folder: self.folder.clone(),
+            live: self.live.clone(),
+            seen: if self.live.is_some() && self.seen {
+                self.since
+            } else {
+                0
+            },
         }
     }
 
@@ -109,7 +149,7 @@ pub fn is_session_id(id: &str) -> bool {
 }
 
 /// What a saved layout keeps of an agent pane.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSaved {
     pub program: String,
     pub name: String,
@@ -117,6 +157,94 @@ pub struct AgentSaved {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
+    /// The process it was left running in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<String>,
+    /// When what was last seen of it happened; what is later is news.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub seen: u64,
+}
+
+fn zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// An agent that is running, but in no window of this Hefest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Background {
+    /// The process that keeps it.
+    pub id: String,
+    pub program: String,
+    pub name: String,
+    pub folder: PathBuf,
+    pub session: Option<String>,
+    /// None: it does not say.
+    pub status: Option<AgentStatus>,
+    pub detail: String,
+    pub since: u64,
+}
+
+impl Background {
+    pub fn needs_you(&self) -> bool {
+        self.status == Some(AgentStatus::NeedsYou)
+    }
+
+    pub fn saved(&self) -> AgentSaved {
+        AgentSaved {
+            program: self.program.clone(),
+            name: self.name.clone(),
+            session: self.session.clone(),
+            folder: Some(self.folder.clone()),
+            live: Some(self.id.clone()),
+            seen: 0,
+        }
+    }
+}
+
+/// A conversation with an agent that can be continued.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Past {
+    pub session: String,
+    pub program: String,
+    /// Its name, or its first request.
+    pub title: String,
+    /// The start of its first request.
+    pub first: String,
+    pub folder: PathBuf,
+    /// The folder is no longer there. Agents only find a conversation in the folder it was in.
+    pub gone: bool,
+    /// The branch it was last on.
+    pub branch: Option<String>,
+    /// When it was last asked something.
+    pub last: u64,
+}
+
+impl Past {
+    /// Whether each word of `words` is somewhere in it.
+    pub fn matches(&self, words: &str) -> bool {
+        let folder = self.folder.to_string_lossy();
+        let branch = self.branch.as_deref().unwrap_or("");
+        let all: [&str; 5] = [&self.title, &self.first, branch, &self.program, &folder];
+        let all = all.join("\n").to_lowercase();
+        let words = words.to_lowercase();
+        words.split_whitespace().all(|w| all.contains(w))
+    }
+
+    pub fn saved(&self) -> AgentSaved {
+        AgentSaved {
+            program: self.program.clone(),
+            name: self.title.clone(),
+            session: Some(self.session.clone()),
+            folder: Some(self.folder.clone()),
+            ..AgentSaved::default()
+        }
+    }
+}
+
+/// A folder's own name.
+pub fn place(folder: &std::path::Path) -> String {
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    name.to_string_lossy().into_owned()
 }
 
 /// Counts for the status bar: (working, waiting for you, unseen done).

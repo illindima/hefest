@@ -40,7 +40,9 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
 | `hefest-lsp` | adapter | core, sys | language server client: chooses the servers for a file, syncs documents, reports problems, formats, finds definitions (and keeps source that only a server has, `sources.rs`), suggests and explains |
 | `hefest-plugins` | adapter | core, sys | installed plugins: fetching with git, keeping and reading them |
 | `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them |
-| `hefest-ui` | ui | core, editor, diff, term | ratatui rendering, the `Pane` trait and every pane, theme |
+| `hefest-agents` | adapter | core, sys, term | agents: the command that starts one, what it reports, those that run without a window, past conversations, names |
+| `hefest-preview` | adapter | core, sys | Markdown laid out; pictures, SVG and PDF read and painted in a process of their own |
+| `hefest-ui` | ui | core, editor, diff, term, preview | ratatui rendering, the `Pane` trait and every pane, theme |
 | `hefest` | root | all | CLI, event loop, effect executor, background services |
 
 Two rules keep it honest:
@@ -60,7 +62,9 @@ model/            what Hefest is about — plain data, serde, no behaviour beyon
   layout.rs       PaneId, PaneKind, Node (the split tree), Dir, Axis, LayoutSnapshot
   geometry.rs     Rect, and splitting it
   key.rs input.rs Key { code, mods }, mouse and paste events: Hefest's own, not crossterm's
-  files.rs        FileIndex: the folder's files, sorted, relative, '/'-separated
+  files.rs        FileIndex: the files, sorted, relative, '/'-separated; Places: the open folders
+  each.rs         Each: one value per repository, and which one is shown
+  preview.rs      which files have a preview
   find.rs         FindRequest, SearchQuery, Hit, SearchStats
   git/            Status, Change, Commit + GraphBuilder, Branch, Stash, FileDiffView, …
   agent.rs        AgentInfo, AgentStatus, AgentSaved
@@ -97,6 +101,8 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | `hefest-store` | `Store`: `latest_for(folder)`, `save_state`, `load_state` |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
 | `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `fake` (an in-process server for tests) |
+| `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `watch`, `history`, `names` |
+| `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
 | `hefest-update` | `lib` (the newest release, asked at every start, once a day while the app stays open, and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening) |
 
@@ -108,7 +114,7 @@ view/            the frame: tab bar, panes, status bar, overlays
   tabs.rs leader.rs panes.rs status.rs overlays.rs
 pane.rs          the Pane trait, PaneOutcome, Request, PaneMsg
 panes/           one file per pane: editor, file_tree, search, git, diff, log, terminal,
-                 agents, worktrees, brain, welcome, help, scratch
+                 agents, worktrees, brain, preview, welcome, help, scratch
 finder.rs find.rs  the go-to-file and Find in Files overlays
 theme.rs         colours and glyph sets
 ```
@@ -122,6 +128,7 @@ logging.rs       tracing to <state>/logs
 keys.rs          `hefest keys`: prints each input event as Hefest reads it
 update.rs        `hefest update` and `hefest ui`, on top of hefest-update
 plugins.rs       `hefest plugin`, on top of hefest-plugins
+agents.rs        `hefest agents`, on top of hefest-agents
 services.rs      AppMsg (results of background work), DocStore, file load/save, clipboard
 app/
   mod.rs         App: state + panes + services; dispatch()
@@ -133,6 +140,7 @@ app/
   agent.rs term.rs git.rs trees.rs brain.rs find.rs nav.rs   one service each
   lsp.rs files.rs                                  language servers; file operations
   assist.rs        suggestions while typing, what a name is (key or resting pointer)
+  preview.rs       previews: what a pane wants painted, asked of the reader process
   tasks.rs         running, testing and building projects in a terminal
 ```
 
@@ -274,7 +282,8 @@ A worked example, `ctrl+] v`:
   the repositories are listed in `<data>/repos.json` (`hefest_sys::repos`). While the view is
   seen, each is looked at every 2.5 s in a job of its own that is skipped while the last one still
   runs; what follows from two commits is remembered. Looking uses only the git commands allowed
-  in untrusted folders. An agent belongs to the innermost worktree around its folder
+  in untrusted folders, except `git merge-tree`, which says whether a merge would conflict and may run a
+  merge program that the repository names: it is asked in trusted ones only. An agent belongs to the innermost worktree around its folder
   (`home_of`); `AgentInfo::folder` is set when that is not the folder that is open.
 - **Panes stay I/O-free.** The Source Control, Diff and History panes return
   `Request::Git(GitRequest)`; results come back as `PaneMsg`s (`GitStatus`, `GitRefs`,
@@ -293,6 +302,23 @@ A worked example, `ctrl+] v`:
 - **Gutter marks** compare each open document with its index version. The base text is
   re-read when the status changes; marks are recomputed off the UI thread whenever the
   document version changes (one job per file in flight).
+
+## 5b2. Several folders
+
+`Places` is the list of open folders. The first is the main one: its settings, setup and session
+are used, and terminals and agents start there unless a file of another folder is in front. With one
+folder, paths are relative to it as they always were. With several, they begin with the folder's name
+(`web/src/a.ts`), so everything that passes paths around needs no second value; only `Places::abs`
+and its opposite know the folders. Names are unique, and folders inside each other are refused.
+
+- `<data>/workplaces.json` (`hefest_sys::workplaces`) keeps which others belong to a main folder, for
+  both versions.
+- Git has one state per repository, in `Each<T>`. A job carries the number of the repository it was
+  asked for, and its answer goes there, whichever is shown by then. Two folders of one repository
+  share one.
+- Trust, language servers, project tasks and notes are looked up per folder. Agents get the
+  other trusted folders by `--add-dir`, and are told files relative to where they run
+  (`Places::mention`).
 
 ## 5c. Terminals
 
@@ -317,11 +343,13 @@ A worked example, `ctrl+] v`:
   `claude`, `copilot` or a custom CLI; `AppState::agents` records each one's program,
   name, status, last detail, Claude conversation id and whether its latest alert was seen.
   `Action::NewAgent` places it (the first beside the main pane, later ones stacked under
-  the last agent); the app's `SpawnPane` handling builds the command (`app/agent.rs`).
+  the last agent); the app's `SpawnPane` handling asks `hefest_agents::Host` to start it or to join the one that runs
+  (`app/agent.rs`). The window version uses the same crate.
 - **Claude Code's arguments:** `--resume <id>` (a restored or restarted agent),
   `--model`, `--permission-mode`, `--settings <run dir>/hooks.json`, `--mcp-config` (the
   brain's server) and `--append-system-prompt` (how to use the brain). The environment
-  names the pane's events file: `HEFEST_AGENT_EVENTS=<state>/agents/<pid>/<pane>.jsonl`.
+  names the agent's events file: `HEFEST_AGENT_EVENTS=<its folder>/events.jsonl`. Copilot gets the
+  same hooks from a small plugin (`--plugin-dir`), and custom agents none.
 - **Status from hooks.** The hook settings run `"<hefest>" hook` on SessionStart,
   UserPromptSubmit, PreToolUse, Notification, Stop and SessionEnd. `hefest hook` reads the
   event on stdin, keeps the few fields status needs, appends one line to the events file,
@@ -330,7 +358,7 @@ A worked example, `ctrl+] v`:
   SessionStart → ready (+ conversation id), UserPromptSubmit / PreToolUse → working (with
   the prompt or `Tool target`), Notification → needs you (except the idle reminder),
   Stop → done, SessionEnd → exited. A pane whose program ended is exited.
-- **Other agents** get status from terminal activity: sustained output → working, quiet
+- **Agents without hooks** get status from terminal activity: sustained output → working, quiet
   for 1.5 s after ≥ 4 s of work → done (shorter → ready), the bell → needs you.
 - **Alerts.** `Action::AgentStatus` updates the record in the reducer; a "needs you" or
   "done" in a pane without focus clears `seen`, sets a status-bar message naming the pane
@@ -338,6 +366,14 @@ A worked example, `ctrl+] v`:
   terminal (`hefest_sys::terminal::notify`). Focusing the pane marks it seen.
 - **Attach.** `Pane::attachment()` gives the selection and where it is; the app formats a
   file selection as `@path#Lx-y` (Claude Code reads it) and pastes it into the tab's agent.
+- **Keepers.** With `agents.keep_running` an agent's terminal belongs to a process of its own
+  (`hefest-agents/src/live.rs`), not to the window. It keeps the PTY and the screen, and a window
+  joins it over a socket in a folder only the user can read (on Windows a local port, with a key from that
+  folder): it is sent the screen
+  as it is (`hefest-term/src/replay.rs`), then what follows. Each keeper has a folder in
+  `<state>/live` with its record, so any window, `hefest agents` and the next start find it. It ends with
+  its agent, when it is told to, or after 24 quiet hours with nobody there if the conversation can
+  be continued.
 - **Restore.** Layout snapshots keep `(pane, AgentSaved { program, name, session })`;
   restoring starts each agent again with `--resume`. A restart that exits within 10 s
   drops the conversation id so the next start is fresh.
@@ -354,6 +390,7 @@ A worked example, `ctrl+] v`:
    ├─ M1: file load/save, index scans, project search via spawn_blocking
    ├─ M2: git status, diffs, network operations and gutter marks via spawn_blocking
    ├─ agents: hook events read every 250 ms on the UI thread (small appends)
+   ├─ previews: a reader process paints pictures, SVG and PDF; it is stopped when it takes too long
    └─ brain: indexing + embedding on a low-priority bounded worker pool
  blocking pool (spawn_blocking): file I/O, scans, searches, gix operations, tantivy commits
  dedicated threads: hefest-syntax (tree-sitter parses), hefest-git (index writes, in order), notify's watcher + debouncer,

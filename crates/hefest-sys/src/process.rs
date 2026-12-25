@@ -19,6 +19,27 @@ pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// Starts a program that goes on when Hefest ends, or the terminal Hefest is in. It should call
+/// [`stand_alone`] first thing.
+pub fn start_apart(cmd: &mut Command) -> std::io::Result<()> {
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = cmd.spawn()?;
+    // Somebody has to take note of its end while Hefest is there.
+    std::thread::Builder::new()
+        .name("hefest-apart".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    Ok(())
+}
+
+/// Leaves the terminal this program was started from, which would take it along when it closes.
+/// On Windows it has none (see [`background_command`]).
+pub fn stand_alone() {
+    #[cfg(unix)]
+    let _ = nix::unistd::setsid();
+}
+
 /// Windows' own shell looks for programs in the working folder before `PATH`, and what npm
 /// installs starts `node` through it: in a cloned project that may be anyone's `node.exe`.
 /// This turns that off.
@@ -197,8 +218,16 @@ pub fn is_executable(path: &Path) -> bool {
 pub fn replace_exe(new: &Path, exe: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        let old = exe.with_extension("exe.old");
-        let _ = std::fs::remove_file(&old);
+        // One that still runs, such as the keeper of an agent, cannot be deleted.
+        let old = |n: u32| match n {
+            0 => exe.with_extension("exe.old"),
+            n => exe.with_extension(format!("exe.old{n}")),
+        };
+        for n in 0..10 {
+            let _ = std::fs::remove_file(old(n));
+        }
+        let old = (0..10).map(old).find(|p| !p.exists());
+        let old = old.unwrap_or_else(|| exe.with_extension("exe.old"));
         if exe.exists() {
             std::fs::rename(exe, &old)?;
         }
