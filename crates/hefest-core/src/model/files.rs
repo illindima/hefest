@@ -291,8 +291,13 @@ mod tests {
         assert_eq!(one.short("src/a.ts"), "a.ts");
         assert!(two.split("other/x").is_none());
         // What is elsewhere is shown, and opened, by its whole path.
-        assert_eq!(two.show(Path::new("/x/c.rs")), "/x/c.rs");
-        assert_eq!(two.abs("/x/c.rs"), Path::new("/x/c.rs"));
+        let other = if cfg!(windows) {
+            r"C:\x\c.rs"
+        } else {
+            "/x/c.rs"
+        };
+        assert_eq!(two.show(Path::new(other)), other);
+        assert_eq!(two.abs(other), Path::new(other));
         assert_eq!(two.renamed(&one, "src/a.ts").unwrap(), "web/src/a.ts");
         assert_eq!(one.renamed(&two, "api/b"), None);
     }

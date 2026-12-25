@@ -695,8 +695,8 @@ mod tests {
     #[test]
     fn links_lead_to_files_of_the_folder_and_nowhere_else() {
         let (from, root) = (Path::new("/w/docs/a.md"), Path::new("/w"));
-        let to = |t: &str| beside(from, root, t).map(|(p, a)| (p.display().to_string(), a));
-        let at = |p: &str, a: &str| Some((p.to_string(), a.to_string()));
+        let to = |t: &str| beside(from, root, t);
+        let at = |p: &str, a: &str| Some((PathBuf::from(p), a.to_string()));
         assert_eq!(to("b.md#part"), at("/w/docs/b.md", "part"));
         assert_eq!(to("../my%20pic.png?raw=true"), at("/w/my pic.png", ""));
         assert_eq!(to("/src/x.rs"), at("/w/src/x.rs", ""));
