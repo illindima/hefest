@@ -14,6 +14,7 @@ use hefest_core::TicketAt;
 use hefest_core::config::{Connection, Listed, Service, Source};
 use hefest_core::model::ticket::{Detail, Move, Stage, Ticket, on_the_web, one_line};
 use hefest_git::GitError;
+use hefest_preview::markdown::shown;
 use hefest_sys::{Paths, trust};
 use hefest_tracker::Tracker;
 use hefest_tracker::desk::{self, Desk};
@@ -876,7 +877,7 @@ impl Workspace {
                 move |tracker| tracker.open(&ticket),
                 move |this, detail, window, cx| match detail {
                     Ok(d) => {
-                        this.start_agent_on(&agent, folder, Some(d.request()), window, cx);
+                        this.start_agent_on(&agent, folder, Some(d.request(shown)), window, cx);
                     }
                     Err(e) => this.warn(e, cx),
                 },
@@ -899,17 +900,17 @@ impl Workspace {
                 let ask = if asks {
                     let detail =
                         desk::tracker(desk.as_ref(), &source).and_then(|t| t.open(&ticket));
-                    Some(detail.map_err(GitError::Failed)?.request())
+                    Some(detail.map_err(GitError::Failed)?.request(shown))
                 } else {
                     None
                 };
-                let path = repo.tree_for(&branch, |b| ticket.is_on(b))?;
-                // The same repository, by the same authors: git would have refused otherwise.
-                if let Some(file) = trusts {
-                    let kept = trust::keep(&file, &path, true);
+                let tree = repo.tree_for(&branch, |b| ticket.is_on(b))?;
+                // Any other one keeps the answer it has, or is asked about.
+                if let Some(file) = trusts.filter(|_| tree.begun) {
+                    let kept = trust::keep(&file, &tree.path, true);
                     kept.map_err(|e| GitError::Io(e.to_string()))?;
                 }
-                Ok((path, ask))
+                Ok((tree.path, ask))
             },
             move |this, (path, ask), window, cx| {
                 match agent {

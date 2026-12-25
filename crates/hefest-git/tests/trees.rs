@@ -338,3 +338,28 @@ fn what_would_happen_to_a_worktree_is_known_before() {
         "trusted since"
     );
 }
+
+#[test]
+fn only_a_worktree_that_begins_at_the_base_is_the_repositorys_own_work() {
+    let (_dir, root) = app();
+    let repo = open(&root);
+    let on = |b: &str| b.contains("shop-12");
+    let new = repo.tree_for("shop-12-cart", on).unwrap();
+    assert!(new.begun && new.path.ends_with("shop-12-cart"));
+    // The next time it is found, whatever is in it by then.
+    let again = repo.tree_for("shop-12-other", on).unwrap();
+    assert_eq!((&again.path, again.begun), (&new.path, false));
+    // Somebody else's branch, checked out for the first time.
+    git(&root, &["branch", "shop-13-theirs"]);
+    let theirs = repo.tree_for("shop-13-theirs", |b| b == "shop-13-theirs");
+    assert!(!theirs.unwrap().begun);
+    // Without trust one may be found, but not made.
+    let strange = Repo::discover_as(&root, false).unwrap().unwrap();
+    assert!(!strange.tree_for("x", on).unwrap().begun);
+    assert!(strange.tree_for("shop-14", |b| b == "shop-14").is_err());
+    // A list that names a folder of another repository is not believed.
+    std::fs::remove_dir_all(&new.path).unwrap();
+    std::fs::create_dir(&new.path).unwrap();
+    git(&new.path, &["init", "-q"]);
+    assert!(repo.tree_for("shop-12-cart", on).is_err());
+}

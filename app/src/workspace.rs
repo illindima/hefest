@@ -1922,6 +1922,7 @@ mod tests {
         ClipboardItem, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
         point,
     };
+    use hefest_sys::trust;
 
     /// A window with one file open and a letter typed into it.
     fn edited(name: &str, cx: &mut TestAppContext) -> (Entity<Workspace>, PathBuf) {
@@ -2965,6 +2966,25 @@ mod tests {
         wait_for(&view, "the worktree", cx, &|w, _| {
             w.tickets.works_on("cart-forgets-items")
         });
+        // It is trusted like the repository. Found again, it keeps what was said about it.
+        let kept = trust::file(&dir.path().join("data"));
+        let tree = web
+            .with_file_name("web.worktrees")
+            .join("cart-forgets-items");
+        assert_eq!(trust::answer(&kept, &tree), Some(true));
+        trust::keep(&kept, &tree, false).unwrap();
+        view.update(cx, |w, _| {
+            w.toasts.clear();
+            w.config.agents.claude = "/no/such/claude".into();
+        });
+        click("ticket-start", cx);
+        pick("Claude in its worktree", cx);
+        wait_for(&view, "the worktree again", cx, &|w, _| {
+            w.toasts
+                .iter()
+                .any(|t| t.text.starts_with("Claude Code was not found"))
+        });
+        assert_eq!(trust::answer(&kept, &tree), Some(false));
         // What is done is out of the way.
         click("stage-cart-forgets-items", cx);
         pick("Done", cx);

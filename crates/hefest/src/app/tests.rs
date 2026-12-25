@@ -1735,18 +1735,22 @@ async fn a_task_is_written_down_handed_to_an_agent_and_done() {
     until_shown(&mut a, "○ Cart forgets items").await;
     let file = root.join(".hefest/tasks/cart-forgets-items.md");
     let text = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, text + "\nAfter signing in.\n").unwrap();
+    std::fs::write(&file, text + "\nSlow.\n").unwrap();
 
     // The first choice is Claude Code in a worktree. What to do is typed, not sent.
     type_keys(&mut a, "w");
     until_shown(&mut a, "Who works on cart-forgets-items?").await;
     type_keys(&mut a, "enter");
-    until_shown(&mut a, "After signing in.").await;
+    until_shown(&mut a, "Slow.").await;
     let agent = a.state.focused();
     assert_eq!(a.state.kind_of(agent), Some(PaneKind::Agent));
     let folder = a.state.agents[&agent].folder.clone().unwrap();
     assert!(folder.ends_with("cart-forgets-items"), "{folder:?}");
     assert!(screen(&mut a).contains("Work on the task cart-forgets-items"));
+    let answers = own.path().join("trusted.json");
+    assert_eq!(hefest_sys::trust::answer(&answers, &folder), Some(true));
+    // Found again, it keeps what was said about it.
+    hefest_sys::trust::keep(&answers, &folder, false).unwrap();
     settle(&mut a, Duration::from_millis(600)).await;
     assert_eq!(a.state.agents[&agent].status, AgentStatus::Idle);
 
@@ -1757,6 +1761,21 @@ async fn a_task_is_written_down_handed_to_an_agent_and_done() {
     until_shown(&mut a, "✓ Cart forgets items").await;
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("---\nstatus: done\n"), "{text}");
+
+    // On what is done one can go on, in the worktree it has.
+    let agents = a.state.agents.len();
+    type_keys(&mut a, "w");
+    until_shown(&mut a, "Who works on cart-forgets-items?").await;
+    type_keys(&mut a, "enter");
+    pump(&mut a, "a second agent", |a| a.state.agents.len() > agents).await;
+    let there = a
+        .state
+        .agents
+        .values()
+        .filter(|i| i.folder.as_ref() == Some(&folder));
+    assert_eq!(there.count(), 2);
+    assert_eq!(hefest_sys::trust::answer(&answers, &folder), Some(false));
+    type_keys(&mut a, "ctrl+] u");
 
     // Nobody connects a tracker by accident, and nothing of a wrong address is kept.
     type_keys(&mut a, "+");

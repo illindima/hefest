@@ -107,6 +107,15 @@ impl Trees {
     }
 }
 
+/// What [`Repo::tree_for`] found or made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeFor {
+    pub path: PathBuf,
+    /// Made now, on a branch that begins at the base: all in it is what the repository had, so
+    /// who trusts that trusts this. Anybody may have written what is in another one.
+    pub begun: bool,
+}
+
 impl Repo {
     /// Another worktree of this repository, trusted like this one. The list of them is the
     /// repository's own, and could name any folder: one of another repository is refused.
@@ -445,13 +454,17 @@ impl Repo {
     }
 
     /// The worktree with a branch of this kind, if there is one. Else a new one, on `branch`.
-    pub fn tree_for(&self, branch: &str, is_it: impl Fn(&str) -> bool) -> Result<PathBuf> {
+    /// Looking is allowed in a repository that is not trusted, making one is not.
+    pub fn tree_for(&self, branch: &str, is_it: impl Fn(&str) -> bool) -> Result<TreeFor> {
         let mut all = self.worktrees()?.into_iter().skip(1);
         let found = all.find(|w| w.branch.as_deref().is_some_and(&is_it) && w.path.is_dir());
-        match found {
-            Some(w) => Ok(dunce_canonical(&w.path)),
-            None => self.add_tree(branch),
+        if let Some(w) = found {
+            let path = self.sibling(&w.path)?.workdir().to_path_buf();
+            return Ok(TreeFor { path, begun: false });
         }
+        let begun = self.tip(branch)?.is_none();
+        let path = self.add_tree(branch)?;
+        Ok(TreeFor { path, begun })
     }
 
     /// Merges a worktree's branch into the base, in the worktree that has the base. A merge

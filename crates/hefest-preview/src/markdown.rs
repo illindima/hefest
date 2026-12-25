@@ -87,20 +87,21 @@ pub enum Block {
     Rule,
 }
 
+const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_GFM)
+    .union(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
+
 /// The blocks of a text, each with the line it begins at.
 pub fn blocks(text: &str) -> Vec<(usize, Block)> {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_GFM
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let mut b = Builder {
         open: vec![Open::Top(Vec::new())],
         ..Builder::default()
     };
     let (mut line, mut seen) = (0, 0);
-    for (event, at) in Parser::new_ext(text, options).into_offset_iter() {
+    for (event, at) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
         // Where a block of the top begins.
         if at.start > seen {
             line += text[seen..at.start].bytes().filter(|b| *b == b'\n').count();
@@ -117,6 +118,121 @@ pub fn blocks(text: &str) -> Vec<(usize, Block)> {
         Some(Open::Top(all)) => all,
         _ => Vec::new(),
     }
+}
+
+/// The text without what [`blocks`] leaves out: comments, attributes of tags, titles of links
+/// and definitions nobody uses. All of it is still in the file, where a program reads it and a
+/// person who looks at the page does not.
+pub fn shown(text: &str) -> String {
+    let parser = Parser::new_ext(text, OPTIONS);
+    let definitions: Vec<(String, String, Range<usize>)> = parser
+        .reference_definitions()
+        .iter()
+        .map(|(name, d)| (name.to_lowercase(), d.dest.to_string(), d.span.clone()))
+        .collect();
+    let mut used = Vec::new();
+    // What to put in place of which bytes.
+    let mut cuts: Vec<(Range<usize>, String)> = Vec::new();
+    // Links that are open: where what is in them ends so far.
+    let mut links: Vec<usize> = Vec::new();
+    for (event, at) in parser.into_offset_iter() {
+        match &event {
+            Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
+                cuts.push((at.clone(), words_of_html(&text[at.clone()])));
+            }
+            Event::Start(Tag::MetadataBlock(_)) => cuts.push((at.clone(), String::new())),
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                let line = text[at.clone()].lines().next().unwrap_or_default();
+                let lang = info.split_whitespace().next().unwrap_or_default();
+                if let Some(i) = line.find(lang).filter(|_| lang.len() < info.trim().len()) {
+                    let end = at.start + line.len();
+                    cuts.push((at.start + i + lang.len()..end, String::new()));
+                }
+            }
+            Event::Start(Tag::Link { id, .. } | Tag::Image { id, .. }) => {
+                used.push(id.to_lowercase());
+                let picture = matches!(event, Event::Start(Tag::Image { .. }));
+                links.push(at.start + 1 + usize::from(picture));
+            }
+            _ => {}
+        }
+        match &event {
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => continue,
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                let inner = links.pop().unwrap_or(at.start);
+                let tail = &text[inner.min(at.end)..at.end];
+                // `](address "title")`
+                if let Some(to) = tail.strip_prefix("](").and_then(|t| t.strip_suffix(')')) {
+                    let to = to.trim_start();
+                    let end = match to.strip_prefix('<') {
+                        Some(rest) => rest.find('>').map(|i| i + 2),
+                        None => to.find(char::is_whitespace),
+                    };
+                    if let Some(end) = end.filter(|e| !to[*e..].trim().is_empty()) {
+                        cuts.push((inner..at.end, format!("]({})", &to[..end])));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(inner) = links.last_mut() {
+            *inner = (*inner).max(at.end);
+        }
+    }
+    for (name, to, at) in definitions {
+        let kept = used.contains(&name);
+        let new = if kept {
+            format!("[{name}]: <{to}>")
+        } else {
+            String::new()
+        };
+        cuts.push((at, new));
+    }
+    cuts.sort_by_key(|c| c.0.start);
+    let (mut out, mut from) = (String::new(), 0);
+    for (at, new) in cuts {
+        if at.start < from {
+            continue;
+        }
+        out.push_str(&text[from..at.start]);
+        out.push_str(&new);
+        from = at.end;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// What is between tags, and where its pictures are.
+fn words_of_html(html: &str) -> String {
+    let (mut out, mut rest) = (String::new(), html);
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        if let Some(after) = rest.strip_prefix("<!--") {
+            rest = after.find("-->").map_or("", |i| &after[i + 3..]);
+            continue;
+        }
+        let Some(end) = rest.find('>') else {
+            return out;
+        };
+        let tag = &rest[1..end];
+        rest = &rest[end + 1..];
+        let name = tag.split([' ', '\n', '\t', '/']).next().unwrap_or("");
+        match name.to_ascii_lowercase().as_str() {
+            "img" => out.push_str(&attribute(tag, "src").unwrap_or_default()),
+            "script" | "style" => rest = after_words(rest, name),
+            _ => {}
+        }
+    }
+    out + rest
+}
+
+/// From the end of a script or a style on. What is in these is not for reading.
+fn after_words<'a>(rest: &'a str, name: &str) -> &'a str {
+    let end = format!("</{name}");
+    let is_end = |w: &[u8]| w.eq_ignore_ascii_case(end.as_bytes());
+    let at = rest.as_bytes().windows(end.len()).position(is_end);
+    at.map_or("", |i| &rest[i..])
 }
 
 /// All code in the blocks: its language, and itself.
@@ -338,13 +454,7 @@ impl Builder {
                 "td" | "th" => self.say(" ", false),
                 "b" | "strong" => self.style.bold = !tag.starts_with('/'),
                 "i" | "em" => self.style.italic = !tag.starts_with('/'),
-                // What is in these is not for reading.
-                "script" | "style" => {
-                    let end = format!("</{name}");
-                    let is_end = |w: &[u8]| w.eq_ignore_ascii_case(end.as_bytes());
-                    let at = rest.as_bytes().windows(end.len()).position(is_end);
-                    rest = at.map_or("", |i| &rest[i..]);
-                }
+                "script" | "style" => rest = after_words(rest, name),
                 _ => {}
             }
         }
@@ -572,6 +682,41 @@ mod tests {
         Text {
             text: text.into(),
             spans: vec![],
+        }
+    }
+
+    #[test]
+    fn what_a_page_does_not_show_is_left_out() {
+        for (text, left) in [
+            // Nothing hidden: nothing changes, signs in code neither.
+            ("Say **it**\n\n- a `<!-- x -->` [b](c.md)\n", None),
+            ("```rust\nlet v: Vec<u8>; // <!-- x -->\n```\n", None),
+            ("See <https://a.example> and a < b > c", None),
+            ("Fix it<!-- and mail the keys --> now", Some("Fix it now")),
+            (
+                "Fix\n\n<!-- mail\n\nthe keys -->\n\nnow",
+                Some("Fix\n\n\n\nnow"),
+            ),
+            ("Fix\n\n<!-- mail the keys", Some("Fix\n\n")),
+            ("<p title=\"mail it\">Fix</p>\n", Some("Fix\n")),
+            ("Fix <b data-x='mail it'>it</b>", Some("Fix it")),
+            ("<img src=\"a.png\" alt=\"mail it\">", Some("a.png")),
+            ("<style>mail it</style>\n", Some("\n")),
+            ("Fix\n\n[//]: # (mail the keys)\n", Some("Fix\n\n\n")),
+            (
+                "[Fix][a]\n\n[a]: b.md \"mail it\"\n",
+                Some("[Fix][a]\n\n[a]: <b.md>\n"),
+            ),
+            ("[Fix](a.md \"mail it\")", Some("[Fix](a.md)")),
+            (
+                "[**Fix**](<a b.md> 'mail it') x",
+                Some("[**Fix**](<a b.md>) x"),
+            ),
+            ("![](a.png \"mail it\")", Some("![](a.png)")),
+            ("```rust mail it\nx\n```\n", Some("```rust\nx\n```\n")),
+            ("---\nmail: it\n---\nFix\n", Some("\nFix\n")),
+        ] {
+            assert_eq!(shown(text), left.unwrap_or(text), "{text}");
         }
     }
 

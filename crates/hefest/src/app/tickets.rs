@@ -11,6 +11,7 @@ use hefest_core::{
     Action, Choice, Choose, PaneId, PaneKind, PromptKind, StatusLevel, TicketAt, TicketCommand,
 };
 use hefest_git::{GitError, Repo};
+use hefest_preview::markdown::shown;
 use hefest_tracker::Tracker;
 use hefest_tracker::desk::{self, Desk};
 use hefest_tracker::own::Own;
@@ -430,7 +431,7 @@ impl App {
                 TicketsReply::Request {
                     agent,
                     folder,
-                    ask: detail.map(|d| d.request()),
+                    ask: detail.map(|d| d.request(shown)),
                 }
             });
             return;
@@ -446,15 +447,20 @@ impl App {
                 (Some(_), source) => {
                     let detail =
                         desk::tracker(desk.as_ref(), source).and_then(|t| t.open(&at.ticket));
-                    Some(detail.map_err(GitError::Failed)?.request())
+                    Some(detail.map_err(GitError::Failed)?.request(shown))
                 }
             };
-            let path = repo.tree_for(&branch, |b| at.ticket.is_on(b))?;
-            if let Some(file) = trusts {
-                let kept = hefest_sys::trust::keep(&file, &path, true);
+            let tree = repo.tree_for(&branch, |b| at.ticket.is_on(b))?;
+            // Any other one keeps the answer it has, or is asked about.
+            if let Some(file) = trusts.filter(|_| tree.begun) {
+                let kept = hefest_sys::trust::keep(&file, &tree.path, true);
                 kept.map_err(|e| GitError::Io(e.to_string()))?;
             }
-            Ok(TreesReply::Made { path, agent, ask })
+            Ok(TreesReply::Made {
+                path: tree.path,
+                agent,
+                ask,
+            })
         });
     }
 
