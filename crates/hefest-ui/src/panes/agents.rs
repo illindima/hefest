@@ -4,16 +4,17 @@
 
 use std::borrow::Cow;
 
-use hefest_core::model::agent::{ago, place};
+use hefest_core::model::agent::{Answer, Request, ago, place};
 use hefest_core::{
     Action, AgentStatus, Key, KeyCode, Mouse, MouseButton, MouseKind, PaneCommand, PaneId,
-    PaneKind, StatusLevel,
+    PaneKind, PromptKind, StatusLevel,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
+use unicode_width::UnicodeWidthChar;
 
 use super::binding;
 use crate::pane::{Pane, PaneOutcome, RenderCtx};
@@ -52,6 +53,7 @@ pub struct AgentsPane {
     /// What the keys need of the rows, as last rendered.
     names: Vec<String>,
     opens: Vec<Action>,
+    requests: Vec<Option<Request>>,
 }
 
 impl AgentsPane {
@@ -143,6 +145,27 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
     out
 }
 
+/// All of a text in lines of `width` cells, with nothing left out or moved together: it is what
+/// somebody decides about.
+pub(crate) fn unchanged(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let (mut row, mut used) = (String::new(), 0);
+        for c in line.chars() {
+            let c = if c == '\t' { ' ' } else { c };
+            let cells = c.width().unwrap_or(0);
+            if used + cells > width.max(2) {
+                out.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            row.push(c);
+            used += cells;
+        }
+        out.push(row);
+    }
+    out
+}
+
 /// The color of a status.
 pub(crate) fn status_style(t: &Theme, s: AgentStatus) -> Style {
     let c = match s {
@@ -180,6 +203,7 @@ impl Pane for AgentsPane {
             ("enter", "open"),
             ("n", "Claude Code"),
             ("c", "Copilot"),
+            ("a", "another"),
             ("r", "rename"),
             ("b", "to background"),
             ("x", "stop"),
@@ -193,6 +217,7 @@ impl Pane for AgentsPane {
         self.rows.clear();
         self.names.clear();
         self.opens.clear();
+        self.requests.clear();
         let mut lines: Vec<(Line<'static>, Option<usize>)> = Vec::new();
         self.here(&mut lines, width, ctx);
         self.also(&mut lines, width, ctx);
@@ -200,7 +225,7 @@ impl Pane for AgentsPane {
             for text in [
                 "No agents yet.",
                 "",
-                "Press n to start Claude Code (c: Copilot CLI). Each runs in its own pane",
+                "Press n to start Claude Code (c: Copilot, a: another). Each runs in its own pane",
                 "with the full interface; this list shows what each one is doing and",
                 "tells you when one needs you.",
                 "",
@@ -284,6 +309,23 @@ impl Pane for AgentsPane {
                     program: Some(Cow::Borrowed("copilot")),
                 });
             }
+            KeyCode::Char('a') if plain => {
+                return PaneOutcome::Action(Action::OpenPrompt {
+                    kind: PromptKind::AgentName,
+                    text: String::new(),
+                });
+            }
+            KeyCode::Char(c @ ('y' | 'd')) if plain => {
+                let Some(request) = self.requests.get(self.selected).cloned().flatten() else {
+                    return PaneOutcome::Ignored;
+                };
+                let answer = if c == 'y' {
+                    Answer::Allow
+                } else {
+                    Answer::Deny
+                };
+                return PaneOutcome::Action(Action::AnswerAgent(request, answer));
+            }
             KeyCode::Char('/') if plain => {
                 self.searching = true;
                 self.to_past = true;
@@ -366,6 +408,7 @@ impl AgentsPane {
         self.rows.push(row);
         self.names.push(name.to_string());
         self.opens.push(open);
+        self.requests.push(None);
         self.rows.len() - 1
     }
 
@@ -416,17 +459,42 @@ impl AgentsPane {
             let used: usize = spans.iter().map(Span::width).sum();
             let fits = used + a.detail.chars().count() <= width;
             // What it asks is shown whole, below.
-            let asks = a.status == AgentStatus::NeedsYou && !fits;
-            if !asks {
+            let asks = a.status == AgentStatus::NeedsYou && !fits && a.request.is_none();
+            if !asks && a.request.is_none() {
                 spans.push(Span::styled(a.detail.clone(), t.dimmed()));
             }
             lines.push((Line::from(spans), Some(i)));
+            self.asks(lines, i, a.request.as_ref(), width, t);
             if asks {
                 for text in wrapped(&a.detail, width.saturating_sub(7)) {
                     let line = Line::styled(format!("     {text}"), t.text());
                     lines.push((line, Some(i)));
                 }
             }
+        }
+    }
+
+    /// What an agent wants to be allowed, word for word, and the keys to answer.
+    fn asks(&mut self, lines: &mut Lines, i: usize, r: Option<&Request>, width: usize, t: &Theme) {
+        let Some(r) = r else {
+            return;
+        };
+        for text in unchanged(&r.what, width.saturating_sub(7)) {
+            lines.push((Line::styled(format!("     {text}"), t.text()), Some(i)));
+        }
+        let mut keys = vec![Span::raw("     ")];
+        if r.whole {
+            keys.push(Span::styled("y", t.key_hint()));
+            keys.push(Span::styled(" allow once  ", t.dimmed()));
+        } else {
+            let text = "not all of it can be shown: answer in its terminal  ";
+            keys.push(Span::styled(text, t.dimmed()));
+        }
+        keys.push(Span::styled("d", t.key_hint()));
+        keys.push(Span::styled(" say no", t.dimmed()));
+        lines.push((Line::from(keys), Some(i)));
+        if let Some(own) = self.requests.get_mut(i) {
+            *own = Some(r.clone());
         }
     }
 
@@ -462,11 +530,12 @@ impl AgentsPane {
                 Span::styled(format!("{folder:<pw$}  "), t.dimmed()),
                 Span::styled(b.detail.clone(), t.dimmed()),
             ]);
-            let asks = b.needs_you() && line.width() > width;
-            if asks {
+            let asks = b.needs_you() && line.width() > width && b.request.is_none();
+            if asks || b.request.is_some() {
                 line.spans.pop();
             }
             lines.push((line, Some(i)));
+            self.asks(lines, i, b.request.as_ref(), width, t);
             if asks {
                 for text in wrapped(&b.detail, width.saturating_sub(7)) {
                     let line = Line::styled(format!("     {text}"), t.text());

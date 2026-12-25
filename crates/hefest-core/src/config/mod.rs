@@ -2,11 +2,14 @@
 //! Every field has a default, so an empty file is valid, and unknown keys become warnings
 //! instead of startup failures. [`setup`] describes the tabs and panes a folder opens with.
 
+pub mod awake;
+mod edit;
 pub mod lsp;
 pub mod mac;
 pub mod setup;
 pub mod trackers;
 
+pub use awake::{AwakeConfig, AwakeWhen};
 pub use lsp::LspConfig;
 pub use mac::MacConfig;
 pub use setup::Setup;
@@ -15,6 +18,8 @@ pub use trackers::{Connection, Listed, Service, Source, Trackers};
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+use crate::model::agent::{PROGRAMS, Program, program};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,6 +33,8 @@ pub struct Config {
     pub diff: DiffConfig,
     pub terminal: TerminalConfig,
     pub agents: AgentsConfig,
+    /// When the computer is kept from going to sleep.
+    pub awake: AwakeConfig,
     pub brain: BrainConfig,
     /// Language servers: errors and warnings in the editor.
     pub lsp: LspConfig,
@@ -53,7 +60,7 @@ impl ProjectConfig {
 # "Setup: open" in the palette (ctrl+p) applies it now, replacing the open tabs.
 #
 # Views: files, git, history, search, agents, brain, welcome, help, terminal, claude,
-# copilot; with options: editor: <file>, terminal: <shell> (and run: <command>),
+# copilot, codex, kiro; with options: editor: <file>, terminal: <shell> (and run: <command>),
 # agent: <custom agent>, view: <name>. Any pane or split can take size: <percent>.
 setup:
   tabs:
@@ -118,6 +125,12 @@ pub struct AgentsConfig {
     pub claude: String,
     /// The GitHub Copilot CLI program (runs in a terminal pane). Empty: `copilot` on `PATH`.
     pub copilot: String,
+    /// The OpenAI Codex CLI program. Empty: `codex` on `PATH`.
+    pub codex: String,
+    /// The Kiro CLI program. Empty: `kiro-cli` on `PATH`.
+    pub kiro: String,
+    /// An agent is told before it changes a file that another worktree has changed, too.
+    pub warn: bool,
     /// Model for Claude Code (`--model`); empty: its default.
     pub model: String,
     /// Claude Code permission mode: `default` (ask), `acceptEdits`, `plan`,
@@ -142,6 +155,9 @@ impl Default for AgentsConfig {
         AgentsConfig {
             claude: String::new(),
             copilot: String::new(),
+            codex: String::new(),
+            kiro: String::new(),
+            warn: true,
             model: String::new(),
             permission_mode: String::new(),
             notify: true,
@@ -150,6 +166,26 @@ impl Default for AgentsConfig {
             commit_model: "haiku".into(),
             custom: BTreeMap::new(),
         }
+    }
+}
+
+impl AgentsConfig {
+    /// What the settings say a known program is called with; empty: nothing.
+    pub fn command_of(&self, name: &str) -> &str {
+        match name {
+            "claude" => self.claude.trim(),
+            "copilot" => self.copilot.trim(),
+            "codex" => self.codex.trim(),
+            "kiro" => self.kiro.trim(),
+            _ => "",
+        }
+    }
+
+    /// Every agent that can be started: its name, and the program if Hefest knows it.
+    pub fn choices(&self) -> Vec<(String, Option<&'static Program>)> {
+        let known = PROGRAMS.iter().map(|p| (p.name.to_string(), Some(p)));
+        let own = self.custom.keys().filter(|n| program(n).is_none());
+        known.chain(own.map(|n| (n.clone(), None))).collect()
     }
 }
 
@@ -398,6 +434,9 @@ terminal:
 agents:
   claude: ""           # Claude Code program; empty: `claude` on PATH
   copilot: ""          # GitHub Copilot CLI; empty: `copilot` on PATH
+  codex: ""            # OpenAI Codex CLI; empty: `codex` on PATH
+  kiro: ""             # Kiro CLI; empty: `kiro-cli` on PATH
+  warn: true           # tell an agent before it changes a file that another worktree changed, too
   model: ""            # e.g. opus; empty: Claude Code's default
   permission_mode: ""  # default (ask) | acceptEdits | plan | bypassPermissions
   notify: true         # bell + desktop notification when an agent out of sight needs you
@@ -409,6 +448,10 @@ agents:
   #   gemini:
   #     command: gemini
   #     args: []
+
+awake:                 # keeps the computer from going to sleep by itself
+  when: off            # off | agents (while one works) | open (while Hefest is open)
+  screen: true         # the screen stays on too, so the computer does not lock itself
 
 brain:
   budget_tokens: 1500  # tokens of notes at most when copying the relevant notes
@@ -454,7 +497,7 @@ setup:
   #   - name: agents
   #     panes: [claude, claude, copilot]
   # Views: files, git, history, search, agents, brain, welcome, help, terminal, claude,
-  # copilot; with options: editor: <file>, terminal: <shell> (+ run:), agent: <name>,
+  # copilot, codex, kiro; with options: editor: <file>, terminal: <shell> (+ run:), agent: <name>,
   # view: <name> (to give it a size).
 "#;
 

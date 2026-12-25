@@ -1,12 +1,13 @@
 //! Reads what an agent reports, and says what it is doing.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hefest_core::AgentStatus;
 use hefest_core::model::agent::is_session_id;
 use serde_json::Value;
 
+use crate::checks::TRIES;
 use crate::names;
 
 /// Something new about an agent.
@@ -70,6 +71,10 @@ impl Follow {
         (follow, last)
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// What happened since the last time.
     pub fn news(&mut self) -> Vec<News> {
         let lines = self.lines();
@@ -77,24 +82,8 @@ impl Follow {
         lines.iter().filter_map(|e| self.hear(e)).collect()
     }
 
-    /// New whole lines; one being written is read next time.
     fn lines(&mut self) -> Vec<Value> {
-        let read = || -> std::io::Result<Vec<u8>> {
-            let mut file = std::fs::File::open(&self.path)?;
-            file.seek(SeekFrom::Start(self.read))?;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
-            Ok(bytes)
-        };
-        let bytes = read().unwrap_or_default();
-        let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
-            return Vec::new();
-        };
-        self.read += end as u64 + 1;
-        let lines = bytes[..end].split(|b| *b == b'\n');
-        lines
-            .filter_map(|l| serde_json::from_slice(l).ok())
-            .collect()
+        lines(&self.path, &mut self.read)
     }
 
     fn hear(&mut self, event: &Value) -> Option<News> {
@@ -132,8 +121,37 @@ impl Follow {
                     }
                 }
             }
+            // Hefest can answer it, and shows it whole.
+            "PermissionRequest" => {
+                self.asked = true;
+                (
+                    AgentStatus::NeedsYou,
+                    format!("permission for {}", asks(event)),
+                )
+            }
+            "HefestAnswered" if event["allowed"] == true => {
+                (AgentStatus::Working, self.tool.clone())
+            }
+            "HefestAnswered" => (AgentStatus::Working, "goes on without it".into()),
+            "HefestWarned" => (AgentStatus::Working, line(s("message"))),
+            "HefestTests" => match s("state") {
+                "run" => (AgentStatus::Working, "the tests run".into()),
+                "back" => {
+                    let n = event.get("try").and_then(Value::as_u64).unwrap_or(1);
+                    let text = format!("sent back: the tests fail ({n} of {TRIES})");
+                    (AgentStatus::Working, text)
+                }
+                "failed" => (AgentStatus::NeedsYou, "is done, but the tests fail".into()),
+                "passed" => (AgentStatus::Done, "the tests pass".into()),
+                _ => (
+                    AgentStatus::Done,
+                    "not tested: you did not trust its folder".into(),
+                ),
+            },
+            // You stopped it, so you know.
+            "Interrupt" => (AgentStatus::Idle, "stopped".into()),
             // It was allowed to, or got its answer.
-            "PostToolUse" if current == AgentStatus::NeedsYou => {
+            "PostToolUse" | "PostToolUseFailure" if current == AgentStatus::NeedsYou => {
                 (AgentStatus::Working, tool_line(event))
             }
             "Notification" => {
@@ -197,6 +215,36 @@ impl Follow {
     }
 }
 
+/// What was written to a file after `read`, as whole lines; one being written is read next time.
+pub(crate) fn lines(path: &Path, read: &mut u64) -> Vec<Value> {
+    let bytes = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        file.seek(SeekFrom::Start(*read))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let bytes = bytes().unwrap_or_default();
+    let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
+        return Vec::new();
+    };
+    *read += end as u64 + 1;
+    let lines = bytes[..end].split(|b| *b == b'\n');
+    lines
+        .filter_map(|l| serde_json::from_slice(l).ok())
+        .collect()
+}
+
+/// The first line of what it wants to do.
+fn asks(event: &Value) -> String {
+    let wants = event.get("wants").and_then(Value::as_str).unwrap_or("");
+    let tool = event.get("tool_name").and_then(Value::as_str);
+    match hefest_brain::one_line(wants, 200) {
+        line if line.is_empty() => tool.unwrap_or("something").to_string(),
+        line => line,
+    }
+}
+
 /// `Edit src/main.rs`, `Bash cargo test`, ...
 fn tool_line(event: &Value) -> String {
     let tool = event.get("tool_name").and_then(Value::as_str);
@@ -247,6 +295,46 @@ mod tests {
 
     fn says(status: AgentStatus, detail: &str) -> Option<(AgentStatus, String)> {
         Some((status, detail.into()))
+    }
+
+    #[test]
+    fn what_hefest_itself_did_is_shown() {
+        let ask = event(
+            "PermissionRequest",
+            json!({"tool_name": "Bash", "wants": "npm test\n-- cart"}),
+        );
+        let (_, heard) = after(&[
+            event(
+                "PreToolUse",
+                json!({"tool_name": "Bash", "tool_input": {"command": "npm test"}}),
+            ),
+            ask.clone(),
+            event("HefestAnswered", json!({"allowed": true})),
+            ask,
+            event("HefestAnswered", json!({"allowed": false})),
+            event(
+                "HefestWarned",
+                json!({"message": "a.rs is also changed in login"}),
+            ),
+            event("HefestTests", json!({"state": "run"})),
+            event("HefestTests", json!({"state": "back", "try": 2})),
+            event("Stop", json!({})),
+            event("HefestTests", json!({"state": "passed"})),
+            event("HefestTests", json!({"state": "failed"})),
+            event("Interrupt", json!({})),
+        ]);
+        let heard: Vec<_> = heard.into_iter().flatten().collect();
+        let status: Vec<_> = heard.iter().map(|h| h.0).collect();
+        let want = [
+            Working, NeedsYou, Working, NeedsYou, Working, Working, Working, Working, Done, Done,
+            NeedsYou, Idle,
+        ];
+        assert_eq!(status, want);
+        assert!(
+            heard[1].1.starts_with("permission for npm test"),
+            "{heard:?}"
+        );
+        assert!(heard[7].1.contains("2 of 3"), "{heard:?}");
     }
 
     #[test]

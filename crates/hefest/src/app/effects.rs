@@ -71,9 +71,13 @@ impl App {
                 Effect::Task(what) => self.find_tasks(what),
                 Effect::StartTask(task) => self.start_task(task),
                 Effect::RunAgain(pane) => self.run_again(pane),
+                Effect::KeepAwake => self.keep_awake_setting(),
                 Effect::AttachToAgent => self.attach_to_agent(),
                 Effect::AgentRenamed(pane) => self.agent_renamed(pane),
                 Effect::StopAgent(id) => self.stop_agent(id),
+                Effect::AnswerAgent(request, answer) => self.answer_agent(&request, answer),
+                Effect::AskTests => self.ask_tests(),
+                Effect::LetKiroReport => self.let_kiro_report(),
                 Effect::RenamePast { session, name } => {
                     self.change_history(|f| hefest_agents::history::rename(f, &session, &name));
                 }

@@ -36,6 +36,10 @@ pub enum PromptKind {
     TerminalShell,
     /// Which agent a new agent pane runs.
     AgentName,
+    /// The command agents have to pass in this repository; empty: none.
+    Tests {
+        folder: PathBuf,
+    },
     /// A workspace-relative path to create; a trailing `/` makes a folder.
     NewFile,
     /// Where to move (rename) the workspace-relative `from`.
@@ -70,6 +74,7 @@ impl PromptKind {
             PromptKind::TrackerToken(_) => "Token",
             PromptKind::TerminalShell => "New terminal with shell",
             PromptKind::AgentName => "New agent",
+            PromptKind::Tests { .. } => "Tests an agent has to pass",
             PromptKind::NewFile => "New file (end with / for a folder)",
             PromptKind::MovePath { .. } => "Move / rename to",
             PromptKind::CopyPath { .. } => "Copy to",
@@ -84,7 +89,7 @@ impl PromptKind {
 
     /// Whether an empty answer is allowed.
     pub fn allows_empty(&self) -> bool {
-        matches!(self, PromptKind::StashMessage)
+        matches!(self, PromptKind::StashMessage | PromptKind::Tests { .. })
     }
 }
 

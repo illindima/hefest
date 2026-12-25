@@ -22,6 +22,7 @@ use crate::services::{AppMsg, DocStore, SystemClipboard};
 
 pub(crate) mod agent;
 mod assist;
+mod awake;
 pub(crate) mod brain;
 mod effects;
 mod events;
@@ -114,6 +115,9 @@ pub struct App {
     trust_asked: HashSet<PathBuf>,
     /// Where it is kept which folders are open together (none in tests).
     workplaces_file: Option<PathBuf>,
+    /// The settings, for what is changed here (none in tests).
+    config_file: Option<PathBuf>,
+    awake: hefest_sys::awake::Keeper,
     trees: trees::TreesState,
     tickets: tickets::TicketsState,
     previews: preview::Previews,
@@ -191,6 +195,8 @@ impl App {
             trust_new: None,
             trust_asked: HashSet::new(),
             workplaces_file: None,
+            config_file: None,
+            awake: awake::keeper(),
             trees: trees::TreesState::default(),
             tickets: tickets::TicketsState::default(),
             previews: Default::default(),
@@ -554,6 +560,7 @@ impl App {
         self.update_marks();
         self.sync_lsp();
         self.grant_wishes(self.state.focused());
+        self.stay_awake();
         self.track_status();
     }
 

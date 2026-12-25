@@ -129,6 +129,10 @@ const SECTIONS: &[(&str, &[Row])] = &[
             ),
             (&["agents.open"], "Agents overview"),
             (&["agents.next"], "Go to the next agent that needs you"),
+            (
+                &["agent.allow", "agent.deny"],
+                "Allow what the agent in front asks for, once / say no",
+            ),
             (&["agents.history"], "Continue a past conversation"),
             (&["agent.leave"], "Close an agent's pane, leave it running"),
             (&["agent.attach"], "Send the selection to an agent"),
@@ -309,6 +313,7 @@ const AGENT_KEYS: &[(&str, &str)] = &[
         "enter, double click",
         "Go to the agent, or continue the conversation",
     ),
+    ("y / d", "Allow what it asks for, once / say no"),
     ("r", "Rename it"),
     ("b", "Close its pane, leave it running in the background"),
     (

@@ -363,3 +363,44 @@ fn only_a_worktree_that_begins_at_the_base_is_the_repositorys_own_work() {
     git(&new.path, &["init", "-q"]);
     assert!(repo.tree_for("shop-12-cart", on).is_err());
 }
+
+#[test]
+fn what_others_change_in_a_file_is_known() {
+    let (_dir, root) = app();
+    let repo = open(&root);
+    let [ours, theirs, quiet] = ["ours", "theirs", "quiet"].map(|n| repo.add_tree(n).unwrap());
+    let ask = |rel: &str| {
+        let all = open(&ours).also_changed(rel).unwrap();
+        let all = all.into_iter().map(|e| (e.name, e.uncommitted));
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(ask("a.txt"), []);
+    // Not committed, committed, and a file that is new there.
+    std::fs::write(theirs.join("a.txt"), "ONE\ntwo\n").unwrap();
+    std::fs::write(theirs.join("new.txt"), "x\n").unwrap();
+    assert_eq!(ask("a.txt"), [("theirs".to_string(), true)]);
+    assert_eq!(ask("new.txt"), [("theirs".to_string(), true)]);
+    commit(&theirs, "Shout");
+    assert_eq!(ask("a.txt"), [("theirs".to_string(), false)]);
+    assert_eq!(ask("b.txt"), []);
+    // What the main branch got is not somebody's work in progress; what lies there is.
+    std::fs::write(root.join("b.txt"), "B\n").unwrap();
+    assert_eq!(ask("b.txt"), [("main".to_string(), true)]);
+    commit(&root, "Go on");
+    assert_eq!(ask("b.txt"), []);
+    // One that only stayed behind changed nothing.
+    commit_file(&ours, "a.txt", "1\n");
+    let from_quiet = open(&quiet).also_changed("b.txt").unwrap();
+    assert!(from_quiet.is_empty());
+    // The same change is no news.
+    std::fs::write(ours.join("a.txt"), "ONE\ntwo\n").unwrap();
+    assert_eq!(ask("a.txt"), []);
+    // It can be asked about a repository that is not trusted.
+    let careful = Repo::discover_as(&quiet, false).unwrap().unwrap();
+    assert_eq!(careful.also_changed("a.txt").unwrap().len(), 2);
+}
+
+fn commit_file(dir: &Path, name: &str, text: &str) {
+    std::fs::write(dir.join(name), text).unwrap();
+    commit(dir, "Change it");
+}

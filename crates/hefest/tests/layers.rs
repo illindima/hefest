@@ -40,6 +40,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "hefest-sys",
             "hefest-term",
             "hefest-brain",
+            // What other worktrees changed, and whether an agent changed anything.
+            "hefest-git",
         ],
     ),
     // The terminal pane draws the emulator's grid directly: copying it into a domain type

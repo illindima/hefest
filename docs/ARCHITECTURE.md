@@ -1,6 +1,6 @@
 # Hefest architecture
 
-Hefest is a terminal workspace for working with AI coding agents: Claude Code, Copilot CLI
+Hefest is a terminal workspace for working with AI coding agents: Claude Code, Copilot CLI, Codex, Kiro
 and others run in panes beside the editor, the file tree, git and a second brain of notes,
 on Windows, macOS and Linux. This document explains how it is built: the layers, what each
 crate and module does, how data moves through them, and the configuration.
@@ -40,7 +40,7 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
 | `hefest-lsp` | adapter | core, sys | language server client: chooses the servers for a file, syncs documents, reports problems, formats, finds definitions (and keeps source that only a server has, `sources.rs`), suggests and explains |
 | `hefest-plugins` | adapter | core, sys | installed plugins: fetching with git, keeping and reading them |
 | `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them |
-| `hefest-agents` | adapter | core, sys, term | agents: the command that starts one, what it reports, those that run without a window, past conversations, names |
+| `hefest-agents` | adapter | core, git, sys, term | agents: the command that starts one, what it reports, those that run without a window, past conversations, names |
 | `hefest-tracker` | adapter | core, sys | tickets: a project's own as files, and those of Jira, Azure DevOps, GitHub, GitLab and Linear |
 | `hefest-preview` | adapter | core, sys | Markdown laid out; pictures, SVG and PDF read and painted in a process of their own |
 | `hefest-ui` | ui | core, editor, diff, term, preview | ratatui rendering, the `Pane` trait and every pane, theme |
@@ -95,14 +95,14 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 
 | Crate | Modules |
 |---|---|
-| `hefest-sys` | `paths` (config/data/state dirs, overrides), `terminal` (raw mode, restore, panic hook, notifications), `caps` (what the terminal supports), `input` (crossterm → `Key`), `shells` (installed shells), `process` (process trees), `files` (temporary files for safe saving) |
+| `hefest-sys` | `paths` (config/data/state dirs, overrides), `terminal` (raw mode, restore, panic hook, notifications), `caps` (what the terminal supports), `input` (crossterm → `Key`), `shells` (installed shells), `process` (process trees), `files` (temporary files for safe saving), `awake` (keeps the computer from going to sleep) |
 | `hefest-fs` | `index` (`scan`, `scan_dir`, ignore rules), `watcher` (debounced, filtered batches), `search` (ripgrep's searcher, streaming hits), `ops` (create, delete, move, copy inside the workspace; returns the index changes) |
 | `hefest-git` | `status`, `log`, `refs` (parsers of git's porcelain output), `ops` (`Repo`: reads through gix, writes through the git CLI), `cli` (running git non-interactively) |
 | `hefest-term` | `terminal` (`Terminal::spawn`, the reader and waiter threads, the grid), `input` (keys, paste and mouse to bytes) |
 | `hefest-store` | `Store`: `latest_for(folder)`, `save_state`, `load_state` |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
 | `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `fake` (an in-process server for tests) |
-| `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `watch`, `history`, `names` |
+| `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `watch`, `history`, `names` |
 | `hefest-tracker` | `lib` (the trait `Tracker`: list, open, create, set, say), one module for each service, `own` (files), `http` (requests through curl), `html` (HTML to Markdown), `tokens`, `desk` (which sources there are; connecting one) |
 | `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
@@ -300,7 +300,8 @@ A worked example, `ctrl+] v`:
   to a budget, secrets and lock files only named) and `Writer` gives it to `claude -p` or
   `copilot` on stdin. The changes may talk to the agent, so it has no tools and runs in an empty
   folder, where no settings, hooks or `CLAUDE.md` of the repository are found. Only its text
-  comes back, without control characters, into the message box.
+  comes back, without control characters, into the message box. Codex is not offered here: its
+  shell cannot be taken away.
 - **Gutter marks** compare each open document with its index version. The base text is
   re-read when the status changes; marks are recomputed off the UI thread whenever the
   document version changes (one job per file in flight).
@@ -342,7 +343,7 @@ and its opposite know the folders. Names are unique, and folders inside each oth
 ## 5d. Agents
 
 - **The real CLIs.** An agent pane (`PaneKind::Agent`) is a terminal pane running
-  `claude`, `copilot` or a custom CLI; `AppState::agents` records each one's program,
+  one of `model::agent::PROGRAMS` or a custom CLI; `AppState::agents` records each one's program,
   name, status, last detail, Claude conversation id and whether its latest alert was seen.
   `Action::NewAgent` places it (the first beside the main pane, later ones stacked under
   the last agent); the app's `SpawnPane` handling asks `hefest_agents::Host` to start it or to join the one that runs
@@ -352,14 +353,33 @@ and its opposite know the folders. Names are unique, and folders inside each oth
   brain's server) and `--append-system-prompt` (how to use the brain). The environment
   names the agent's events file: `HEFEST_AGENT_EVENTS=<its folder>/events.jsonl`. Copilot gets the
   same hooks from a small plugin (`--plugin-dir`), and custom agents none.
+- **Codex** gets hooks for one run by `-c hooks.<Event>=[…]`. It runs none before the user trusted
+  them, and remembers that by a hash of the text. So the text never changes: it names Hefest by
+  `$HEFEST_AGENT_HOOK`, and a test compares it. `--dangerously-bypass-hook-trust` is never used: it
+  would run a project's hooks, too. **Kiro** only reads hooks from files; `kiro.rs` writes
+  `~/.kiro/hooks/hefest.json` after a yes, and its command does nothing without that variable.
 - **Status from hooks.** The hook settings run `"<hefest>" hook` on SessionStart,
-  UserPromptSubmit, PreToolUse, Notification, Stop and SessionEnd. `hefest hook` reads the
-  event on stdin, keeps the few fields status needs, appends one line to the events file,
-  prints nothing and always exits 0. The app reads new whole lines every 250 ms
+  UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, Notification, Stop, Interrupt and
+  SessionEnd. `hefest hook` reads the event on stdin, keeps the few fields status needs and
+  appends one line to the events file. It only prints an answer to the three events below. The app reads new whole lines every 250 ms
   (`poll_agents`, a run-loop deadline) and maps them with the pure `hook_status`:
   SessionStart → ready (+ conversation id), UserPromptSubmit / PreToolUse → working (with
   the prompt or `Tool target`), Notification → needs you (except the idle reminder),
   Stop → done, SessionEnd → exited. A pane whose program ended is exited.
+- **Questions** (`ask.rs`). On PermissionRequest the hook writes the question to
+  `<state>/asks/<id>.json`, holds a lock beside it while it waits, and takes the answer from
+  `<id>.answer`. Every Hefest holds `open` shared, so without one the hook goes at once and the
+  terminal asks. It also ends when the events file shows that the question was settled (the tool
+  ran, a new prompt, an interrupt). An answer counts for one question and never becomes a rule.
+  Allow needs a request that is shown whole, without invisible signs, and that could be read
+  for half a second. An agent that may write to the state folder gets no such hook answers: it
+  could answer itself.
+- **Warnings.** On PreToolUse of an edit, `Repo::also_changed` looks for other worktrees that
+  changed the file. The first time the edit is refused with the reason, as text added to an edit
+  that goes through is only read after it. It runs nothing that the repository names.
+- **Tests** (`checks.rs`). On Stop, if files changed since the last prompt, the user's command for
+  this repository (`<data>/checks.json`) runs in the agent's folder, if that is trusted. A failure
+  is answered with `block`, three times at most for one prompt.
 - **Agents without hooks** get status from terminal activity: sustained output → working, quiet
   for 1.5 s after ≥ 4 s of work → done (shorter → ready), the bell → needs you.
 - **Alerts.** `Action::AgentStatus` updates the record in the reducer; a "needs you" or

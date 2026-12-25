@@ -17,6 +17,7 @@ pub fn host(paths: &Paths, dir: Option<PathBuf>) -> Host {
         keepers: Some(Keepers::new(&paths.state_dir, hefest.clone())),
         state_dir: Some(paths.state_dir.clone()),
         history: Some(history::file(&paths.data_dir)),
+        data_dir: Some(paths.data_dir.clone()),
         hefest,
         env: Vec::new(),
     }

@@ -56,7 +56,7 @@ fn step(now: u16, up: Option<bool>, all: &RangeInclusive<u16>) -> u16 {
 }
 
 impl Workspace {
-    fn config_file(&self) -> Option<PathBuf> {
+    pub fn config_file(&self) -> Option<PathBuf> {
         Some(self.paths.as_ref()?.config_file())
     }
 

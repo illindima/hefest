@@ -97,6 +97,7 @@ fn an_agent_goes_on_without_its_window_is_found_again_and_ended() {
         keepers: Some(keepers.clone()),
         state_dir: Some(state.clone()),
         history: Some(history::file(&data)),
+        data_dir: Some(data.clone()),
         hefest: HEFEST.into(),
         env: Vec::new(),
     };

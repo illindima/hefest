@@ -5,6 +5,86 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// A program Hefest knows how to start, listen to and answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Program {
+    /// In the settings, in a folder's setup and in the names of its agents.
+    pub name: &'static str,
+    /// On a button.
+    pub title: &'static str,
+    /// Where there is room.
+    pub full: &'static str,
+    /// The command, unless the settings say another.
+    pub command: &'static str,
+    /// How to get it.
+    pub install: &'static str,
+}
+
+pub const PROGRAMS: [Program; 4] = [
+    Program {
+        name: "claude",
+        title: "Claude",
+        full: "Claude Code",
+        command: "claude",
+        install: "Install it from https://claude.com/claude-code",
+    },
+    Program {
+        name: "copilot",
+        title: "Copilot",
+        full: "Copilot CLI",
+        command: "copilot",
+        install: "Install it with npm install -g @github/copilot",
+    },
+    Program {
+        name: "codex",
+        title: "Codex",
+        full: "Codex CLI",
+        command: "codex",
+        install: "Install it with npm install -g @openai/codex",
+    },
+    Program {
+        name: "kiro",
+        title: "Kiro",
+        full: "Kiro CLI",
+        command: "kiro-cli",
+        install: "Install it from https://kiro.dev/cli",
+    },
+];
+
+/// The program of that name, if Hefest knows it.
+pub fn program(name: &str) -> Option<&'static Program> {
+    PROGRAMS.iter().find(|p| p.name == name)
+}
+
+/// Something an agent may only do if you say so.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Request {
+    /// What an answer is given to.
+    pub id: String,
+    /// What it wants to do, word for word.
+    pub what: String,
+    /// That is all of it, and all of it can be seen. If not, it is answered in its terminal.
+    pub whole: bool,
+    /// Its terminal does not ask as long as Hefest does.
+    pub hidden: bool,
+}
+
+/// Your answer to a [`Request`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Allow,
+    Deny,
+    /// The agent's program is to ask in its terminal.
+    There,
+}
+
+impl Request {
+    /// What it can be answered with from where there is little room, such as a notification.
+    pub fn short(&self) -> bool {
+        self.whole && self.what.chars().count() <= 160 && self.what.lines().count() <= 3
+    }
+}
+
 /// What an agent is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentStatus {
@@ -61,7 +141,7 @@ impl AgentStatus {
 /// An agent pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentInfo {
-    /// `claude`, `copilot`, or a custom agent's name (`[agents.custom.<name>]`).
+    /// One of [`PROGRAMS`], or a custom agent's name (`[agents.custom.<name>]`).
     pub program: String,
     /// Shown in titles and the overview: `claude 1`, `copilot 2`, ...
     pub name: String,
@@ -78,6 +158,8 @@ pub struct AgentInfo {
     pub folder: Option<PathBuf>,
     /// The process that keeps it running when Hefest is closed, if it has one.
     pub live: Option<String>,
+    /// What it asks to be allowed.
+    pub request: Option<Request>,
 }
 
 impl AgentInfo {
@@ -92,6 +174,7 @@ impl AgentInfo {
             seen: true,
             folder: None,
             live: None,
+            request: None,
         }
     }
 
@@ -182,6 +265,7 @@ pub struct Background {
     pub status: Option<AgentStatus>,
     pub detail: String,
     pub since: u64,
+    pub request: Option<Request>,
 }
 
 impl Background {

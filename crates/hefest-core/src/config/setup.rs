@@ -120,11 +120,13 @@ fn named(name: &str) -> Result<View, String> {
                 run: None,
             });
         }
-        "claude" | "copilot" => return Ok(View::Agent(name.to_string())),
+        _ if crate::model::agent::program(name).is_some() => {
+            return Ok(View::Agent(name.to_string()));
+        }
         other => {
             return Err(format!(
                 "unknown view `{other}` (files, git, history, search, agents, worktrees, tasks, \
-                 brain, welcome, help, terminal, claude, copilot, or editor:/terminal:/agent: with options)"
+                 brain, welcome, help, terminal, claude, copilot, codex, kiro, or editor:/terminal:/agent: with options)"
             ));
         }
     };

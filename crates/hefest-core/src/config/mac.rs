@@ -66,52 +66,10 @@ impl MacConfig {
         percent: u16,
         field: impl Fn(&mut Self) -> &mut u16,
     ) -> Option<String> {
-        let named = format!("{key}:");
-        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-        let section = lines.iter().position(|l| {
-            let rest = l.strip_prefix("app:").or(l.strip_prefix("mac:"));
-            let rest = rest.map(str::trim_start);
-            rest.is_some_and(|r| r.is_empty() || r.starts_with('#'))
-        });
-        match section {
-            Some(at) => {
-                let inside = |l: &String| l.is_empty() || l.starts_with([' ', '#']);
-                let end = lines[at + 1..].iter().position(|l| !inside(l));
-                let end = end.map_or(lines.len(), |n| at + 1 + n);
-                let found = lines[at + 1..end]
-                    .iter()
-                    .position(|l| l.trim_start().starts_with(&named));
-                if let Some(n) = found {
-                    let line = &mut lines[at + 1 + n];
-                    let (start, rest) = line.split_once(':')?;
-                    let value = rest.split('#').next().unwrap_or_default();
-                    let comment = rest[value.len()..].to_string();
-                    let new = format!(" {percent}");
-                    // The comments stay in their column.
-                    let wide = if comment.is_empty() { 0 } else { value.len() };
-                    *line = format!("{start}:{new:wide$}{comment}");
-                } else {
-                    let first = lines[at + 1..end].iter().find(|l| {
-                        let l = l.trim_start();
-                        !l.is_empty() && !l.starts_with('#')
-                    });
-                    let indent = first.map_or(2, |l| l.len() - l.trim_start().len());
-                    lines.insert(at + 1, format!("{:indent$}{named} {percent}", ""));
-                }
-            }
-            None => {
-                if lines.last().is_some_and(|l| !l.is_empty()) {
-                    lines.push(String::new());
-                }
-                lines.push("app:".into());
-                lines.push(format!("  {named} {percent}"));
-            }
-        }
-        let new = lines.join("\n") + "\n";
-        // Only what does exactly this, and nothing else.
-        let (mut was, _) = super::Config::from_yaml(text).ok()?;
-        *field(&mut was.mac) = percent;
-        (super::Config::from_yaml(&new).ok()?.0 == was).then_some(new)
+        let value = percent.to_string();
+        super::edit::set(text, &["app", "mac"], key, &value, |c| {
+            *field(&mut c.mac) = percent;
+        })
     }
 }
 

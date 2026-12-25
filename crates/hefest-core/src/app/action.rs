@@ -159,6 +159,14 @@ pub enum Action {
     },
     /// Shows the agents overview.
     OpenAgents,
+    /// Your answer to what an agent asks to be allowed.
+    AnswerAgent(crate::model::agent::Request, crate::model::agent::Answer),
+    /// The same for the agent in front.
+    AnswerHere(crate::model::agent::Answer),
+    /// Asks for the tests agents have to pass here, and keeps them.
+    AskTests,
+    /// The file is written that lets Kiro report.
+    LetKiroReport,
     /// Shows it with the past conversations, ready to search.
     OpenHistory,
     /// Goes to an agent that runs in the background, or continues a past conversation.
@@ -193,6 +201,8 @@ pub enum Action {
     Ticket(TicketCommand),
     /// Sends the focused pane's selection (or file and line) to an agent pane.
     AttachToAgent,
+    /// Changes when the computer is kept awake.
+    KeepAwake(KeepAwake),
     /// Shows the brain pane.
     OpenBrain,
     /// Makes a brain for the open folder (`.hefest/brain/`) and tells Claude Code about it.
@@ -303,6 +313,8 @@ pub enum PaneCommand {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    /// `awake:` in the settings has changed: keep that.
+    KeepAwake,
     /// Read the folder's setup and apply it.
     OpenSetup,
     AnswerSetup(SetupAnswer),
@@ -321,6 +333,9 @@ pub enum Effect {
     /// The user named the agent in this pane.
     AgentRenamed(PaneId),
     StopAgent(String),
+    AnswerAgent(crate::model::agent::Request, crate::model::agent::Answer),
+    AskTests,
+    LetKiroReport,
     RenamePast {
         session: String,
         name: String,
@@ -381,6 +396,13 @@ pub enum Effect {
     OpenWorkspace(PathBuf),
     AddFolder(PathBuf),
     RemoveFolder(Option<PathBuf>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepAwake {
+    When(crate::config::AwakeWhen),
+    /// Whether the screen stays on too: the other way from now on.
+    Screen,
 }
 
 /// What the worktrees view asks for. `root` is the main worktree of the repository, `path`

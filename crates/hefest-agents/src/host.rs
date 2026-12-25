@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 
 use hefest_core::AgentStatus;
 use hefest_core::config::AgentsConfig;
-use hefest_core::model::agent::AgentInfo;
+use hefest_core::model::agent::{AgentInfo, Request};
 use hefest_term::Spawn;
 use hefest_term::keep::Open;
 
+use crate::ask::Asked;
 use crate::follow::{Follow, News};
 use crate::live::Keepers;
 use crate::start::{Start, events};
@@ -38,6 +39,8 @@ pub struct Host {
     pub state_dir: Option<PathBuf>,
     /// Where conversations are noted.
     pub history: Option<PathBuf>,
+    /// Where trust and the tests agents have to pass are kept.
+    pub data_dir: Option<PathBuf>,
     /// This program, which their hooks run.
     pub hefest: PathBuf,
     /// What else their environment has.
@@ -117,6 +120,7 @@ impl Host {
             files: files.as_deref(),
             state_dir: self.state_dir.as_deref(),
             history: self.history.as_deref(),
+            data_dir: self.data_dir.as_deref(),
             report: track.failed < 2,
             pane: with.id,
         };
@@ -249,6 +253,11 @@ impl Track {
         info.has_hooks() || self.follow.as_ref().is_some_and(|f| f.heard)
     }
 
+    /// What it asks to be allowed, of all that is asked: the oldest.
+    pub fn asks(&self, all: &[(Asked, Request)]) -> Option<Request> {
+        crate::ask::of(all, self.follow.as_ref()?.path())
+    }
+
     /// The files it changed, with the lines it added and removed.
     pub fn files(&self) -> &[(String, usize, usize)] {
         self.follow.as_ref().map_or(&[], |f| &f.files)
@@ -336,7 +345,8 @@ impl Track {
     /// Copilot ended as soon as it started: its conversation cannot be continued, or it is too
     /// old for plugins. Whether to start it again, without the one, then without the other.
     pub fn try_again(&mut self, info: &mut AgentInfo) -> bool {
-        if info.program != "copilot"
+        let codex = matches!(&*info.program, "codex" | "kiro") && info.session.is_some();
+        if !(info.program == "copilot" || codex)
             || self.joined
             || self.follow.as_ref().is_some_and(|f| f.heard)
             || self.failed > 1

@@ -1,5 +1,5 @@
-//! Agent panes: Claude Code, Copilot CLI or a custom agent CLI running in a terminal, with
-//! their full interface. What Hefest adds is in `hefest-agents`: live status, agents that go on
+//! Agent panes: Claude Code, Copilot, Codex, Kiro or a custom agent CLI running in a terminal,
+//! with their full interface. What Hefest adds is in `hefest-agents`: live status, agents that go on
 //! when Hefest is closed, and past conversations. Here it meets the panes and the state.
 
 use std::collections::HashMap;
@@ -7,8 +7,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hefest_agents::{Change, Host, INITIAL, Look, Track, Watch, With, history, live, names};
-use hefest_core::{Action, AgentStatus, PaneId, PaneKind, StatusLevel};
+use hefest_agents::{
+    Answer, Asks, Change, Host, INITIAL, Look, Track, Watch, With, ask, checks, history, kiro,
+    live, names,
+};
+use hefest_core::model::agent::Request;
+use hefest_core::{Action, AgentStatus, PaneId, PaneKind, PromptKind, StatusLevel};
 use hefest_term::Terminal;
 use hefest_ui::{Attachment, PaneMsg};
 
@@ -30,6 +34,8 @@ pub(crate) struct Agents {
     /// Looks at those that run without a pane, and at past conversations.
     watch: Option<Arc<Mutex<Watch>>>,
     pub next_look: Option<Instant>,
+    /// What agents ask to be allowed.
+    asks: Asks,
 }
 
 impl App {
@@ -42,6 +48,7 @@ impl App {
 
     /// Lets agents go on when Hefest is closed, notes their conversations, and looks at both.
     pub fn keep_agents(&mut self, host: Host) {
+        self.agents.asks = Asks::new(host.state_dir.as_deref());
         self.agents.host = host;
         let host = &self.agents.host;
         let watch = Watch::new(host.keepers.clone(), host.history.clone());
@@ -78,6 +85,12 @@ impl App {
         };
         let mut background = look.running;
         background.retain(|b| !shown(&b.id));
+        let asked = self.agents.asks.look();
+        if let Some(keepers) = &self.agents.host.keepers {
+            for b in &mut background {
+                b.request = ask::of(&asked, &keepers.events(&b.id));
+            }
+        }
         if background != self.state.background || look.past.is_some() {
             let past = look.past;
             self.dispatch(Action::SetAgents { background, past });
@@ -96,8 +109,8 @@ impl App {
     /// `agent.choose`: opens the agent typed in the prompt.
     pub(super) fn new_agent_named(&mut self, name: String) {
         let name = name.trim().to_string();
-        let known = matches!(name.as_str(), "" | "claude" | "copilot")
-            || self.state.config.agents.custom.contains_key(&name);
+        let all = self.state.config.agents.choices();
+        let known = name.is_empty() || all.iter().any(|(n, _)| *n == name);
         if known {
             let program = (!name.is_empty()).then(|| name.into());
             self.dispatch(Action::NewAgent { program });
@@ -122,6 +135,7 @@ impl App {
         let Some(mut info) = self.state.agents.get(&id).cloned() else {
             return;
         };
+        let kiro = info.program == "kiro";
         let new = info.session.is_none() && info.live.is_none();
         if new && names::stand_in(&info.program, &info.name) {
             let others = self.state.agents.iter().filter(|(i, _)| **i != id);
@@ -166,6 +180,9 @@ impl App {
                 self.state.agents.insert(id, info);
                 self.send_to(id, PaneMsg::Terminal(Box::new(t)));
                 self.agents.next_poll = Some(Instant::now() + POLL);
+                if kiro {
+                    self.ask_about_kiro();
+                }
             }
             Err(e) => {
                 self.set_status(e.clone(), StatusLevel::Error);
@@ -190,6 +207,102 @@ impl App {
             track.again(info);
         }
         self.start_agent(id);
+    }
+
+    // ---- what they ask, and what they have to pass ---------------------------------------
+
+    pub(super) fn answer_agent(&mut self, request: &Request, answer: Answer) {
+        match self.agents.asks.answer(request, answer) {
+            Ok(()) => {
+                let here = self.state.agents.values_mut();
+                let requests = here.map(|a| &mut a.request);
+                let others = self.state.background.iter_mut().map(|b| &mut b.request);
+                for r in requests
+                    .chain(others)
+                    .filter(|r| r.as_ref() == Some(request))
+                {
+                    *r = None;
+                }
+                let text = match answer {
+                    Answer::Allow => "Allowed, this once",
+                    Answer::Deny => "You said no: the agent is told",
+                    Answer::There => "The agent asks in its terminal",
+                };
+                self.set_status(text, StatusLevel::Info);
+            }
+            Err(e) => self.set_status(e, StatusLevel::Warn),
+        }
+    }
+
+    /// Asks for the tests of the repository the agent in front works in, or the open one.
+    pub(super) fn ask_tests(&mut self) {
+        let front = self.state.focused();
+        let folder = match self.state.agents.contains_key(&front) {
+            true => self.agent_folder(front),
+            false => self.index.root().to_path_buf(),
+        };
+        let Some(data) = &self.agents.host.data_dir else {
+            return;
+        };
+        let set = checks::command(&checks::file(data), &folder);
+        let text = set.unwrap_or_else(|| checks::usual(&folder).to_string());
+        let kind = PromptKind::Tests { folder };
+        self.dispatch(Action::OpenPrompt { kind, text });
+    }
+
+    pub(super) fn set_tests(&mut self, folder: PathBuf, command: &str) {
+        let Some(data) = &self.agents.host.data_dir else {
+            return;
+        };
+        if let Err(e) = checks::set(&checks::file(data), &folder, command) {
+            let text = format!("The tests could not be kept: {e}");
+            return self.set_status(text, StatusLevel::Error);
+        }
+        let text = match command.trim() {
+            "" => "Agents are done here without tests".to_string(),
+            command => format!("Agents are done here when this passes: {command}"),
+        };
+        self.set_status(text, StatusLevel::Info);
+        // They run what agents wrote, so only where you trust the folder.
+        if !command.trim().is_empty() && self.trusts_folder(&folder).is_none() {
+            self.ask_trust(folder);
+        }
+    }
+
+    fn trusts_folder(&self, folder: &std::path::Path) -> Option<bool> {
+        let file = self.trust_file.as_ref();
+        let kept = || file.and_then(|f| hefest_sys::trust::answer(f, folder));
+        self.trusts.answer(folder).or_else(kept)
+    }
+
+    /// Writes the file for Kiro's reports. One that runs is left alone: it reads them at its start.
+    pub(super) fn let_kiro_report(&mut self) {
+        let Some(file) = kiro::file() else {
+            let text = "Hefest cannot do that for Kiro on this system";
+            return self.set_status(text, StatusLevel::Warn);
+        };
+        let (text, level) = match kiro::set(&file) {
+            Ok(()) => (
+                "From its next start, Kiro tells Hefest what it does".to_string(),
+                StatusLevel::Info,
+            ),
+            Err(e) => (
+                format!("Cannot write {}: {e}", file.display()),
+                StatusLevel::Error,
+            ),
+        };
+        self.set_status(text, level);
+    }
+
+    /// Asks once whether Kiro may report, when the first one starts.
+    fn ask_about_kiro(&mut self) {
+        let state_dir = self.agents.host.state_dir.as_deref();
+        if self.state.mode == hefest_core::Mode::Normal
+            && state_dir.and_then(kiro::ask_once).is_some()
+        {
+            let (title, about) = (kiro::TITLE.to_string(), kiro::TEXT.to_string());
+            self.confirm(title, about, "Let it", Action::LetKiroReport);
+        }
     }
 
     pub(super) fn forget_agent(&mut self, id: PaneId) {
@@ -231,6 +344,7 @@ impl App {
     /// changed.
     pub(super) fn poll_agents(&mut self) -> bool {
         self.agents.next_poll = None;
+        let asked = self.agents.asks.look();
         let panes: Vec<PaneId> = self.agents.tracks.keys().copied().collect();
         let mut changed = false;
         for pane in panes {
@@ -260,6 +374,11 @@ impl App {
                     changed = true;
                     continue;
                 }
+            }
+            let request = track.asks(&asked);
+            if info.request != request {
+                info.request = request;
+                changed = true;
             }
             let news = track.look(info, ended);
             if let Some(ask) = track.due(info)

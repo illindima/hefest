@@ -57,6 +57,20 @@ pub fn leaves(workspace: &Path, path: &Path) -> bool {
     !real.is_some_and(|p| p.starts_with(root))
 }
 
+/// Writes through a temporary file and a rename, so a crash never leaves half a file.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // Renaming over a link would replace the link.
+    let link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    if link {
+        return std::fs::write(path, bytes);
+    }
+    let tmp = temp_beside(path, bytes)?;
+    std::fs::rename(&tmp, path).or_else(|_| {
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(path, bytes)
+    })
+}
+
 /// Writes a file that only this user can read.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {

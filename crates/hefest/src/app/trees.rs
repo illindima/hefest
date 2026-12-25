@@ -246,17 +246,12 @@ impl App {
 
     /// The programs of the agents there are, and what they are called.
     pub(super) fn agent_programs(&self) -> Vec<(String, String)> {
-        let custom = self.state.config.agents.custom.keys().cloned();
-        let names = ["claude".to_string(), "copilot".to_string()];
-        let titled = |name: String| {
-            let title = match name.as_str() {
-                "claude" => "Claude Code".into(),
-                "copilot" => "Copilot CLI".into(),
-                other => other.into(),
-            };
+        let all = self.state.config.agents.choices().into_iter();
+        all.map(|(name, known)| {
+            let title = known.map_or(name.clone(), |p| p.full.to_string());
             (name, title)
-        };
-        names.into_iter().chain(custom).map(titled).collect()
+        })
+        .collect()
     }
 
     fn choose_agent(&mut self, title: String, action: impl Fn(Option<String>) -> Action) {

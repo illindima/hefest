@@ -809,6 +809,11 @@ impl Workspace {
             Some(Item::Terminal(v)) => self.agents.of(v).filter(|_| v.read(cx).ended()),
             _ => None,
         };
+        let asking = match group.current() {
+            Some(Item::Terminal(v)) => self.agents.of(v),
+            _ => None,
+        };
+        let asking = asking.filter(|a| a.info.request.as_ref().is_some_and(|r| r.hidden));
         div()
             .id(("pane", pane.0 as usize))
             .flex()
@@ -927,6 +932,7 @@ impl Workspace {
                                 None => self.draw_welcome(width, window, cx),
                             })
                             .children(ended.map(|a| self.draw_ended(a, cx)))
+                            .children(asking.map(|a| self.draw_hidden_request(a, cx)))
                             .when(cx.has_active_drag(), |d| {
                                 let sides: &[Option<Dir>] = if pane == DOCK {
                                     &[None]

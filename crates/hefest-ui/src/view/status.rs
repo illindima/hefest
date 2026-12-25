@@ -90,6 +90,9 @@ pub(super) fn render_status_bar(
             bar.fg(theme.added),
         ));
     }
+    if state.awake {
+        agent_spans.push(Span::styled("awake ", bar.fg(theme.dim)));
+    }
     if !agent_spans.is_empty() {
         left.extend(agent_spans);
     }

@@ -19,7 +19,7 @@ pub use describe::Writer;
 pub use log::parse_log;
 pub use refs::{clone, clone_dir_name, parse_blame, parse_branches, parse_worktrees};
 pub use status::parse_porcelain_v2;
-pub use trees::{TreeDiff, TreeFor, Trees};
+pub use trees::{Elsewhere, TreeDiff, TreeFor, Trees};
 
 use std::path::{Path, PathBuf};
 

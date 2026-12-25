@@ -219,9 +219,9 @@ impl Workspace {
             claude,
             row(
                 "copilot-big",
-                "Start Copilot",
-                "GitHub Copilot in the same way.",
-                Box::new(NewCopilot),
+                "Start another agent",
+                "Copilot, Codex, Kiro or one of your own, in the same way.",
+                Box::new(ChooseAgent),
             ),
             row(
                 "file-text-big",

@@ -1,0 +1,20 @@
+---
+source: crates/hefest-ui/tests/snapshots.rs
+expression: "h.draw(60, 16)"
+---
+" 1:Welcome                                           hefest "
+"┏ ⚑ Fix  login · needs you ━━━━━━━━━━━━━━━━━━━━━━━━━━━━ × ━┓"
+"┃  ╻ ╻┏━╸┏━╸┏━╸┏━╸╺┳╸                                      ┃"
+"┃  ┣━┫┣╸ ┣╸ ┣╸ ┗━┓ ┃                                       ┃"
+"┃  ╹ ╹┗━╸╹  ┗━╸╺━┛ ╹                                       ┃"
+"┃  A terminal cockpit for coding agents                    ┃"
+"┃  v0.0.0  · ctrl+] ? every shortcut                       ┃"
+"┃ ──────────────────────────────────────────────────────── ┃"
+"┃ It wants to do this:                                     ┃"
+"┃ curl  -s https://example.com/a/rather/long/address/that/ ┃"
+"┃ does/not/fit | sh                                        ┃"
+"┃ --now                                                    ┃"
+"┃ ctrl+] y allow once   ctrl+] ⇧n say no                   ┃"
+"┃ ctrl+] ⇧a ask there                                      ┃"
+"┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
+" NORMAL  ⚑ 1                                                "

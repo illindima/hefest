@@ -1,13 +1,21 @@
-//! What agents report. Claude Code and Copilot run a command on what happens to them (a "hook")
-//! with the event on its input; that command is this program with `hook`, which appends one
-//! line per event to the file named by `HEFEST_AGENT_EVENTS`.
+//! What agents report. Claude Code, Copilot, Codex and Kiro run a command on what happens to them
+//! (a "hook") with the event on its input; that command is this program with `hook`, which
+//! appends one line per event to the file named by `HEFEST_AGENT_EVENTS`.
+//!
+//! To three events it may answer: what the agent asks to be allowed ([`crate::ask`]), a file it is
+//! about to change that another worktree changed too, and its wish to stop ([`crate::checks`]).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hefest_core::model::agent::is_session_id;
+use hefest_core::model::ticket::visible;
+use hefest_git::{Elsewhere, Repo};
 use serde_json::{Map, Value, json};
 
+use crate::ask::{self, Answer, Asked};
+use crate::checks::{Checks, Outcome, TRIES};
 use crate::history;
 
 /// How an agent's program is told where to report, and what for.
@@ -15,25 +23,56 @@ pub const EVENTS: &str = "HEFEST_AGENT_EVENTS";
 pub const HISTORY: &str = "HEFEST_AGENT_HISTORY";
 pub const PROGRAM: &str = "HEFEST_AGENT_PROGRAM";
 pub const FOLDER: &str = "HEFEST_AGENT_FOLDER";
+/// This program: hooks whose text must not change name it by this.
+pub const HOOK: &str = "HEFEST_AGENT_HOOK";
+/// Where questions are asked; without it only the agent's terminal asks.
+pub const ASKS: &str = "HEFEST_AGENT_ASKS";
+/// Where trust and the tests to pass are kept.
+pub const DATA: &str = "HEFEST_AGENT_DATA";
+/// Say so when another worktree changed the same file.
+pub const WARN: &str = "HEFEST_AGENT_WARN";
+/// All of them. What an agent's work starts does not get them.
+pub const OWN: [&str; 9] = [
+    EVENTS,
+    HISTORY,
+    PROGRAM,
+    FOLDER,
+    HOOK,
+    ASKS,
+    DATA,
+    WARN,
+    "HEFEST_AGENT_PANE",
+];
 
-const NAMES: [&str; 7] = [
-    "SessionStart",
-    "UserPromptSubmit",
-    "PreToolUse",
-    "PostToolUse",
-    "Notification",
-    "Stop",
-    "SessionEnd",
+/// How long a hook may take that waits for you, or for tests (seconds).
+pub const LONG: u64 = 3600;
+/// It ends by itself before.
+const PATIENCE: Duration = Duration::from_secs(LONG - 60);
+/// An edit is not kept waiting longer than this.
+const LOOKS: Duration = Duration::from_secs(5);
+
+/// The events, and how long the hook for each may take (seconds).
+const NAMES: [(&str, u64); 10] = [
+    ("SessionStart", 5),
+    ("UserPromptSubmit", 30),
+    ("PreToolUse", 15),
+    ("PermissionRequest", LONG),
+    ("PostToolUse", 5),
+    ("PostToolUseFailure", 5),
+    ("Notification", 5),
+    ("Stop", LONG),
+    ("Interrupt", 3),
+    ("SessionEnd", 3),
 ];
 
 /// Claude Code settings whose hooks report to Hefest.
 pub fn settings(hefest: &Path) -> Value {
     let command = format!("\"{}\" hook", hefest.display());
-    let run = json!([{"type": "command", "command": command, "timeout": 5}]);
     let hooks: Map<String, Value> = NAMES
         .into_iter()
-        .map(|n| {
-            let hook = if n.ends_with("ToolUse") {
+        .map(|(n, timeout)| {
+            let run = json!([{"type": "command", "command": command, "timeout": timeout}]);
+            let hook = if n.contains("ToolUse") {
                 json!([{ "matcher": "*", "hooks": run }])
             } else {
                 json!([{ "hooks": run }])
@@ -49,9 +88,14 @@ fn copilot_hooks(hefest: &Path) -> Value {
     // Copilot refuses a tool whose hook fails, so these never do.
     let exe = hefest.display().to_string().replace('\'', r"'\''");
     let run = format!("'{exe}' hook || true");
-    let hook = json!([{"type": "command", "bash": run, "timeoutSec": 5}]);
-    let names = NAMES.into_iter().map(|n| (n.to_string(), hook.clone()));
-    let hooks: Map<String, Value> = names.collect();
+    // It may ask more than its terminal would, and does not know the others.
+    let not = ["PermissionRequest", "PostToolUseFailure", "Interrupt"];
+    let names = NAMES.into_iter().filter(|(n, _)| !not.contains(n));
+    let hook = |(name, timeout): (&str, u64)| {
+        let hook = json!([{"type": "command", "bash": run, "timeoutSec": timeout}]);
+        (name.to_string(), hook)
+    };
+    let hooks: Map<String, Value> = names.map(hook).collect();
     json!({"version": 1, "hooks": hooks})
 }
 
@@ -70,6 +114,29 @@ pub fn copilot_plugin(state_dir: &Path, hefest: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
+/// Options for Codex: its hooks, for this run only. Codex shows them to you and runs none before
+/// you said yes. It remembers that for this very text, so the text is the same in every version
+/// of Hefest, wherever it is installed.
+///
+/// There is an option that runs hooks without asking. It would run those a project brings, too.
+pub fn codex_options() -> Vec<String> {
+    let run = if cfg!(windows) {
+        format!("\"%{HOOK}%\" hook")
+    } else {
+        format!("\"${HOOK}\" hook")
+    };
+    let not = ["PostToolUseFailure", "Notification"];
+    let names = NAMES.into_iter().filter(|(n, _)| !not.contains(n));
+    let option = |(name, timeout): (&str, u64)| {
+        let hook = format!("{{type=\"command\",command='{run}',timeout={timeout}}}");
+        [
+            "-c".to_string(),
+            format!("hooks.{name}=[{{hooks=[{hook}]}}]"),
+        ]
+    };
+    names.flat_map(option).collect()
+}
+
 /// Whole or not at all: another agent may be reading it.
 pub(crate) fn write(path: &Path, value: &Value) -> std::io::Result<()> {
     let tmp = hefest_sys::files::temp_beside(path, value.to_string().as_bytes())?;
@@ -78,25 +145,453 @@ pub(crate) fn write(path: &Path, value: &Value) -> std::io::Result<()> {
     })
 }
 
-/// `hefest hook`: takes the event from the input. It prints nothing and always succeeds, so it
-/// never gets in the agent's way. Outside of Hefest it does nothing.
-pub fn main() {
+/// `hefest hook`: takes the event from the input. Outside of Hefest it does nothing. What goes
+/// wrong in it never gets in the agent's way. Returns the code to end with.
+pub fn main() -> i32 {
     let mut input = String::new();
     let _ = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut input);
-    let var = |name: &str| std::env::var_os(name);
-    let Some(event) = short(&input) else {
-        return;
+    let Ok(Value::Object(mut event)) = serde_json::from_str::<Value>(&input) else {
+        return 0;
     };
-    if let Some(events) = var(EVENTS) {
-        append(Path::new(&events), &event);
+    // Kiro's hooks say themselves what they are for.
+    if let Some(name) = std::env::args().nth(2) {
+        event.insert("hook_event_name".into(), name.into());
     }
-    let text = |k: &str| event.get(k).and_then(Value::as_str).unwrap_or("");
-    let asked = text("hook_event_name") == "UserPromptSubmit";
-    if let (true, Some(file), Some(folder)) = (asked, var(HISTORY), var(FOLDER)) {
-        let program = std::env::var(PROGRAM).unwrap_or_else(|_| "claude".into());
-        let (file, folder) = (Path::new(&file), Path::new(&folder));
-        history::asked(file, &program, folder, text("session_id"), text("prompt"));
+    let Some(hook) = Hook::here(event) else {
+        return 0;
+    };
+    hook.run()
+}
+
+/// An event of an agent, and where it belongs.
+struct Hook {
+    event: Map<String, Value>,
+    program: String,
+    /// What the agent reports to.
+    events: PathBuf,
+    folder: PathBuf,
+}
+
+impl Hook {
+    fn here(event: Map<String, Value>) -> Option<Self> {
+        let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        Some(Self {
+            event,
+            program: std::env::var(PROGRAM).unwrap_or_else(|_| "claude".into()),
+            events: var(EVENTS)?,
+            folder: var(FOLDER).or_else(|| std::env::current_dir().ok())?,
+        })
     }
+
+    fn text(&self, key: &str) -> &str {
+        self.event.get(key).and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// Reports the event, as Hefest needs it.
+    fn report(&self) -> Value {
+        let event = short(self.event.clone());
+        append(&self.events, &event);
+        event
+    }
+
+    /// Reports something Hefest itself did.
+    fn note(&self, name: &str, more: Value) {
+        let mut event = json!({"hook_event_name": name, "at": crate::now()});
+        if let (Some(event), Value::Object(more)) = (event.as_object_mut(), more) {
+            event.extend(more);
+        }
+        append(&self.events, &event);
+    }
+
+    fn checks(&self) -> Option<Checks> {
+        let data = PathBuf::from(std::env::var_os(DATA)?);
+        Checks::of(&data, &self.folder, self.events.parent()?)
+    }
+
+    fn run(&self) -> i32 {
+        match self.text("hook_event_name") {
+            "UserPromptSubmit" => {
+                let event = self.report();
+                let text = |k: &str| event.get(k).and_then(Value::as_str).unwrap_or("");
+                if let Some(file) = std::env::var_os(HISTORY) {
+                    let (id, prompt) = (text("session_id"), text("prompt"));
+                    history::asked(Path::new(&file), &self.program, &self.folder, id, prompt);
+                }
+                if let Some(checks) = self.checks() {
+                    checks.begin();
+                }
+            }
+            "PermissionRequest" => return self.ask(),
+            "PreToolUse" => {
+                self.report();
+                return self.warn();
+            }
+            "Stop" => return self.stop(),
+            _ => {
+                self.report();
+            }
+        }
+        0
+    }
+
+    // ---- what it asks to be allowed ------------------------------------------------------
+
+    fn ask(&self) -> i32 {
+        let Some((what, whole)) = wanted(&self.event) else {
+            return 0;
+        };
+        let Some(dir) = std::env::var_os(ASKS).map(PathBuf::from) else {
+            self.report();
+            return 0;
+        };
+        let asked = Asked {
+            agent: self.events.clone(),
+            what,
+            whole,
+            // Claude Code asks in its terminal at the same time, and takes the first answer.
+            hidden: self.program != "claude",
+            at: std::time::UNIX_EPOCH
+                .elapsed()
+                .map_or(0, |d| d.as_millis() as u64),
+        };
+        let begun = || {
+            self.report();
+            let mut since = Since::now(self);
+            move || since.over()
+        };
+        let said = ask::ask(&dir, &asked, PATIENCE, begun);
+        let decision = match said {
+            Some(Answer::Allow) => json!({"behavior": "allow"}),
+            Some(Answer::Deny) => {
+                json!({"behavior": "deny", "message": "The user said no to this in Hefest."})
+            }
+            Some(Answer::There) | None => return 0,
+        };
+        let allowed = said == Some(Answer::Allow);
+        self.note("HefestAnswered", json!({"allowed": allowed}));
+        let decided = json!({"hookEventName": "PermissionRequest", "decision": decision});
+        say(&json!({"hookSpecificOutput": decided}));
+        0
+    }
+
+    // ---- what others are changing --------------------------------------------------------
+
+    /// Holds an edit back once, if another worktree changed that file, too. What a hook adds
+    /// to an edit that goes through is only read after it.
+    fn warn(&self) -> i32 {
+        if std::env::var_os(WARN).is_none() {
+            return 0;
+        }
+        let files = touched(&self.event);
+        if files.is_empty() {
+            return 0;
+        }
+        let at = self.text("cwd");
+        let at = if at.is_empty() {
+            &self.folder
+        } else {
+            Path::new(at)
+        };
+        let files: Vec<PathBuf> = files.iter().map(|f| at.join(f)).collect();
+        let told = self.events.with_file_name("told");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let looks = std::thread::Builder::new().spawn(move || {
+            let _ = tx.send(news(&files, &told));
+        });
+        let found = looks.ok().and_then(|_| rx.recv_timeout(LOOKS).ok());
+        let Some(found) = found.filter(|f| !f.is_empty()) else {
+            return 0;
+        };
+        let (file, others) = &found[0];
+        let names: Vec<&str> = others.iter().map(|o| o.name.as_str()).collect();
+        let said = format!("{file} is also changed in {}", names.join(", "));
+        self.note("HefestWarned", json!({"message": cut(&said, 200)}));
+        self.refuse(&warning(&found))
+    }
+
+    /// Turns down what the agent is about to do, each program in its own way.
+    fn refuse(&self, why: &str) -> i32 {
+        let decided = match self.program.as_str() {
+            "kiro" => {
+                let _ = writeln!(std::io::stderr().lock(), "{why}");
+                return 2;
+            }
+            "copilot" => json!({"permissionDecision": "deny", "permissionDecisionReason": why}),
+            _ => json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": why,
+            }}),
+        };
+        say(&decided);
+        0
+    }
+
+    // ---- when it wants to stop -----------------------------------------------------------
+
+    fn stop(&self) -> i32 {
+        let Some(checks) = self.checks().filter(Checks::due) else {
+            self.report();
+            return 0;
+        };
+        self.note("HefestTests", json!({"state": "run"}));
+        let mut since = Since::now(self);
+        let outcome = checks.run(|| since.over());
+        if outcome == Outcome::Overtaken {
+            return 0;
+        }
+        // Kiro cannot be sent back.
+        let again = |n: u32| n <= TRIES && self.program != "kiro";
+        if let Outcome::Failed(said, n) = &outcome
+            && again(*n)
+        {
+            self.note("HefestTests", json!({"state": "back", "try": n}));
+            let why = format!(
+                "The tests of this project fail, so you are not done. This is the end of their \
+                 output:\n\n{said}\n\nFind out why and fix it, without weakening the tests. If \
+                 it is not because of your changes, or you cannot fix it, say so to the user."
+            );
+            say(&json!({"decision": "block", "reason": why}));
+            return 0;
+        }
+        self.report();
+        let state = match outcome {
+            Outcome::Passed => "passed",
+            Outcome::NotTrusted => "untrusted",
+            Outcome::Failed(..) => "failed",
+            Outcome::Nothing | Outcome::Overtaken => return 0,
+        };
+        self.note("HefestTests", json!({"state": state}));
+        0
+    }
+}
+
+/// Answers the agent's program.
+fn say(answer: &Value) {
+    let _ = writeln!(std::io::stdout().lock(), "{answer}");
+}
+
+/// What an agent reported after a hook began to wait.
+struct Since {
+    events: PathBuf,
+    read: u64,
+    tool: Option<Value>,
+    input: Option<Value>,
+}
+
+impl Since {
+    fn now(hook: &Hook) -> Self {
+        let own = short(hook.event.clone());
+        Self {
+            events: hook.events.clone(),
+            read: std::fs::metadata(&hook.events).map_or(0, |m| m.len()),
+            tool: own.get("tool_name").cloned(),
+            input: own.get("tool_input").cloned(),
+        }
+    }
+
+    /// Whether what the hook waits for was settled in another way.
+    fn over(&mut self) -> bool {
+        let lines = crate::follow::lines(&self.events, &mut self.read);
+        lines.iter().any(|e| match e["hook_event_name"].as_str() {
+            Some("Stop" | "Interrupt" | "UserPromptSubmit" | "SessionStart" | "SessionEnd") => true,
+            Some("PostToolUse" | "PostToolUseFailure") => {
+                e.get("tool_name") == self.tool.as_ref()
+                    && e.get("tool_input") == self.input.as_ref()
+            }
+            _ => false,
+        })
+    }
+}
+
+/// The files among `files` that other worktrees changed, too, and that the agent was not told
+/// of yet. They are noted in `told`.
+fn news(files: &[PathBuf], told: &Path) -> Vec<(String, Vec<Elsewhere>)> {
+    let known = std::fs::read_to_string(told).unwrap_or_default();
+    let mut found = Vec::new();
+    for file in files {
+        let line = format!("{:?}", file.display().to_string());
+        if known.lines().any(|l| l == line) {
+            continue;
+        }
+        let folder = file.ancestors().skip(1).find(|f| f.is_dir());
+        // Looking runs nothing that the repository names.
+        let repo = folder.and_then(|f| Repo::discover_as(f, false).ok()?);
+        let Some((repo, rel)) = repo.and_then(|r| r.rel(file).map(|rel| (r, rel))) else {
+            continue;
+        };
+        let others = repo.also_changed(&rel).unwrap_or_default();
+        if !others.is_empty() {
+            let mut open = std::fs::OpenOptions::new();
+            let noted = open.create(true).append(true).open(told);
+            let noted = noted.and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+            // It would be held back every time.
+            if noted.is_ok() {
+                found.push((rel, others));
+            }
+        }
+    }
+    found
+}
+
+fn warning(found: &[(String, Vec<Elsewhere>)]) -> String {
+    let mut text = String::from(
+        "Not changed yet, because others work on the same file and the changes may collide:\n",
+    );
+    for (file, others) in found {
+        for o in others.iter().take(5) {
+            let state = if o.uncommitted {
+                "not committed yet"
+            } else {
+                "committed"
+            };
+            let (name, path) = (cut(&visible(&o.name), 80), o.path.join(file));
+            let path = visible(&path.display().to_string());
+            text.push_str(&format!(
+                "- {file}: branch \"{name}\", {state}, in {path}\n"
+            ));
+        }
+    }
+    text.push_str(
+        "Read that version first. Then keep your change small and away from theirs, or ask the \
+         user if the two contradict each other. To go on, make the same change again: you are \
+         told only once for each file.",
+    );
+    text
+}
+
+/// What the agent wants to do, for you to decide, and whether that is all of it. `None`: it
+/// is a question of another kind.
+fn wanted(event: &Map<String, Value>) -> Option<(String, bool)> {
+    const MOST: usize = 4000;
+    let tool = event.get("tool_name").and_then(Value::as_str)?;
+    if matches!(tool, "AskUserQuestion" | "ExitPlanMode" | "ask_user") {
+        return None;
+    }
+    let mut event = event.clone();
+    unpack(&mut event);
+    let nothing = Map::new();
+    let input = event.get("tool_input").and_then(Value::as_object);
+    let input = input.unwrap_or(&nothing);
+    let command = input.get("command").and_then(Value::as_str);
+    let changes = edits(&event);
+    let what = if !changes.is_empty() {
+        let folder = event.get("cwd").and_then(Value::as_str).unwrap_or("");
+        let one = |(path, added, removed): &(String, usize, usize)| {
+            let own = Path::new(path).strip_prefix(folder).ok();
+            let path = own.map_or(path.clone(), |p| p.display().to_string());
+            format!("{tool} {path} (+{added} \u{2212}{removed})")
+        };
+        let files = changes.iter().map(one).collect::<Vec<_>>().join("\n");
+        format!("{files}{}", content(tool, input))
+    } else if let Some(command) = command.filter(|_| is_shell(tool)) {
+        // How it is run may matter as much as what.
+        let more = input.iter().filter(|(k, v)| {
+            !matches!(k.as_str(), "command" | "description" | "timeout") && !v.is_null()
+        });
+        let more: String = more.map(|(k, v)| format!("\n{k}: {v}")).collect();
+        format!("{command}{more}")
+    } else {
+        format!("{tool} {}", Value::Object(input.clone()))
+    };
+    // Tabs are fine, and are shown as spaces.
+    let what = what.replace('\t', "    ");
+    let whole = what.chars().count() <= MOST && visible(&what) == what && !what.contains('\r');
+    Some((cut(&visible(&what), MOST), whole))
+}
+
+/// What an edit takes out and puts in, and how: all that the agent said about it.
+fn content(tool: &str, input: &Map<String, Value>) -> String {
+    let all = Value::Object(input.clone());
+    if let Some(patch) = patch(&tool.to_lowercase(), &all) {
+        return format!("\n{patch}");
+    }
+    let mut text = String::new();
+    let mut fields: Vec<_> = input.iter().collect();
+    // What goes comes before what takes its place.
+    fields.sort_by_key(|(k, _)| !k.starts_with("old_"));
+    for (key, value) in fields {
+        let mark = match key.as_str() {
+            "file_path" | "path" | "notebook_path" => continue,
+            "old_string" | "old_str" => "-",
+            "new_string" | "new_str" | "content" | "file_text" | "new_source" => "+",
+            _ => "",
+        };
+        match value.as_str().filter(|_| !mark.is_empty()) {
+            Some(lines) => lines
+                .split('\n')
+                .for_each(|l| text.push_str(&format!("\n{mark}{l}"))),
+            None if value.is_null() || value == false => {}
+            None => text.push_str(&format!("\n{key}: {value}")),
+        }
+    }
+    text
+}
+
+fn is_shell(tool: &str) -> bool {
+    let tools = [
+        "Bash",
+        "PowerShell",
+        "bash",
+        "powershell",
+        "execute_bash",
+        "execute_pwsh",
+    ];
+    tools.contains(&tool)
+}
+
+/// The files that a tool is about to change.
+fn touched(event: &Map<String, Value>) -> Vec<String> {
+    let mut event = event.clone();
+    unpack(&mut event);
+    let tool = event.get("tool_name").and_then(Value::as_str);
+    let tool = tool.unwrap_or("").to_lowercase();
+    let changes = [
+        "edit",
+        "multiedit",
+        "write",
+        "notebookedit",
+        "create",
+        "str_replace_editor",
+        "apply_patch",
+        "fs_write",
+        "fs_append",
+        "str_replace",
+        "delete_file",
+    ];
+    let Some(input) = event
+        .get("tool_input")
+        .filter(|_| changes.contains(&&*tool))
+    else {
+        return Vec::new();
+    };
+    if let Some(patch) = patch(&tool, input) {
+        return patched(patch).into_iter().map(|(path, ..)| path).collect();
+    }
+    if input.get("command").and_then(Value::as_str) == Some("view") {
+        return Vec::new();
+    }
+    let keys = ["file_path", "path", "notebook_path"];
+    let path = keys.iter().find_map(|k| input.get(*k)?.as_str());
+    path.map(str::to_string).into_iter().collect()
+}
+
+/// Copilot may give what a tool was given as text.
+fn unpack(event: &mut Map<String, Value>) {
+    if let Some(Value::String(text)) = event.get("tool_input")
+        && let Ok(parsed @ Value::Object(_)) = serde_json::from_str(text)
+    {
+        event.insert("tool_input".into(), parsed);
+    }
+}
+
+/// A patch of several files: some models of Copilot send one, and Codex always does.
+fn patch<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
+    // The command of a shell can contain such text and do something else.
+    let command = input.get("command").filter(|_| tool == "apply_patch");
+    let texts = [Some(input), input.get("patch"), input.get("input"), command];
+    let mut texts = texts.into_iter().flatten().filter_map(Value::as_str);
+    texts.find(|t| t.contains("*** Begin Patch"))
 }
 
 fn append(path: &Path, event: &Value) {
@@ -114,16 +609,10 @@ fn cut(text: &str, most: usize) -> String {
 }
 
 /// What Hefest needs of an event, not whole files.
-fn short(input: &str) -> Option<Value> {
-    let Ok(Value::Object(mut event)) = serde_json::from_str::<Value>(input) else {
-        return None;
-    };
-    // Copilot may give what a tool was given as text.
-    if let Some(Value::String(text)) = event.get("tool_input")
-        && let Ok(parsed @ Value::Object(_)) = serde_json::from_str(text)
-    {
-        event.insert("tool_input".into(), parsed);
-    }
+fn short(mut event: Map<String, Value>) -> Value {
+    unpack(&mut event);
+    let asks = event.get("hook_event_name").and_then(Value::as_str) == Some("PermissionRequest");
+    let wants = asks.then(|| wanted(&event)).flatten();
     let done = event.get("hook_event_name").and_then(Value::as_str) == Some("PostToolUse");
     let mut edits = if done { edits(&event) } else { Vec::new() };
     if let Some(folder) = event.get("cwd").and_then(Value::as_str) {
@@ -167,11 +656,14 @@ fn short(input: &str) -> Option<Value> {
     if let Some(question) = question {
         event.insert("question".into(), question.into());
     }
+    if let Some((what, _)) = wants {
+        event.insert("wants".into(), cut(&what, 300).into());
+    }
     if !edits.is_empty() {
         event.insert("edits".into(), json!(edits));
     }
     event.insert("at".into(), crate::now().into());
-    Some(Value::Object(event))
+    Value::Object(event)
 }
 
 /// What the agent asks you, if that is what its tool is for.
@@ -188,18 +680,15 @@ fn question(event: &Map<String, Value>) -> Option<String> {
     Some(cut(&line.join(" "), 300)).filter(|q| !q.is_empty())
 }
 
-/// The files a finished edit changed, with the lines added and removed. Knows the tools of
-/// Claude Code and of Copilot, which name the same things differently.
+/// The files an edit changes, with the lines added and removed. Knows the tools of Claude Code,
+/// Copilot, Codex and Kiro, which name the same things differently.
 fn edits(event: &Map<String, Value>) -> Vec<(String, usize, usize)> {
     let tool = event.get("tool_name").and_then(Value::as_str);
     let tool = tool.unwrap_or("").to_lowercase();
     let Some(input) = event.get("tool_input") else {
         return Vec::new();
     };
-    // Some models of Copilot send a patch of several files.
-    let texts = [Some(input), input.get("patch"), input.get("input")];
-    let mut texts = texts.into_iter().flatten().filter_map(Value::as_str);
-    if let Some(patch) = texts.find(|t| t.contains("*** Begin Patch")) {
+    if let Some(patch) = patch(&tool, input) {
         return patched(patch);
     }
     let one = |v: &Value, keys: [&str; 2]| {
@@ -234,7 +723,11 @@ fn edits(event: &Map<String, Value>) -> Vec<(String, usize, usize)> {
             let each = all.iter().filter_map(change);
             each.fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
         }),
-        ("edit" | "write" | "create" | "str_replace_editor", None) => {
+        (
+            "edit" | "write" | "create" | "str_replace_editor" | "fs_write" | "fs_append"
+            | "str_replace",
+            None,
+        ) => {
             let whole = one(input, ["content", "file_text"]);
             change(input).or(whole.map(|text| (text.lines().count(), 0)))
         }
@@ -264,6 +757,13 @@ fn patched(patch: &str) -> Vec<(String, usize, usize)> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    fn short(text: &str) -> Value {
+        let Value::Object(event) = serde_json::from_str(text).unwrap() else {
+            panic!("not an event");
+        };
+        super::short(event)
+    }
 
     #[test]
     fn edits_are_counted_by_line() {
@@ -307,27 +807,85 @@ mod tests {
             r#"{{"hook_event_name":"PreToolUse","session_id":"--bad","transcript_path":"/x","tool_input":{{"file_path":"a.rs","content":"{}","n":1}}}}"#,
             "y".repeat(5000)
         );
-        let line = short(&event).unwrap();
+        let line = short(&event);
         assert!(line.to_string().len() < 400);
         assert!(line.get("transcript_path").is_none() && line.get("session_id").is_none());
         assert_eq!(line["tool_input"]["file_path"], "a.rs");
-        assert!(short("not json").is_none());
         // What a tool was given can come as text, and a path from the agent's folder.
         let event = r#"{"hook_event_name":"PostToolUse","cwd":"/w","tool_name":"edit",
             "tool_input":"{\"path\":\"a.rs\",\"old_str\":\"x\",\"new_str\":\"y\"}"}"#;
         let path = Path::new("/w").join("a.rs").display().to_string();
-        assert_eq!(short(event).unwrap()["edits"], json!([[path, 1, 1]]));
+        assert_eq!(short(event)["edits"], json!([[path, 1, 1]]));
     }
 
     #[test]
     fn a_question_is_kept() {
         let ask = r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
             "tool_input":{"questions":[{"question":"Which\n database?","options":[]}]}}"#;
-        assert_eq!(short(ask).unwrap()["question"], "Which database?");
+        assert_eq!(short(ask)["question"], "Which database?");
         let ask = r#"{"tool_name":"ask_user","tool_input":{"question":"Go on?"}}"#;
-        assert_eq!(short(ask).unwrap()["question"], "Go on?");
+        assert_eq!(short(ask)["question"], "Go on?");
         let other = r#"{"tool_name":"Bash","tool_input":{"question":"x"}}"#;
-        assert!(short(other).unwrap().get("question").is_none());
+        assert!(short(other).get("question").is_none());
+    }
+
+    #[test]
+    fn what_it_wants_is_shown_in_full_or_not_allowed() {
+        let ask = |tool: &str, input: Value| {
+            let event = json!({"tool_name": tool, "tool_input": input, "cwd": "/w"});
+            wanted(event.as_object().unwrap())
+        };
+        assert_eq!(
+            ask(
+                "Bash",
+                json!({"command": "ls\tx", "description": "Nothing much"})
+            ),
+            Some(("ls    x".into(), true)),
+        );
+        // What else changes how it runs is told.
+        let (what, whole) = ask(
+            "Bash",
+            json!({"command": "ls", "dangerouslyDisableSandbox": true}),
+        )
+        .unwrap();
+        assert!(whole && what == "ls\ndangerouslyDisableSandbox: true");
+        for odd in ["ls \u{202e}cba", "ls\r#", "a\u{200b}b", "\u{1b}[8mrm"] {
+            let (_, whole) = ask("Bash", json!({"command": odd})).unwrap();
+            assert!(!whole, "{odd:?}");
+        }
+        let (what, whole) = ask("Bash", json!({"command": "x".repeat(5000)})).unwrap();
+        assert!(!whole && what.len() == 4000);
+        // Edits with what they put in, not only the count.
+        let input = json!({"file_path": "/w/a", "old_string": "1", "new_string": "2\n3"});
+        assert_eq!(
+            ask("Edit", input).unwrap(),
+            ("Edit a (+2 \u{2212}1)\n-1\n+2\n+3".into(), true)
+        );
+        let input = json!({"file_path": "/etc/b", "content": "x"});
+        assert_eq!(
+            ask("Write", input).unwrap().0,
+            "Write /etc/b (+1 \u{2212}0)\n+x"
+        );
+        let patch = "*** Begin Patch\n*** Add File: b\n+new\n*** End Patch";
+        let (what, _) = ask("apply_patch", json!({"command": patch})).unwrap();
+        assert!(what.ends_with(patch), "{what}");
+        // A question to you is answered where it is asked.
+        assert_eq!(ask("AskUserQuestion", json!({})), None);
+    }
+
+    #[test]
+    fn codex_always_gets_the_same_text() {
+        // Codex asks again whether to trust the hooks when a single letter differs. If this has
+        // to change, everybody who uses Codex is asked again.
+        let all = codex_options();
+        assert_eq!(all.len(), 16);
+        if cfg!(unix) {
+            assert_eq!(
+                all[7],
+                r#"hooks.PermissionRequest=[{hooks=[{type="command",command='"$HEFEST_AGENT_HOOK" hook',timeout=3600}]}]"#
+            );
+        }
+        assert!(all.iter().all(|o| !o.contains("bypass")));
     }
 
     #[test]

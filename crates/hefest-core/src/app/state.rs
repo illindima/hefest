@@ -105,6 +105,8 @@ pub struct AppState {
     pub background: Vec<Background>,
     /// Conversations that can be continued, the latest first.
     pub past: Vec<Past>,
+    /// The computer is being kept awake.
+    pub awake: bool,
     /// The open folder (none until the app has looked at it).
     pub folder: Option<Folder>,
     /// A newer Hefest release, once the app has found one.
@@ -148,6 +150,7 @@ impl AppState {
             terminal_shells: BTreeMap::new(),
             terminal_runs: BTreeMap::new(),
             terminal_tasks: BTreeMap::new(),
+            awake: false,
             folder: None,
             new_release: None,
             update_command: None,

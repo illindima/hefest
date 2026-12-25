@@ -1,6 +1,8 @@
 //! The static command registry. The palette lists these and the keymap binds to their ids.
 
-use crate::app::action::{Action, PaneCommand};
+use crate::app::action::{Action, KeepAwake, PaneCommand};
+use crate::config::AwakeWhen;
+use crate::model::agent::Answer;
 use crate::model::find::FindRequest;
 use crate::model::layout::{Axis, Dir, PaneKind};
 use crate::model::task::What;
@@ -114,9 +116,24 @@ commands! {
     "agent.new", "Agent: new Claude Code" => Action::NewAgent { program: None };
     "agent.copilot", "Agent: new GitHub Copilot CLI" =>
         Action::NewAgent { program: Some(std::borrow::Cow::Borrowed("copilot")) };
-    "agent.choose", "Agent: new agent (claude, copilot or a custom one)…" =>
+    "agent.codex", "Agent: new OpenAI Codex CLI" =>
+        Action::NewAgent { program: Some(std::borrow::Cow::Borrowed("codex")) };
+    "agent.kiro", "Agent: new Kiro CLI" =>
+        Action::NewAgent { program: Some(std::borrow::Cow::Borrowed("kiro")) };
+    "agent.allow", "Agent: allow what the one in front asks for, once" => Action::AnswerHere(Answer::Allow);
+    "agent.deny", "Agent: say no to what the one in front asks for" => Action::AnswerHere(Answer::Deny);
+    "agent.there", "Agent: let the one in front ask in its own terminal" => Action::AnswerHere(Answer::There);
+    "agent.tests", "Agents: tests they have to pass before they are done…" => Action::AskTests;
+    "agent.kiro_reports", "Agents: let Kiro tell Hefest what it does" => Action::LetKiroReport;
+    "agent.choose", "Agent: new agent (claude, copilot, codex, kiro or a custom one)…" =>
         Action::OpenPrompt { kind: PromptKind::AgentName, text: String::new() };
     "agent.attach", "Agent: send the selection (or this file and line) to the agent" => Action::AttachToAgent;
+    "awake.agents", "Awake: keep the computer awake while an agent works" =>
+        Action::KeepAwake(KeepAwake::When(AwakeWhen::Agents));
+    "awake.open", "Awake: keep the computer awake while Hefest is open" =>
+        Action::KeepAwake(KeepAwake::When(AwakeWhen::Open));
+    "awake.off", "Awake: let the computer sleep" => Action::KeepAwake(KeepAwake::When(AwakeWhen::Off));
+    "awake.screen", "Awake: keep the screen on too, or let it turn off" => Action::KeepAwake(KeepAwake::Screen);
     "brain.open", "Brain: notes and search" => Action::OpenBrain;
     "brain.create", "Brain: create a brain for this folder (and tell Claude Code)" => Action::CreateBrain;
     "brain.note", "Brain: new note from the selection" => Action::NoteFromSelection;

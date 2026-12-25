@@ -33,6 +33,8 @@ pub enum Mode {
     Look(String),
     /// List or end the agents that run in the background: the words after `hefest agents`.
     Agents(Vec<String>),
+    /// Keep the computer awake: the words after `hefest awake`.
+    Awake(Vec<OsString>),
     /// Show each key as Hefest reads it (`hefest keys`).
     Keys,
     /// Install the newest release over this program (`hefest update`).
@@ -52,6 +54,9 @@ USAGE:
                                      stdin/stdout, for Claude Code, Copilot CLI…
     hefest hook                       Used by Claude Code hooks to report agent status
     hefest agents [stop ID|all]       List the agents that run in the background, or end them
+    hefest awake [--for 2h] [--screen-off] [-- COMMAND]
+                                     Keep the computer awake until ctrl+c, for a time, or
+                                     while a command runs; the screen too, unless it may turn off
     hefest keys                       Show each key as Hefest receives it (esc twice quits):
                                      to check what your terminal sends
     hefest ui [FOLDER OR FILE]        Open it in the app for macOS and Windows, installed the first
@@ -107,6 +112,8 @@ impl Args {
                 }
                 "hook" if out.workspace.is_none() && out.mode == Mode::Run => {
                     set_mode(&mut out, Mode::Hook)?;
+                    // Which event it is for: the hook looks itself.
+                    it.next();
                 }
                 "keep" if out.workspace.is_none() && out.mode == Mode::Run => {
                     let folder = it.next().ok_or("keep needs a folder")?;
@@ -119,6 +126,9 @@ impl Args {
                 "agents" if out.workspace.is_none() && out.mode == Mode::Run => {
                     let words = it.by_ref().map(|a| a.to_string_lossy().into_owned());
                     out.mode = Mode::Agents(words.collect());
+                }
+                "awake" if out.workspace.is_none() && out.mode == Mode::Run => {
+                    out.mode = Mode::Awake(it.by_ref().collect());
                 }
                 "keys" if out.workspace.is_none() && out.mode == Mode::Run => {
                     set_mode(&mut out, Mode::Keys)?;
@@ -177,6 +187,10 @@ mod tests {
         assert_eq!(parse(&["-V"]).unwrap().mode, Mode::Version);
         assert_eq!(parse(&["keys"]).unwrap().mode, Mode::Keys);
         assert_eq!(parse(&["update"]).unwrap().mode, Mode::Update);
+        assert_eq!(
+            parse(&["awake", "--", "make", "-j"]).unwrap().mode,
+            Mode::Awake(vec!["--".into(), "make".into(), "-j".into()])
+        );
         assert_eq!(parse(&["ui"]).unwrap().mode, Mode::Ui);
         assert_eq!(
             parse(&["plugin", "add", "a/b", "-y"]).unwrap().mode,

@@ -104,6 +104,9 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("ctrl+] i", "agents.next"),
     ("ctrl+] r", "agents.history"),
     ("ctrl+] d", "agent.leave"),
+    ("ctrl+] y", "agent.allow"),
+    ("ctrl+] N", "agent.deny"),
+    ("ctrl+] A", "agent.there"),
     // The main views, by the same letters as their own keys.
     ("ctrl+] t", "terminal.new"),
     ("ctrl+] g", "git.open"),

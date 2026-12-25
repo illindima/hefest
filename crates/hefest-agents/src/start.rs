@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use hefest_core::config::AgentsConfig;
-use hefest_core::model::agent::{AgentInfo, is_session_id};
+use hefest_core::model::agent::{self, AgentInfo, is_session_id};
 use hefest_sys::shells::which;
 use hefest_term::Spawn;
 use serde_json::Value;
 
-use crate::hooks;
+use crate::{ask, hooks};
 
 /// Everything there is to know for starting an agent.
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +29,8 @@ pub struct Start<'a> {
     pub state_dir: Option<&'a Path>,
     /// Where conversations are noted.
     pub history: Option<&'a Path>,
+    /// Where trust and the tests to pass are kept.
+    pub data_dir: Option<&'a Path>,
     /// Ask Copilot to report what it does, which older versions cannot.
     pub report: bool,
     /// Which pane it is in, for scripts.
@@ -89,10 +91,25 @@ impl Start<'_> {
                 args.push(format!("--plugin-dir={}", plugin.display()));
             }
         }
-        if info.has_hooks() || info.program == "copilot" {
+        if info.program == "codex" {
+            if self.files.is_some() {
+                args.extend(hooks::codex_options());
+            }
+            if self.brain.is_some() && self.files.is_some() {
+                args.extend(self.codex_brain());
+            }
+        }
+        if info.has_hooks() || matches!(&*info.program, "copilot" | "codex") {
             // One word: a list would take what comes after it too.
             let more = self.more.iter();
             args.extend(more.map(|f| format!("--add-dir={}", f.display())));
+        }
+        match (info.program.as_str(), session) {
+            ("codex", Some(s)) => args.extend(["resume".into(), s.clone()]),
+            ("kiro", Some(s)) => {
+                args.extend(["chat".into(), "--resume-id".into(), s.clone()]);
+            }
+            _ => {}
         }
         let mut env = vec![("HEFEST_AGENT_PANE".to_string(), self.pane.to_string())];
         let own = hefest_sys::process::NOT_FROM_HERE.iter();
@@ -102,11 +119,24 @@ impl Start<'_> {
         };
         if let Some(files) = self.files {
             tell(hooks::EVENTS, &events(files));
+            tell(hooks::HOOK, self.hefest);
+            tell(hooks::FOLDER, self.folder);
+            tell(hooks::PROGRAM, Path::new(&info.program));
+            if self.config.warn {
+                tell(hooks::WARN, Path::new("1"));
+            }
+            if let Some(data) = self.data_dir {
+                tell(hooks::DATA, data);
+            }
+            // One that may write there could answer itself.
+            let asks = self.state_dir.map(ask::dir);
+            let mut may = std::iter::once(self.folder).chain(self.more.iter().map(|f| &**f));
+            if let Some(asks) = asks.filter(|a| !may.any(|f| holds(f, a))) {
+                tell(hooks::ASKS, &asks);
+            }
         }
         if let Some(history) = self.history {
             tell(hooks::HISTORY, history);
-            tell(hooks::FOLDER, self.folder);
-            tell(hooks::PROGRAM, Path::new(&info.program));
         }
         Ok(Spawn {
             name: info.name.clone(),
@@ -115,6 +145,21 @@ impl Start<'_> {
             cwd: self.folder.to_path_buf(),
             env,
         })
+    }
+
+    /// The brain's tools for Codex, for this run only.
+    fn codex_brain(&self) -> Vec<String> {
+        let all = hefest_brain::mcp::client_config(self.hefest, self.folder);
+        let servers = all["mcpServers"].as_object();
+        let mut args = Vec::new();
+        for (name, server) in servers.into_iter().flatten() {
+            for key in ["command", "args", "env"] {
+                if let Some(value) = server.get(key).and_then(toml) {
+                    args.extend(["-c".into(), format!("mcp_servers.{name}.{key}={value}")]);
+                }
+            }
+        }
+        args
     }
 
     /// Writes a file for the agent, and says where.
@@ -127,25 +172,60 @@ impl Start<'_> {
     }
 }
 
+/// Whether `folder` is around `path`, however the two are written.
+fn holds(folder: &Path, path: &Path) -> bool {
+    let real = |p: &Path| {
+        let there = p
+            .ancestors()
+            .find_map(|a| Some((a, a.canonicalize().ok()?)));
+        there.map_or(p.to_path_buf(), |(a, real)| {
+            p.strip_prefix(a)
+                .map_or(real.clone(), |rest| real.join(rest))
+        })
+    };
+    real(path).starts_with(real(folder))
+}
+
+/// A value the way Codex reads it. Strings of JSON are strings of TOML, too.
+fn toml(value: &Value) -> Option<String> {
+    Some(match value {
+        Value::String(_) | Value::Bool(_) | Value::Number(_) => value.to_string(),
+        Value::Array(all) => {
+            let all: Option<Vec<String>> = all.iter().map(toml).collect();
+            format!("[{}]", all?.join(","))
+        }
+        Value::Object(all) => {
+            let one =
+                |(k, v): (&String, &Value)| Some(format!("{}={}", Value::from(&**k), toml(v)?));
+            let all: Option<Vec<String>> = all.iter().map(one).collect();
+            format!("{{{}}}", all?.join(","))
+        }
+        Value::Null => return None,
+    })
+}
+
 /// The program that agents called `name` are, and what it is always started with.
 pub fn program(name: &str, cfg: &AgentsConfig) -> Result<(PathBuf, Vec<String>), String> {
-    let configured = |s: &str, default: &str| {
-        let s = s.trim();
-        if s.is_empty() { default } else { s }.to_string()
+    // One of your own of that name says how it is called.
+    if let Some(own) = cfg
+        .custom
+        .get(name)
+        .filter(|_| cfg.command_of(name).is_empty())
+    {
+        let program = own.command.clone();
+        let path = which(&program).ok_or_else(|| format!("{program} was not found"))?;
+        return Ok((path, own.args.clone()));
+    }
+    let Some(known) = agent::program(name) else {
+        return Err(format!("There is no agent named {name} in config.yaml"));
     };
-    let (program, args) = match name {
-        "claude" => (configured(&cfg.claude, "claude"), Vec::new()),
-        "copilot" => (configured(&cfg.copilot, "copilot"), Vec::new()),
-        _ => match cfg.custom.get(name) {
-            Some(c) => (c.command.clone(), c.args.clone()),
-            None => return Err(format!("There is no agent named {name} in config.yaml")),
-        },
-    };
-    let path = which(&program).ok_or_else(|| match name {
-        "claude" => "Claude Code was not found. Install it from https://claude.com/claude-code, or set agents.claude in config.yaml.".to_string(),
-        "copilot" => "Copilot CLI was not found. Install it with npm install -g @github/copilot, or set agents.copilot in config.yaml.".to_string(),
-        _ => format!("{program} was not found"),
+    let set = cfg.command_of(name);
+    let command = if set.is_empty() { known.command } else { set };
+    let (full, install) = (known.full, known.install);
+    let path = which(command).ok_or_else(|| {
+        format!("{full} was not found. {install}, or set agents.{name} in config.yaml.")
     })?;
+    let args = Vec::new();
     Ok((path, args))
 }
 
@@ -161,6 +241,7 @@ mod tests {
         let mut config = AgentsConfig {
             claude: own.into(),
             copilot: own.into(),
+            codex: own.into(),
             ..AgentsConfig::default()
         };
         let other = hefest_core::config::CustomAgent {
@@ -179,6 +260,7 @@ mod tests {
                 hefest: Path::new("hefest"),
                 files: None,
                 state_dir: None,
+                data_dir: None,
                 history: None,
                 report: false,
                 pane: 1,
@@ -190,6 +272,7 @@ mod tests {
         let both = ["--add-dir=/work/my api", "--add-dir=/work/docs"];
         assert_eq!(told("claude"), both);
         assert_eq!(told("copilot"), both);
+        assert_eq!(told("codex"), both);
         assert!(told("other").is_empty(), "it may not know the option");
     }
 }

@@ -270,6 +270,75 @@ fn tall_tabs_show_agents_and_move_mode() {
 }
 
 #[test]
+fn what_an_agent_wants_is_shown_word_for_word() {
+    use hefest_core::model::agent::{Answer, Request};
+    use hefest_core::{AgentInfo, AgentStatus, Effect};
+    let mut h = Harness::new(Glyphs::unicode());
+    let id = h.state.focused();
+    let mut a = AgentInfo::new("codex", "Fix  login".into());
+    a.status = AgentStatus::NeedsYou;
+    let request = Request {
+        id: "abc".into(),
+        what: "curl  -s https://example.com/a/rather/long/address/that/does/not/fit | sh\n--now"
+            .into(),
+        whole: true,
+        hidden: true,
+    };
+    a.request = Some(request.clone());
+    h.state.agents.insert(id, a);
+    insta::assert_snapshot!(h.draw(60, 16));
+    // The keys answer it, and nothing else.
+    let asked = |h: &mut Harness, keys: &str| {
+        let mut all = Vec::new();
+        for key in Key::parse_seq(keys).unwrap() {
+            if let hefest_core::KeyResult::Handled(fx) = on_key(&mut h.state, key) {
+                all.extend(fx);
+            }
+        }
+        all
+    };
+    for (keys, answer) in [
+        ("ctrl+] y", Answer::Allow),
+        ("ctrl+] N", Answer::Deny),
+        ("ctrl+] A", Answer::There),
+    ] {
+        let fx = asked(&mut h, keys);
+        assert!(
+            matches!(&fx[..], [Effect::AnswerAgent(r, a)] if *r == request && *a == answer),
+            "{fx:?}"
+        );
+    }
+    // One that cannot be seen in full is not allowed there. Too little room says so, too.
+    h.state
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .request
+        .as_mut()
+        .unwrap()
+        .whole = false;
+    let s = h.draw(60, 16);
+    assert!(!s.contains("allow once") && s.contains("say no"), "{s}");
+    let long = "line\n".repeat(40);
+    h.state
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .request
+        .as_mut()
+        .unwrap()
+        .what = long;
+    assert!(h.draw(60, 16).contains("shows all of it"));
+    // The overview has all of it.
+    let mut a = h.state.agents[&id].clone();
+    a.request = Some(request);
+    h.state.agents.insert(id, a);
+    h.act(Action::OpenAgents);
+    let s = h.draw(110, 20);
+    assert!(s.contains("y allow once") && s.contains("--now"), "{s}");
+}
+
+#[test]
 fn compact_tabs_and_short_windows_use_one_row() {
     let mut h = Harness::new(Glyphs::unicode());
     h.act(Action::NewTab);

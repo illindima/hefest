@@ -30,6 +30,11 @@ pub fn icon(name: &'static str, color: Hsla) -> Svg {
 }
 
 pub fn icon_button(id: impl Into<ElementId>, name: &'static str, t: Theme) -> Stateful<Div> {
+    bare_button(id, t).child(icon(small(name), t.dim))
+}
+
+/// One whose icon is still to come.
+pub fn bare_button(id: impl Into<ElementId>, t: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -40,7 +45,6 @@ pub fn icon_button(id: impl Into<ElementId>, name: &'static str, t: Theme) -> St
         .rounded(px(ROUND))
         .hover(|d| d.bg(t.hover))
         .active(|d| d.bg(t.active))
-        .child(icon(small(name), t.dim))
 }
 
 /// A labelled button; `main` is the one thing to press here. The others are outlined, here as in

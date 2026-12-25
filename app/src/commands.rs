@@ -34,6 +34,18 @@ fn all() -> Vec<Command> {
             "Claude Code in a pane beside your code, with its live status on its tab.";
         "copilot" "Agents: Start Copilot" NewCopilot
             "GitHub Copilot in a pane beside your code.";
+        "codex" "Agents: Start Codex" NewCodex
+            "OpenAI Codex in a pane beside your code. It asks once whether Hefest may listen.";
+        "kiro" "Agents: Start Kiro" NewKiro
+            "Kiro in a pane beside your code.";
+        "done" "Agents: Allow what the one in front asks for" AllowAgent
+            "Once, and only that. The question is in the side panel, too.";
+        "close" "Agents: Say no to what the one in front asks for" DenyAgent
+            "The agent is told, and goes on without it.";
+        "done" "Agents: Tests they have to pass…" AgentTests
+            "An agent that changed something is not done before this command passes.";
+        "kiro" "Agents: Let Kiro tell Hefest what it does" KiroReports
+            "Writes one file, ~/.kiro/hooks/hefest.json. It does nothing outside of Hefest.";
         "agent" "Agents: Start another…" ChooseAgent
             "Any agent program from config.yaml.";
         "agent" "Agents: Next one that needs you" NextAgent
@@ -190,6 +202,14 @@ fn all() -> Vec<Command> {
             "Smaller code and diffs, and nothing else. The wheel does it too, with ⌘ held.";
         "undo" "Editor: Actual size" EditorZoomReset
             "Code and diffs as large as config.yaml says.";
+        "cup" "Awake: While an agent works" AwakeAgents
+            "The computer does not go to sleep by itself while an agent works.";
+        "cup" "Awake: While Hefest is open" AwakeOpen
+            "The computer does not go to sleep by itself until you quit.";
+        "cup" "Awake: Let the computer sleep" AwakeOff
+            "It goes to sleep as it always does.";
+        "cup" "Awake: Keep the screen on too, or let it turn off" AwakeScreen
+            "A computer whose screen is on does not lock itself.";
         "zoom" "View: Full screen" ToggleFullScreen
             "The window fills the screen.";
         "up" "Edit: Move lines up" MoveLinesUp

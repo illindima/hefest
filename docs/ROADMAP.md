@@ -369,6 +369,23 @@ is delete-word in shells and Claude Code). One leader replaces them.
 - The first version under the PolyForm Noncommercial license.
 - Not yet: tried against real accounts of the five services.
 
+## 0.10: staying awake
+
+- **Awake**: the computer does not go to sleep by itself while an agent works, or while Hefest is
+  open, with the screen on or not. Off at first; from the cup in the title bar, the palette, or
+  `awake:` in `config.yaml`.
+- **`hefest awake`** does the same from any shell on macOS, Windows and Linux: until `ctrl+c`, for a
+  time, or while a command runs.
+
+## 0.10: agents you can answer (2026-12-25) ✅
+- [x] Codex and Kiro as agents, with status, past conversations and continuing them
+- [x] Allow or deny from the overview, the side panel and the app's notification
+- [x] An agent is told before it changes a file that another worktree changed, too
+- [x] Tests an agent has to pass before it is done
+- [x] Tried with the real Claude Code and Codex against a local stand-in for their models
+
+Open: Kiro and Copilot with the real programs; everything of the above on Windows.
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

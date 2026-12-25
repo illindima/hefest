@@ -836,23 +836,15 @@ impl Workspace {
                 w.start_on(&at, agent.clone(), apart, cx);
             })
         };
-        let mut names = vec!["claude".to_string(), "copilot".to_string()];
-        names.extend(self.config.agents.custom.keys().cloned());
-        let titled = |name: &str| match name {
-            "claude" => ("agent", "Claude".to_string()),
-            "copilot" => ("copilot", "Copilot".to_string()),
-            other => ("agent", other.to_string()),
-        };
+        let programs = self.programs();
         let there = self.tickets.branches.iter().any(|b| at.ticket.is_on(b));
         let place = if there { "its worktree" } else { "a worktree" };
         let mut menu = Vec::new();
-        for name in names.iter().filter(|_| repo) {
-            let (image, title) = titled(name);
+        for (name, image, title) in programs.iter().filter(|_| repo) {
             let title = format!("{title} in {place}");
             menu.push(start(image, title, Some(name.clone()), true));
         }
-        for name in &names {
-            let (image, title) = titled(name);
+        for (name, image, title) in &programs {
             let title = format!("{title} in {here}");
             menu.push(start(image, title, Some(name.clone()), false));
         }

@@ -98,18 +98,12 @@ pub(super) fn render_prompt(
             shells.as_str()
         }
         hefest_core::PromptKind::AgentName => {
-            let custom: Vec<&str> = state
-                .config
-                .agents
-                .custom
-                .keys()
-                .map(String::as_str)
-                .collect();
-            shells = format!(
-                "claude, copilot{}",
-                custom.iter().map(|c| format!(", {c}")).collect::<String>()
-            );
+            let all = state.config.agents.choices().into_iter();
+            shells = all.map(|(name, _)| name).collect::<Vec<_>>().join(", ");
             shells.as_str()
+        }
+        hefest_core::PromptKind::Tests { .. } => {
+            "Runs by itself when an agent wants to stop, with what it wrote; empty: no tests"
         }
         hefest_core::PromptKind::TerminalShell => {
             shells = if state.shells.is_empty() {

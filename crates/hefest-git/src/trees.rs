@@ -16,6 +16,8 @@ use crate::{GitError, Repo, Result, Version, dunce_canonical};
 
 /// Files not committed whose lines are counted, in one worktree. The others are only listed.
 const COUNTED: usize = 300;
+/// Worktrees looked through for changes of one file.
+const LOOKED: usize = 30;
 /// Commits before the last one that are named.
 const EARLIER: usize = 3;
 
@@ -107,6 +109,15 @@ impl Trees {
     }
 }
 
+/// Another worktree that changed the same file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Elsewhere {
+    /// Its branch, or the commit where there is none.
+    pub name: String,
+    pub path: PathBuf,
+    pub uncommitted: bool,
+}
+
 /// What [`Repo::tree_for`] found or made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeFor {
@@ -159,6 +170,69 @@ impl Repo {
         let usual = ["main", "master", "trunk"].map(str::to_string);
         let mut names = remote.into_iter().chain(usual);
         Ok(names.find(|n| is(n)).or_else(|| main.branch.clone()))
+    }
+
+    /// The worktrees that changed `rel`, too, in ways this one does not have: in a commit since
+    /// the two parted, or not committed yet. What the base branch got since is not news.
+    pub fn also_changed(&self, rel: &str) -> Result<Vec<Elsewhere>> {
+        let all = self.worktrees()?;
+        let Some(first) = all.first() else {
+            return Ok(Vec::new());
+        };
+        let base = self.base_branch(first)?;
+        let here = self.head_commit();
+        let ours = [
+            self.read(rel, Version::Head)?,
+            self.read(rel, Version::Worktree)?,
+        ];
+        let others = all.iter().filter(|w| !w.bare).filter_map(|w| {
+            let other = self.sibling(&w.path).ok()?;
+            (other.workdir() != self.workdir()).then_some((w, other))
+        });
+        let mut out = Vec::new();
+        for (tree, other) in others.take(LOOKED) {
+            let head = other.read(rel, Version::Head)?;
+            let now = other.read(rel, Version::Worktree)?;
+            // Line endings may differ without a change, which only the status knows.
+            let differs = now != head && !ours.contains(&now);
+            let uncommitted = differs && other.status()?.entries.iter().any(|e| e.path == rel);
+            let on_base = tree.branch.is_some() && tree.branch == base;
+            let committed = !uncommitted && !on_base && !ours.contains(&head) && {
+                let there = other.head_commit();
+                let parted = match here.as_deref().zip(there.as_deref()) {
+                    Some((a, b)) => self.cli().run(["merge-base", a, b]).ok(),
+                    None => None,
+                };
+                match parted {
+                    Some(at) => self.at_commit(at.trim(), rel)? != head,
+                    None => true,
+                }
+            };
+            if uncommitted || committed {
+                out.push(Elsewhere {
+                    name: TreeState::new(tree.clone(), false).name(),
+                    path: tree.path.clone(),
+                    uncommitted,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The bytes of `rel` in a commit; `None` when it is not there.
+    fn at_commit(&self, commit: &str, rel: &str) -> Result<Option<Vec<u8>>> {
+        let repo = self.local();
+        let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(GitError::gix)?;
+        let commit = repo.find_commit(id).map_err(GitError::gix)?;
+        let tree = commit.tree().map_err(GitError::gix)?;
+        let Some(entry) = tree.lookup_entry_by_path(rel).map_err(GitError::gix)? else {
+            return Ok(None);
+        };
+        if !entry.mode().is_blob() {
+            return Ok(None);
+        }
+        let object = entry.object().map_err(GitError::gix)?;
+        Ok(Some(object.data.clone()))
     }
 
     fn tip(&self, branch: &str) -> Result<Option<String>> {

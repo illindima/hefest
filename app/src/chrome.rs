@@ -8,9 +8,11 @@ use gpui::{
     SharedString, Subscription, Window, WindowControlArea, anchored, deferred, div, hsla,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
+use hefest_core::model::agent::program as known;
 use hefest_core::{AgentStatus, DiffTarget};
 
 use crate::actions::*;
+use crate::agents::program_icon;
 use crate::input::{Input, InputEvent, field};
 use crate::panes::{GAP, Item};
 use crate::picker::{Choice, Tab};
@@ -198,6 +200,7 @@ impl Workspace {
                         })),
                 )
             })
+            .child(self.awake_button(cx))
             .child(
                 icon_button("open", "search-big", t)
                     .size(px(t.size.bar_button))
@@ -330,17 +333,16 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let program = self.agents.program.clone();
-        let (image, name) = match program.as_str() {
-            "claude" => ("agent", "New Claude".to_string()),
-            "copilot" => ("copilot", "New Copilot".to_string()),
-            other => ("agent", format!("New {other}")),
-        };
+        let title = known(&program).map_or(program.as_str(), |p| p.title);
+        let name = format!("New {title}");
+        let image = program_icon(&program);
         // In the title bar it is as large as what is beside it.
         let (high, image) = match (id, image) {
             ("top", "copilot") => (t.size.bar_button, "copilot-big"),
+            ("top", "codex") => (t.size.bar_button, "codex-big"),
+            ("top", "kiro") => (t.size.bar_button, "kiro-big"),
             ("top", _) => (t.size.bar_button, "agent-big"),
-            (_, "copilot") => (t.size.button, "copilot-small"),
-            _ => (t.size.button, "agent-small"),
+            (_, other) => (t.size.button, crate::icons::small(other)),
         };
         let part = |id: SharedString| {
             div()

@@ -29,9 +29,9 @@ macro_rules! icons {
 }
 
 icons!(
-    "agent" "brain" "branch" "check" "close" "command" "comment" "commit" "copilot" "copy"
+    "agent" "brain" "branch" "check" "close" "codex" "command" "comment" "commit" "copilot" "copy" "cup"
     "doing" "done" "down" "edit" "error" "eye" "file-code" "file-image" "file-text" "files"
-    "fold" "folder" "globe" "history" "keyboard" "left" "minus" "more" "note"
+    "fold" "folder" "globe" "history" "keyboard" "kiro" "left" "minus" "more" "note"
     "pin" "play" "plug" "plus" "pull" "refresh" "right" "search" "sidebar" "sliders" "split" "tasks"
     "terminal" "todo" "trash" "trees" "undo" "unfold" "up" "user" "warning" "zoom"
 );

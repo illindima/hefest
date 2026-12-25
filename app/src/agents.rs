@@ -10,18 +10,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Entity, MouseButton, MouseDownEvent, SystemNotification, Task,
-    Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, MouseButton, MouseDownEvent, Task, Window, div, prelude::*,
+    px,
 };
 use hefest_agents::{BUSY, Change, Host, Keepers, Track, With, history, live, names, start};
-use hefest_core::model::agent::{AgentInfo, AgentSaved, Background, Past, ago, place};
+use hefest_core::model::agent::{
+    AgentInfo, AgentSaved, Background, Past, Request, ago, place, program,
+};
 use hefest_core::{AgentStatus, DiffTarget};
 use hefest_sys::Paths;
 use hefest_term::Spawn;
 
 use crate::actions::OpenFolder;
 use crate::board::{AllRunning, Running};
-use crate::others;
 use crate::panes::Item;
 use crate::picker::{Choice, Source};
 use crate::sizes::EDGE;
@@ -29,6 +30,7 @@ use crate::terminal_view::{TerminalEvent, TerminalView};
 use crate::theme::Theme;
 use crate::ui::{chip, empty, heat, icon, icon_label, panel_head};
 use crate::workspace::Workspace;
+use crate::{asks, others};
 
 const POLL: Duration = Duration::from_millis(250);
 /// Said of an agent whose tab has not been seen since the folder was opened: a program is told
@@ -85,6 +87,7 @@ pub fn host(paths: Option<&Paths>) -> Host {
         keepers: paths.map(|p| Keepers::new(&p.state_dir, hefest.clone())),
         state_dir: paths.map(|p| p.state_dir.clone()),
         history: paths.map(|p| history::file(&p.data_dir)),
+        data_dir: paths.map(|p| p.data_dir.clone()),
         hefest,
         env: locale.into_iter().collect(),
     }
@@ -119,6 +122,28 @@ impl Agents {
 
     pub fn get(&self, id: u64) -> Option<&Agent> {
         self.list.iter().find(|a| a.id == id)
+    }
+
+    #[cfg(test)]
+    pub fn pretend_asks(&mut self, request: Request) {
+        for a in &mut self.list {
+            a.info.request = Some(request.clone());
+        }
+    }
+
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        self.host.data_dir.clone()
+    }
+
+    pub fn state_dir(&self) -> Option<PathBuf> {
+        self.host.state_dir.clone()
+    }
+
+    /// It waits for that no more.
+    pub fn answered(&mut self, request: &Request) {
+        for a in &mut self.list {
+            a.info.request.take_if(|r| r == request);
+        }
     }
 
     fn get_mut(&mut self, id: u64) -> Option<&mut Agent> {
@@ -180,12 +205,7 @@ impl Agent {
         if !quiet {
             return heat(id, self.info.status, self.info.seen, t);
         }
-        let image = if self.info.program == "copilot" {
-            "copilot"
-        } else {
-            "agent"
-        };
-        icon(image, t.dim).into_any_element()
+        icon(program_icon(&self.info.program), t.dim).into_any_element()
     }
 }
 
@@ -275,6 +295,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let new = saved.session.is_none() && saved.live.is_none();
+        let kiro = saved.program == "kiro";
         let mut info = AgentInfo::restored(saved);
         // One that is gone would keep the agent from starting at all.
         info.folder = info.folder.filter(|f| f.is_dir());
@@ -318,6 +339,9 @@ impl Workspace {
         });
         self.poll_agents(cx);
         self.tell_board(cx);
+        if kiro {
+            self.ask_about_kiro(window, cx);
+        }
         cx.notify();
     }
 
@@ -472,7 +496,8 @@ impl Workspace {
             return;
         };
         let item = Item::Terminal(a.view.clone());
-        let looking = window.is_window_active() && self.is_shown(&item);
+        let shown = self.is_shown(&item);
+        let looking = window.is_window_active() && shown;
         let notify = self.config.agents.notify;
         let Some(a) = self.agents.get_mut(id) else {
             return;
@@ -486,6 +511,10 @@ impl Workspace {
         }
         a.info.status = status;
         a.info.since = at;
+        if status == AgentStatus::NeedsYou {
+            // What it reports may be read before its question was looked for.
+            a.info.request = a.track.asks(&asks::look(true, cx));
+        }
         if status == AgentStatus::Idle
             && let Some(text) = a.pending.take()
         {
@@ -509,17 +538,16 @@ impl Workspace {
             (AgentStatus::NeedsYou, d) => format!("needs you: {d}"),
             _ => "finished".to_string(),
         };
-        let name = a.info.name.clone();
+        let (name, request) = (a.info.name.clone(), a.info.request.clone());
         // macOS only takes notifications from an app bundle.
         if !window.is_window_active() && notify && cx.app_path().is_ok() {
-            cx.show_system_notification(SystemNotification {
-                tag: format!("agent-{id}").into(),
-                title: name.clone().into(),
-                body: what.clone().into(),
-                actions: vec![],
-            });
+            let tag = format!("agent-{id}");
+            cx.show_system_notification(asks::notification(tag, &name, &what, request.as_ref()));
         }
-        self.say(format!("“{name}” {what}"), cx);
+        // In front of the question itself it would only be in the way.
+        if !shown {
+            self.say(format!("“{name}” {what}"), cx);
+        }
     }
 
     fn poll_agents(&mut self, cx: &mut Context<Self>) {
@@ -563,6 +591,19 @@ impl Workspace {
 
     fn look_at_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<u64> = self.agents.list.iter().map(|a| a.id).collect();
+        let asked = asks::look(false, cx);
+        for a in &mut self.agents.list {
+            let request = a.track.asks(&asked);
+            if a.info.request != request {
+                if request.is_none() && cx.app_path().is_ok() {
+                    // Answered elsewhere: its buttons would do nothing.
+                    let tag = format!("agent-{}", a.id);
+                    cx.dismiss_system_notification(&tag).detach();
+                }
+                a.info.request = request;
+                cx.notify();
+            }
+        }
         for id in ids {
             let Some(a) = self.agents.get_mut(id) else {
                 continue;
@@ -770,23 +811,25 @@ impl Workspace {
 
     // ---- choosing ----------------------------------------------------------------------
 
+    /// The programs that can be started: name in the settings, icon, title.
+    pub fn programs(&self) -> Vec<(String, &'static str, String)> {
+        let all = self.config.agents.choices().into_iter();
+        all.map(|(name, known)| {
+            let title = known.map_or(name.clone(), |p| p.title.to_string());
+            (name.clone(), program_icon(&name), title)
+        })
+        .collect()
+    }
+
     /// Every agent that can be started.
     pub fn agent_choices(&self) -> Vec<Choice> {
-        let mut names = vec!["claude".to_string(), "copilot".to_string()];
-        names.extend(self.config.agents.custom.keys().cloned());
-        names
-            .into_iter()
-            .map(|name| {
-                let (image, title) = match name.as_str() {
-                    "claude" => ("agent", "Claude".to_string()),
-                    "copilot" => ("copilot", "Copilot".to_string()),
-                    other => ("agent", other.to_string()),
-                };
-                Choice::new(image, title, move |w, window, cx| {
-                    w.new_agent(&name, window, cx);
-                })
+        let all = self.programs().into_iter();
+        all.map(|(name, image, title)| {
+            Choice::new(image, title, move |w, window, cx| {
+                w.new_agent(&name, window, cx);
             })
-            .collect()
+        })
+        .collect()
     }
 
     pub fn pick_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -955,6 +998,8 @@ impl Workspace {
         let detail = a.info.detail.trim();
         let doing = if a.starts_later(cx) {
             Some(LATER)
+        } else if a.info.request.is_some() {
+            None
         } else if matches!(status, AgentStatus::Working | AgentStatus::NeedsYou) {
             Some(detail).filter(|d| !d.is_empty())
         } else {
@@ -1029,6 +1074,10 @@ impl Workspace {
                     .text_color(t.dim)
                     .child(text.to_string())
             }))
+            .children(a.info.request.as_ref().map(|r| {
+                let ask = self.draw_request(format!("ask-{id}"), r, false, cx);
+                div().pl(px(28.)).py_1().pr_1().child(ask)
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if here {
                     this.show_agent(id, window, cx);
@@ -1091,7 +1140,7 @@ impl Workspace {
             _ => icon(program_icon(&b.program), t.dim).into_any_element(),
         };
         let mut below = place(&b.folder);
-        if !b.detail.trim().is_empty() {
+        if !b.detail.trim().is_empty() && b.request.is_none() {
             below = format!("{below}: {}", b.detail.trim());
         }
         let right = if b.needs_you() {
@@ -1108,7 +1157,11 @@ impl Workspace {
             Some(below),
             t,
         );
-        row.on_click(cx.listener(move |this, _, window, cx| {
+        row.children(b.request.as_ref().map(|r| {
+            let ask = self.draw_request(format!("ask-{}", b.id), r, false, cx);
+            div().pl(px(28.)).py_1().pr_1().child(ask)
+        }))
+        .on_click(cx.listener(move |this, _, window, cx| {
             this.go_to_agent(saved.clone(), window, cx);
         }))
         .on_mouse_down(
@@ -1301,11 +1354,13 @@ fn lines_changed(added: usize, removed: usize, t: Theme) -> gpui::Div {
         .child(div().text_color(t.removed).child(format!("−{removed}")))
 }
 
-fn program_icon(program: &str) -> &'static str {
-    if program == "copilot" {
-        "copilot"
-    } else {
-        "agent"
+/// The mark of an agent's program.
+pub fn program_icon(name: &str) -> &'static str {
+    match program(name).map(|p| p.name) {
+        Some("copilot") => "copilot",
+        Some("codex") => "codex",
+        Some("kiro") => "kiro",
+        _ => "agent",
     }
 }
 

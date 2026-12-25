@@ -6,7 +6,9 @@
 
 mod actions;
 mod agents;
+mod asks;
 mod assist;
+mod awake;
 mod board;
 mod brain;
 mod chrome;
@@ -161,7 +163,7 @@ fn ask_and_end(again: Option<Vec<OsString>>, cx: &mut App) {
 /// agent running, or reads a file for a preview.
 fn serve(what: &str) {
     match what {
-        "hook" => hefest_agents::hooks::main(),
+        "hook" => std::process::exit(hefest_agents::hooks::main()),
         "look" => {
             if let Some(kind) = std::env::args().nth(2) {
                 hefest_preview::main(&kind);
@@ -232,6 +234,10 @@ fn main() {
         cx.on_action(|_: &OpenFolder, cx| open_window(None, cx));
         cx.set_menus(actions::menus());
         cx.on_system_notification_response(|response, cx| {
+            let action = response.action_id.as_ref();
+            if action.is_some_and(|a| asks::respond(a, cx)) {
+                return;
+            }
             let id = response
                 .tag
                 .strip_prefix("agent-")
@@ -243,7 +249,9 @@ fn main() {
                 others::show(id, cx);
             }
         });
-        others::start(&agents::host(paths.as_ref()), cx);
+        let host = agents::host(paths.as_ref());
+        asks::start(&host, cx);
+        others::start(&host, cx);
         let agents = paths.as_ref().map(agents::dir);
         cx.on_app_quit(move |cx| {
             for w in cx.windows() {

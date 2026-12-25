@@ -93,6 +93,7 @@ impl Watch {
                 status: last.as_ref().map(|n| n.status),
                 detail: last.as_ref().map_or(String::new(), |n| n.detail.clone()),
                 since: last.as_ref().map_or(record.started, |n| n.at),
+                request: None,
                 id: id.clone(),
             });
             self.follows.insert(id, (follow, last));

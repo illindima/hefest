@@ -29,16 +29,7 @@ pub fn save(path: &Path, rope: &ropey::Rope, encoding: Encoding) -> Result<u64, 
 }
 
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    // Renaming over a link would replace the link.
-    let link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    if link {
-        return std::fs::write(path, bytes);
-    }
-    let tmp = hefest_sys::files::temp_beside(path, bytes)?;
-    std::fs::rename(&tmp, path).or_else(|_| {
-        let _ = std::fs::remove_file(&tmp);
-        std::fs::write(path, bytes)
-    })
+    hefest_sys::files::write_whole(path, bytes)
 }
 
 // Permissions and links are Unix things.

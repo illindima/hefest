@@ -2,6 +2,7 @@
 //! terminal and filesystem behaviour. Everything else calls into these small, tested
 //! functions.
 
+pub mod awake;
 pub mod caps;
 pub mod files;
 pub mod input;

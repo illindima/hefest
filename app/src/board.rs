@@ -1091,20 +1091,13 @@ impl Workspace {
     }
 
     fn agent_choices_in(&self, folder: &Path) -> Vec<Choice> {
-        let mut names = vec!["claude".to_string(), "copilot".to_string()];
-        names.extend(self.config.agents.custom.keys().cloned());
-        let one = |name: String| {
-            let (image, title) = match name.as_str() {
-                "claude" => ("agent", "Claude".to_string()),
-                "copilot" => ("copilot", "Copilot".to_string()),
-                other => ("agent", other.to_string()),
-            };
+        let one = |(name, image, title): (String, &'static str, String)| {
             let folder = folder.to_path_buf();
             Choice::new(image, title, move |w, window, cx| {
                 w.start_agent_in(&name, folder.clone(), window, cx);
             })
         };
-        names.into_iter().map(one).collect()
+        self.programs().into_iter().map(one).collect()
     }
 
     fn tree_menu(&self, view: &Entity<BoardView>, path: &Path, cx: &App) -> Vec<Choice> {
@@ -1275,20 +1268,16 @@ impl Workspace {
              repository",
             move |this, branch, window, cx| {
                 // Who works there? Asked first, so that nobody waits for git.
-                let mut names = vec!["claude".to_string(), "copilot".to_string()];
-                names.extend(this.config.agents.custom.keys().cloned());
                 let make = |image, title: String, agent: Option<String>| {
                     let (root, branch) = (root.clone(), branch.clone());
                     Choice::new(image, title, move |w, _, cx| {
                         w.make_tree(&root, branch.clone(), agent.clone(), cx);
                     })
                 };
-                let mut choices: Vec<Choice> = names
-                    .into_iter()
-                    .map(|name| match name.as_str() {
-                        "claude" => make("agent", "Start Claude in it".into(), Some(name)),
-                        "copilot" => make("copilot", "Start Copilot in it".into(), Some(name)),
-                        other => make("agent", format!("Start {other} in it"), Some(name.clone())),
+                let all = this.programs().into_iter();
+                let mut choices: Vec<Choice> = all
+                    .map(|(name, image, title)| {
+                        make(image, format!("Start {title} in it"), Some(name))
                     })
                     .collect();
                 choices.push(make("folder", "Only make the worktree".into(), None));

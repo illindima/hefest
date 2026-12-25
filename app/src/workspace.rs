@@ -15,7 +15,7 @@ use gpui::{
     anchored, deferred, div, prelude::*, px,
 };
 use hefest_core::AgentStatus;
-use hefest_core::config::{Config, KeymapMode};
+use hefest_core::config::{AwakeWhen, Config, KeymapMode};
 use hefest_core::model::each::Each;
 use hefest_core::model::files::{FileIndex, Places};
 use hefest_core::model::find::Hit;
@@ -128,6 +128,8 @@ pub struct Workspace {
     pub diff_style: Option<hefest_core::config::DiffConfig>,
     pub placed: Option<crate::session::Placed>,
 
+    /// Keeps the computer awake.
+    pub awake: hefest_sys::awake::Keeper,
     pub picker: Option<(Entity<Picker>, Subscription, Option<FocusHandle>)>,
     pub menu: Option<(Point<Pixels>, Vec<Choice>)>,
     pub comment: Option<crate::chrome::Comment>,
@@ -290,6 +292,7 @@ impl Workspace {
             kept: Default::default(),
             diff_style: None,
             placed: None,
+            awake: crate::awake::keeper(),
             picker: None,
             menu: None,
             comment: None,
@@ -307,6 +310,10 @@ impl Workspace {
             keeping_zoom: None,
         };
         this.keep_keeping(cx);
+        this.stay_awake(cx);
+        // Whatever changes, drawn or not: agents at work, the settings.
+        let changes = cx.observe_self(Self::stay_awake);
+        this.subscriptions.push(changes);
         this.follow_settings(window, cx);
         let updates = cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify());
         this.subscriptions.push(updates);
@@ -1758,6 +1765,10 @@ impl Render for Workspace {
             EditorZoomIn => |this, w, cx| this.zoom_editor(Some(true), w, cx);
             EditorZoomOut => |this, w, cx| this.zoom_editor(Some(false), w, cx);
             EditorZoomReset => |this, w, cx| this.zoom_editor(None, w, cx);
+            AwakeOff => |this, _w, cx| this.set_awake(AwakeWhen::Off, cx);
+            AwakeAgents => |this, _w, cx| this.set_awake(AwakeWhen::Agents, cx);
+            AwakeOpen => |this, _w, cx| this.set_awake(AwakeWhen::Open, cx);
+            AwakeScreen => |this, _w, cx| this.toggle_awake_screen(cx);
             CheckForUpdates => |this, w, cx| this.check_for_updates(w, cx);
             ToggleSidebar => |this, w, cx| {
                 if this.sidebar {
@@ -1807,6 +1818,12 @@ impl Render for Workspace {
             FindUsages => |this, w, cx| this.find_usages(w, cx);
             NewClaude => |this, w, cx| this.new_agent("claude", w, cx);
             NewCopilot => |this, w, cx| this.new_agent("copilot", w, cx);
+            NewCodex => |this, w, cx| this.new_agent("codex", w, cx);
+            NewKiro => |this, w, cx| this.new_agent("kiro", w, cx);
+            AllowAgent => |this, _w, cx| this.answer_here(hefest_agents::Answer::Allow, cx);
+            DenyAgent => |this, _w, cx| this.answer_here(hefest_agents::Answer::Deny, cx);
+            AgentTests => |this, w, cx| this.ask_tests(w, cx);
+            KiroReports => |this, _w, cx| this.let_kiro_report(cx);
             ChooseAgent => |this, w, cx| this.pick_agent(w, cx);
             SendToAgent => |this, w, cx| this.attach(w, cx);
             CommentForAgent => |this, w, cx| this.comment_here(w, cx);
@@ -2181,6 +2198,64 @@ mod tests {
         }
         // Nothing left to show in the title bar.
         assert!(cx.debug_bounds("top-agents").is_none());
+    }
+
+    #[gpui::test]
+    fn an_agents_question_is_answered_with_a_click(cx: &mut TestAppContext) {
+        use hefest_agents::{Answer, Host, ask};
+        let (view, file) = edited("asks", cx);
+        let mut cx = window(cx);
+        let state = tempfile::tempdir().unwrap();
+        let host = Host {
+            state_dir: Some(state.path().into()),
+            ..Host::default()
+        };
+        cx.update(|_, cx| {
+            crate::asks::start(&host, cx);
+            crate::asks::look(true, cx);
+        });
+        // As its hook asks.
+        let asked = ask::Asked {
+            agent: state.path().join("events.jsonl"),
+            what: "npm run  migrate".into(),
+            whole: true,
+            hidden: true,
+            at: 1,
+        };
+        let dir = ask::dir(state.path());
+        let long = std::time::Duration::from_secs(20);
+        let hook = std::thread::spawn(move || ask::ask(&dir, &asked, long, || || false));
+        let request = loop {
+            let all = cx.update(|_, cx| crate::asks::look(true, cx));
+            if let Some((_, r)) = all.into_iter().next() {
+                break r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        view.update_in(&mut cx, |w, window, cx| {
+            let spawn = hefest_term::Spawn {
+                name: "codex".into(),
+                program: "/no/such/program".into(),
+                args: Vec::new(),
+                cwd: file.parent().unwrap().into(),
+                env: Vec::new(),
+            };
+            let agent = w.add_terminal(spawn, w.focused, window, cx);
+            w.agents.pretend("Fix it", AgentStatus::NeedsYou, agent);
+            w.agents.pretend_asks(request);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Its program hides the question, so the tab shows it.
+        let button = cx.debug_bounds("allow").expect("a button");
+        // A click that was meant for something else does not count.
+        cx.simulate_click(button.center(), Modifiers::default());
+        assert!(!hook.is_finished());
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        cx.simulate_click(button.center(), Modifiers::default());
+        assert_eq!(hook.join().unwrap(), Some(Answer::Allow));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("allow").is_none());
     }
 
     #[gpui::test]
@@ -2896,6 +2971,34 @@ mod tests {
         });
         cx.run_until_parked();
         view
+    }
+
+    #[gpui::test]
+    fn the_computer_stays_awake_when_told_to(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let view = opened(dir.path(), dir.path(), cx);
+        let mut cx = window(cx);
+        let file = dir.path().join("config/config.yaml");
+        let awake = |cx: &VisualTestContext| view.read_with(cx, |w, _| w.awake.holds());
+        cx.dispatch_action(AwakeAgents);
+        cx.run_until_parked();
+        // Nobody works yet.
+        assert!(!awake(&cx));
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("when: agents")
+        );
+        cx.dispatch_action(AwakeOpen);
+        cx.run_until_parked();
+        assert!(awake(&cx));
+        // The settings, changed by hand or by another window.
+        view.update(&mut cx, |w, cx| {
+            w.config.awake.when = AwakeWhen::Off;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!awake(&cx));
     }
 
     fn labels(w: &Workspace) -> Vec<String> {

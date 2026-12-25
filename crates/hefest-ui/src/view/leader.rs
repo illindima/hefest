@@ -32,7 +32,8 @@ pub(super) fn leader_entries(
     let mut out: Vec<(&'static str, String, String)> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for (key, cmd) in state.keymap.continuations(&state.pending) {
-        if seen.contains(&cmd.id) {
+        // The last one is shown where it can be used, in the pane of an agent that asks.
+        if seen.contains(&cmd.id) || cmd.id == "agent.there" {
             continue;
         }
         seen.push(cmd.id);
@@ -109,6 +110,8 @@ pub(super) fn short_label(cmd: &hefest_core::Command) -> String {
     let fixed = match cmd.id {
         "agent.new" => "Claude Code",
         "agent.copilot" => "Copilot CLI",
+        "agent.allow" => "allow once",
+        "agent.deny" => "say no",
         "agents.open" => "agents overview",
         "file.preview" => "preview",
         "agent.attach" => "send selection",

@@ -80,6 +80,11 @@ impl Keepers {
         self.dir.join(id)
     }
 
+    /// What an agent reports to.
+    pub fn events(&self, id: &str) -> PathBuf {
+        events(&self.folder(id))
+    }
+
     /// A new folder for an agent; none where agents cannot be kept.
     pub fn make(&self) -> Option<String> {
         let id = local::random(6).ok()?;

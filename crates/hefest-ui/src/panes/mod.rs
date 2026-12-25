@@ -1,7 +1,7 @@
 //! Built-in panes: editor, previews, file tree, project search, source control, diff, history, help
 //! and placeholders.
 
-mod agents;
+pub(crate) mod agents;
 mod brain;
 mod diff;
 mod editor;

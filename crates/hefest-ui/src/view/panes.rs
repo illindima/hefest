@@ -1,13 +1,16 @@
 //! The tiled panes with their borders, titles and close buttons.
 
+use hefest_core::model::agent::Request;
 use hefest_core::{AppState, PaneId};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Padding, Paragraph, Widget};
+use ratatui::widgets::{Block, Clear, Padding, Paragraph, Widget};
 
 use crate::pane::{Panes, RenderCtx};
+use crate::panes::agents::unchanged;
+use crate::panes::binding;
 use crate::theme::{Glyphs, Theme};
 
 use super::{PaneRects, fit, to_core, to_ui};
@@ -115,7 +118,65 @@ pub(super) fn render_panes(
         };
         if inner.width > 0 && inner.height > 0 {
             pane.render(inner, buf, &ctx);
+            // Its program waits for Hefest and shows no question of its own.
+            let info = state.agents.get(id);
+            if let Some(request) = info.and_then(|a| a.request.as_ref()).filter(|r| r.hidden) {
+                render_request(buf, inner, request, focused, &ctx);
+            }
         }
     }
     (rects, close_buttons)
+}
+
+/// What an agent asks, over the end of its pane, with the keys that answer.
+fn render_request(
+    buf: &mut Buffer,
+    area: Rect,
+    request: &Request,
+    focused: bool,
+    ctx: &RenderCtx<'_>,
+) {
+    let t = ctx.theme;
+    let warn = Style::new().fg(t.warn);
+    let mut text = unchanged(&request.what, usize::from(area.width));
+    let room = usize::from(area.height.saturating_sub(4));
+    let cut = text.len() > room;
+    text.truncate(room);
+    let all: &[(&str, &str)] = match request.whole {
+        _ if cut => &[("agents.open", "shows all of it")],
+        _ if !focused => &[("agents.open", "answers it")],
+        true => &[
+            ("agent.allow", "allow once"),
+            ("agent.deny", "say no"),
+            ("agent.there", "ask there"),
+        ],
+        false => &[("agent.deny", "say no"), ("agent.there", "ask there")],
+    };
+    let rule = ctx.glyphs.border.horizontal_top.repeat(area.width.into());
+    let mut lines = vec![
+        Line::styled(rule, warn),
+        Line::styled("It wants to do this:", warn),
+    ];
+    lines.extend(text.into_iter().map(|l| Line::styled(l, t.text())));
+    let mut keys = Line::default();
+    for (id, what) in all {
+        let mut key = binding(ctx.state, id);
+        if ctx.glyphs.unicode {
+            key = key.replace("shift+", "⇧");
+        }
+        let more = [
+            Span::styled(key, t.key_hint()),
+            Span::styled(format!(" {what}   "), t.dimmed()),
+        ];
+        let wide: usize = more.iter().map(Span::width).sum();
+        if keys.width() > 0 && keys.width() + wide > usize::from(area.width) + 3 {
+            lines.push(std::mem::take(&mut keys));
+        }
+        keys.spans.extend(more);
+    }
+    lines.push(keys);
+    let height = (lines.len() as u16).min(area.height);
+    let at = Rect::new(area.x, area.bottom() - height, area.width, height);
+    Clear.render(at, buf);
+    Paragraph::new(lines).render(at, buf);
 }

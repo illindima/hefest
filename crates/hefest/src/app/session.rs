@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use hefest_core::app::action::SetupAnswer;
 use hefest_core::config::{ProjectConfig, Setup};
+use hefest_core::model::agent::PROGRAMS;
 use hefest_core::{Action, Choice, Choose, Folder, LayoutSnapshot, StatusLevel};
 use hefest_store::{SessionId, SessionState, Store};
 
@@ -89,7 +90,7 @@ impl App {
                 // Versions before 0.4.0 saved what a folder's setup starts without asking.
                 // Its agents are those the user had open.
                 let names = self.shell_names();
-                let agents = ["claude".into(), "copilot".into()];
+                let agents = PROGRAMS.map(|p| p.name.to_string());
                 let names: Vec<String> = names.into_iter().chain(agents).collect();
                 let starts = match self.trusts.answer(self.index.root()) {
                     Some(true) => Vec::new(),

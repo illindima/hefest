@@ -4,10 +4,11 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{App, BorrowAppContext, Global, SystemNotification};
-use hefest_agents::{Host, Look, Watch};
+use gpui::{App, BorrowAppContext, Global};
+use hefest_agents::{Host, Keepers, Look, Watch, ask};
 use hefest_core::model::agent::{AgentSaved, Background, Past};
 
+use crate::asks;
 use crate::board::AllRunning;
 use crate::workspace::Workspace;
 
@@ -16,6 +17,7 @@ const LOOK: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct Others {
     watch: Arc<Mutex<Watch>>,
+    keepers: Option<Keepers>,
     running: Vec<Background>,
     past: Vec<Past>,
 }
@@ -26,6 +28,7 @@ pub fn start(host: &Host, cx: &mut App) {
     let watch = Watch::new(host.keepers.clone(), host.history.clone());
     cx.set_global(Others {
         watch: Arc::new(Mutex::new(watch)),
+        keepers: host.keepers.clone(),
         ..Others::default()
     });
     cx.spawn(async move |cx| {
@@ -51,10 +54,26 @@ pub fn look(cx: &mut App) -> gpui::Task<()> {
     })
 }
 
-fn tell(look: Look, cx: &mut App) {
+fn tell(mut look: Look, cx: &mut App) {
+    let asked = asks::look(true, cx);
     let Some(old) = cx.try_global::<Others>() else {
         return;
     };
+    if let Some(keepers) = &old.keepers {
+        for b in &mut look.running {
+            b.request = ask::of(&asked, &keepers.events(&b.id));
+        }
+    }
+    let settled = |b: &&Background| {
+        let now = look.running.iter().find(|n| n.id == b.id);
+        b.request.is_some() && now.is_none_or(|n| n.request.is_none())
+    };
+    for b in old.running.iter().filter(settled) {
+        if cx.app_path().is_ok() {
+            cx.dismiss_system_notification(&format!("live-{}", b.id))
+                .detach();
+        }
+    }
     let shown = AllRunning::shown(cx);
     let new = |b: &&Background| {
         let before = old.running.iter().find(|o| o.id == b.id);
@@ -94,12 +113,9 @@ fn tell(look: Look, cx: &mut App) {
             });
         }
         if wanted && cx.active_window().is_none() && cx.app_path().is_ok() {
-            cx.show_system_notification(SystemNotification {
-                tag: format!("live-{}", b.id).into(),
-                title: b.name.into(),
-                body: what.into(),
-                actions: vec![],
-            });
+            let tag = format!("live-{}", b.id);
+            let note = asks::notification(tag, &b.name, &what, b.request.as_ref());
+            cx.show_system_notification(note);
         }
     }
 }

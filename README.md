@@ -24,11 +24,17 @@ Agents write code fast; the work moves to **supervising** them: noticing when on
 stuck on a permission prompt, reading its diff, keeping the next one from repeating a
 mistake. Hefest is built for that, not for writing code by vibes:
 
-- **The real CLIs, many at once.** Agents are Claude Code / Copilot CLI themselves in
+- **The real CLIs, many at once.** Agents are Claude Code, Copilot, Codex and Kiro themselves in
   panes, with their full interface. Nothing is reimplemented or proxied.
 - **Live status and alerts.** Every agent shows ◌ starting, ● working (and on what),
   ⚑ needs you, ✓ done, on its pane and its tab; one out of sight that needs you rings the
   bell and sends a desktop notification.
+- **Answer from anywhere.** What an agent wants to do is shown word for word in the list of
+  agents and, in the app, in the notification. Allow it once or say no, without going there.
+- **Agents that know of each other.** One that is about to change a file that another worktree
+  changed, too, is told first.
+- **Done means tested.** Give a project a command, and an agent that changed something is sent
+  back while it fails.
 - **Review in place.** Diffs side by side, staging by hunk or line, history with its graph,
   blame, conflicts resolved with a key: the git you need to check an agent's work.
 - **Tasks at hand.** The project's own tasks and those of Jira, Azure DevOps, GitHub, GitLab or
@@ -83,8 +89,9 @@ cargo install --git https://github.com/illindima/hefest hefest --locked
 ```
 
 **Then:** Hefest needs `git` on `PATH`. For agents, install
-[Claude Code](https://claude.com/claude-code) (`claude`) and/or GitHub Copilot CLI
-(`npm install -g @github/copilot`). It is best in a terminal with the kitty keyboard
+[Claude Code](https://claude.com/claude-code) (`claude`), GitHub Copilot CLI
+(`npm install -g @github/copilot`), Codex CLI (`npm install -g @openai/codex`) or
+[Kiro CLI](https://kiro.dev/cli) (`kiro-cli`), one or several. It is best in a terminal with the kitty keyboard
 protocol: kitty, Ghostty, WezTerm, Alacritty, iTerm2 (turn on "Report keys using CSI u"),
 Windows Terminal. Others work, with a few `ctrl+shift` keys replaced by leader twins (see
 [Keyboard support](#shortcuts)).
@@ -179,6 +186,7 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+]` `m` | Move mode: arrows (or `h j k l`) keep moving the pane, `esc` ends |
 | `ctrl+]` `x` / `shift+x` / `z` | Close the pane / the tab / zoom (again to restore) |
 | `ctrl+]` `a` / `c` / `o` / `s` | New Claude Code / Copilot CLI / agents overview / send the selection |
+| `ctrl+]` `y` / `N` / `A` | What the agent in front asks for: allow once / say no / ask in its own terminal |
 | `ctrl+]` `i` / `r` / `d` | Next agent that needs you / past conversations / leave an agent running and close its pane |
 | `ctrl+]` `v` | Preview Markdown or SVG, or go back to the text |
 | `ctrl+]` `t` `g` `w` `u` `e` `b` `f` `p` `?` | Terminal, git, worktrees, tasks, files, brain, open file, palette, all shortcuts |
@@ -481,8 +489,8 @@ holds it.
 Run as many coding agents as you like, each in its own pane with its full interface, and
 see at a glance which one is working, which is done and which is waiting for you.
 
-- `ctrl+] a` starts **Claude Code** in a new pane ("Agent: GitHub Copilot CLI" and
-  "Agent: new agent…" in the palette for the others). The first agent opens beside the
+- `ctrl+] a` starts **Claude Code** in a new pane, `ctrl+] c` Copilot ("Agent: new…" in the
+  palette for Codex, Kiro and your own). The first agent opens beside the
   editor, the next ones stack under it. They are named `claude 1`, `claude 2`…;
   `ctrl+] N` jumps to pane N.
 - **Live status** in each agent's title: ◌ starting, ○ ready, ● working (with what it is
@@ -494,7 +502,24 @@ see at a glance which one is working, which is done and which is waiting for you
   Ghostty, Windows Terminal). `agents.notify: false` keeps it to the status bar.
 - **Overview** (`ctrl+shift+a`): every agent with its status, how long ago it changed
   and what it last did. `enter` (or a double click) goes there, `n` starts Claude Code,
-  `c` Copilot, `r` renames.
+  `c` Copilot, `a` another, `r` renames, `y` and `d` answer what one asks.
+- **Answer without going there.** An agent that needs your permission shows what it wants, word
+  for word, in the overview and the app's side panel: `y` (Allow once) or `d` (Deny). The app's
+  notification has the same two buttons if the whole request fits in it. An answer counts once;
+  "always allow" stays with the agent's own prompt. What cannot be shown in full, or contains
+  signs that nobody can see, can only be allowed in the agent's terminal. This works for Claude
+  Code, Codex and Kiro. Claude Code asks in its terminal at the same time, and the first answer
+  counts; Codex and Kiro wait for Hefest, and "Ask in the terminal" (`ctrl+] A`) gives the
+  question back to them.
+- **A file that others change.** Before an agent changes a file that another worktree of the
+  repository changed as well, committed or not, the edit is held back once and the agent is told
+  where the other version is. It reads that and goes on. `agents.warn: false` turns it off.
+- **Tests before "done".** "Agents: tests they have to pass…" keeps a command for a repository,
+  such as `cargo test`. When an agent that changed something wants to stop, Hefest runs it and
+  sends the agent back with the end of the output if it fails, three times at most. It runs by
+  itself and runs what the agent wrote, so only in folders you trust. The command is kept with
+  Hefest's own data, not in the repository. Kiro cannot be sent back: there you only see that the
+  tests failed.
 - **Send code** ("Agent: send the selection"): the selection or the file and line goes
   into the agent's prompt as `@src/main.rs#L12-20`, ready for your question.
 - **Names:** an agent is named after your first request, so a list of them can be read. `r` in the
@@ -509,16 +534,41 @@ see at a glance which one is working, which is done and which is waiting for you
 - **Past conversations** (`ctrl+] r`, `⌥⌘R`): those you had in Hefest, searchable, with what
   you asked and when. Choosing one continues it. Conversations from before version 0.8 are not in it.
 - **After a restart of the computer** the folder starts its agents again, and Claude Code continues
-  each conversation (`claude --resume`). When an agent's program ends, `enter` starts it
+  each conversation (`claude --resume`), as do Codex and Kiro. When an agent's program ends, `enter` starts it
   again.
 - How the status works: Hefest starts `claude` with hook settings (`--settings`) whose
   hooks run `hefest hook`, which reports each event to Hefest. Your own Claude Code settings
-  and hooks still apply. Copilot gets the same from a small plugin (`--plugin-dir`); that has been
-  tried with a stand-in, not yet with the real program. Custom agents get their status from terminal
+  and hooks still apply. **Codex** gets its hooks as options of the run (`-c hooks.…`) and asks
+  you once whether they may run ("Hooks need review"): choose to trust them, or its status is
+  guessed from the terminal and nothing of the above works. **Kiro** only reads hooks from files, so Hefest
+  asks before it writes one, `~/.kiro/hooks/hefest.json`, which does nothing outside of Hefest.
+  Copilot gets its hooks from a small plugin (`--plugin-dir`). Claude Code and Codex have been
+  tried with the real programs; Kiro and Copilot only with stand-ins, after their documentation.
+  On Windows, Kiro has no hooks from Hefest. Custom agents get their status from terminal
   activity: output means working, quiet after work means done, a bell means it wants you.
-- Settings under `agents:`: `claude` / `copilot` (program paths), `model`,
-  `permission_mode`, `notify`, and `custom.<name>` (`command`, `args`) for any other
+- Settings under `agents:`: `claude` / `copilot` / `codex` / `kiro` (program paths), `model`,
+  `permission_mode`, `notify`, `warn`, and `custom.<name>` (`command`, `args`) for any other
   interactive CLI.
+
+### Staying awake
+
+A computer that goes to sleep takes its agents along. The cup in the app's title bar, or "Awake"
+in the palette, keeps it awake: **while an agent works**, or **while Hefest is open**. The screen
+stays on too, so the computer does not lock itself; "Keep the screen on too, or let it turn off"
+changes that. The cup is orange, and the status bar of the terminal version says `awake`, while it
+is so. `awake:` in `config.yaml` keeps what you chose; it is off at first.
+
+From any shell, the same way on every system:
+
+```sh
+hefest awake                       # until ctrl+c
+hefest awake --for 2h --screen-off # for a time; the screen may turn off and lock
+hefest awake -- cargo build        # while a command runs
+```
+
+It uses `caffeinate` on macOS, a power request on Windows, and `gnome-session-inhibit` or
+`systemd-inhibit` on Linux. Closing the lid or choosing sleep yourself still puts the computer to sleep.
+On Linux outside GNOME it depends on the desktop whether the screen stays on.
 
 ### Worktrees
 
@@ -726,7 +776,7 @@ setup:
 ```
 
 Views: `files`, `git`, `history`, `search`, `agents`, `brain`, `welcome`, `help`,
-`terminal`, `claude`, `copilot`; with options `editor: <file>`, `terminal: <shell>` (and
+`terminal`, `claude`, `copilot`, `codex`, `kiro`; with options `editor: <file>`, `terminal: <shell>` (and
 `run:`), `agent: <custom agent>`, `view: <name>` (to give it a `size`). Once the folder has
 a saved layout, that wins; "Setup: open" in the palette applies the setup again.
 

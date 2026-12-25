@@ -3,6 +3,7 @@
 mod agents;
 mod app;
 mod args;
+mod awake;
 mod keys;
 mod logging;
 mod plugins;
@@ -67,9 +68,8 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
             return Ok(());
         }
         Mode::Hook => {
-            // Claude Code waits for this: no logging setup, nothing printed.
-            hefest_agents::hooks::main();
-            return Ok(());
+            // The agent waits for this, and reads what is printed: no logging setup.
+            std::process::exit(hefest_agents::hooks::main());
         }
         Mode::Look(kind) => {
             hefest_preview::main(&kind);
@@ -79,6 +79,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
             hefest_agents::live::main(&folder);
             return Ok(());
         }
+        Mode::Awake(words) => return awake::run(words),
         Mode::Update => return update::run(),
         Mode::Ui => return update::ui(args.workspace.as_deref(), &args.more),
         Mode::Run | Mode::StartupProbe | Mode::PrintPaths | Mode::Mcp | Mode::Keys => {}
@@ -209,6 +210,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
     };
     let result = runtime.block_on(async {
         let mut app = App::new(state, theme, glyphs, paths.layout_file());
+        app.set_config_file(config_path.clone());
         app.set_trust_file(hefest_sys::trust::file(&paths.data_dir));
         app.set_workplaces_file(hefest_sys::workplaces::file(&paths.data_dir));
         app.set_repos_file(hefest_sys::repos::file(&paths.data_dir));

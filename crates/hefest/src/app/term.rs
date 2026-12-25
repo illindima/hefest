@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use hefest_core::model::agent::{PROGRAMS, program};
 use hefest_core::{Action, PaneId, StatusLevel};
 use hefest_sys::shells::{ShellProfile, find_profile, shell_profiles};
 use hefest_term::{Spawn, Terminal};
@@ -37,10 +38,10 @@ impl App {
             .filter(|s| !s.trim().is_empty());
         // Agent CLIs run interactively in a terminal may have a configured path.
         let agents = &self.state.config.agents;
-        let wanted = wanted.map(|w| match w.as_str() {
-            "claude" if !agents.claude.trim().is_empty() => agents.claude.trim().to_string(),
-            "copilot" if !agents.copilot.trim().is_empty() => agents.copilot.trim().to_string(),
-            _ => w,
+        let wanted = wanted.map(|w| match (agents.command_of(&w), program(&w)) {
+            ("", Some(known)) => known.command.to_string(),
+            ("", None) => w,
+            (set, _) => set.to_string(),
         });
         let shells = self.shells();
         let profile = match &wanted {
@@ -49,9 +50,10 @@ impl App {
         };
         let Some(profile) = profile else {
             let msg = match wanted.as_deref() {
-                Some("copilot") => "GitHub Copilot CLI was not found (npm install -g @github/copilot), or set agents.copilot in config.yaml".to_string(),
-                Some("claude") => "Claude Code was not found (https://claude.com/claude-code), or set agents.claude in config.yaml".to_string(),
-                Some(name) => format!("No shell named {name} found"),
+                Some(name) => match PROGRAMS.iter().find(|p| p.command == name) {
+                    Some(p) => format!("{} was not found. {}", p.full, p.install),
+                    None => format!("No shell named {name} found"),
+                },
                 None => "No shell found (set terminal.shell in config.yaml)".to_string(),
             };
             self.set_status(msg.clone(), StatusLevel::Error);

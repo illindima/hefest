@@ -99,6 +99,11 @@ ICONS = {
         p.box(-7, -1, 7, 6, 2.5),
         p.line("M-3 2V3M3 2V3"),
     ),
+    "codex": lambda p: (p.path("M-4 -6H4L7 0L4 6H-4L-7 0Z", 1.25), p.ring(0, 0, 2)),
+    "kiro": lambda p: (
+        p.curve("M-5 7V-1Q-5 -7 0 -7Q5 -7 5 -1V7L~2.5 5L0 7L~-2.5 5Z"),
+        p.line(small(p, "M-2 -2V-1M2 -2V-1", "M-2 -2V0M2 -2V0")),
+    ),
     "brain": lambda p: (
         p.curve("M0 -6Q-3 -8 -4 -4Q-7 -4 -6 -1Q-8 1 -6 3Q-6 6 -3 6Q-1 8 0 6"),
         p.curve("M0 -6Q3 -8 4 -4Q7 -4 6 -1Q8 1 6 3Q6 6 3 6Q1 8 0 6"),
@@ -191,6 +196,12 @@ ICONS = {
         p.line("M-6 -4H6M-2 -4V-6H2V-4"),
         p.line("M-5 -4V6H5V-4"),
         p.line("M-2 -1V3M2 -1V3"),
+    ),
+    "cup": lambda p: (
+        p.line("M-7 -2H4V3"),
+        p.curve("M4 -2V3Q4 6 1 6H-4Q-7 6 -7 3V-2"),
+        p.curve("M4 -1Q7 -1 7 1Q7 3 4 3"),
+        p.line("M-4 -7V-5M1 -7V-5"),
     ),
     "zoom": lambda p: (p.path("M-6 6L6 -6", 1.15), p.line("M1 -6H6V-1M-1 6H-6V1")),
     "sidebar": lambda p: (p.box(-7, -6, 7, 6, 2), p.line("M-3 -6V6")),

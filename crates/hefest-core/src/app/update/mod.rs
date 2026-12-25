@@ -10,7 +10,7 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 
-use crate::app::action::{Action, Effect, PaneCommand};
+use crate::app::action::{Action, Effect, KeepAwake, PaneCommand};
 use crate::app::choose::Chosen;
 use crate::app::palette::PaletteState;
 use crate::app::state::{AppState, Mode, StatusLevel, Tab};
@@ -261,6 +261,19 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
                 fx.push(Effect::AgentRenamed(pane));
             }
         }
+        Action::AnswerAgent(request, answer) => fx.push(Effect::AnswerAgent(request, answer)),
+        Action::AnswerHere(answer) => {
+            let here = state.agents.get(&state.focused());
+            match here.and_then(|a| a.request.clone()) {
+                Some(request) => fx.push(Effect::AnswerAgent(request, answer)),
+                None => state.set_status(
+                    "The agent in front asks for nothing. Those that do are in the overview",
+                    StatusLevel::Info,
+                ),
+            }
+        }
+        Action::AskTests => fx.push(Effect::AskTests),
+        Action::LetKiroReport => fx.push(Effect::LetKiroReport),
         Action::OpenHistory => {
             let pane = open_side(state, PaneKind::Agents, 0.6, &mut fx);
             focus(state, pane);
@@ -307,6 +320,14 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             focus(state, id);
         }
         Action::Ticket(command) => fx.push(Effect::Ticket(command)),
+        Action::KeepAwake(change) => {
+            let awake = &mut state.config.awake;
+            match change {
+                KeepAwake::When(when) => awake.when = when,
+                KeepAwake::Screen => awake.screen = !awake.screen,
+            }
+            fx.push(Effect::KeepAwake);
+        }
         Action::AttachToAgent => fx.push(Effect::AttachToAgent),
         Action::CreateBrain => fx.push(Effect::CreateBrain),
         Action::OpenBrain => {

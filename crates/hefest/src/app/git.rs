@@ -1342,6 +1342,7 @@ impl App {
             | PromptKind::DeletePath { .. }) => self.file_op(kind, text),
             PromptKind::TerminalShell => self.new_terminal_with(text),
             PromptKind::AgentName => self.new_agent_named(text),
+            PromptKind::Tests { folder } => self.set_tests(folder, &text),
             PromptKind::NewTree { root } => self.new_tree(root, text),
             PromptKind::AddRepo => self.add_repo(&text),
             kind @ (PromptKind::NewTicket(_)
