@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.8.0"
 edition = "2024"
 rust-version = "1.92"
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/illindima/hefest"
 
 [workspace.dependencies]

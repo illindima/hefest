@@ -715,4 +715,9 @@ cargo insta review                                  # after intentional UI chang
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+[PolyForm Noncommercial 1.0.0](LICENSE): free for any noncommercial purpose, such as hobby projects,
+study and research, and for charities, schools and government institutions. Commercial use needs a license of
+its own from the author, and those are not on sale yet.
+
+Everything up to and including the release v0.8.0 was published under the MIT license and stays
+under it.

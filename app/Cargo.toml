@@ -6,7 +6,7 @@
 name = "hefest-app"
 version = "0.8.0"
 edition = "2024"
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 
 [dependencies]
