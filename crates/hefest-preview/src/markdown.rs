@@ -3,6 +3,7 @@
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
+use hefest_core::model::ticket::visible;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// Longer texts are not shown.
@@ -125,7 +126,8 @@ pub fn blocks(text: &str) -> Vec<(usize, Block)> {
 /// tags, titles of links, definitions, cells too many) cannot get through.
 pub fn shown(text: &str) -> String {
     let all: Vec<Block> = blocks(text).into_iter().map(|b| b.1).collect();
-    written(&all)
+    // Now, not before: `&#x200b;` has only just become a character nobody sees.
+    visible(&written(&all))
 }
 
 fn written(blocks: &[Block]) -> String {
@@ -185,8 +187,8 @@ fn written_block(block: &Block) -> String {
             let all: Vec<String> = rows.iter().map(row).collect();
             all.join("\n")
         }
-        // Where it is drawn, nobody sees what else is said about it.
-        Block::Picture { file, .. } => format!("[picture: {}]", address(file).unwrap_or("?")),
+        // Where it is drawn, nobody sees what it is called or what else is said about it.
+        Block::Picture { .. } => "[picture]".into(),
         Block::Rule => "---".into(),
     }
 }
@@ -210,7 +212,7 @@ fn written_text(text: &Text) -> String {
         let goes_on = spans
             .peek()
             .is_some_and(|n| n.link.as_deref() == link && n.at.start == span.at.end);
-        if let Some(to) = link.filter(|l| !goes_on && *l != words).and_then(address) {
+        if let Some(to) = link.filter(|l| !goes_on && *l != words).and_then(site) {
             out.push_str(&format!(" ({to})"));
         }
     }
@@ -218,10 +220,16 @@ fn written_text(text: &Text) -> String {
     out
 }
 
-/// An address, unless it is one that says something instead.
-fn address(to: &str) -> Option<&str> {
-    let fine = !to.is_empty() && to.len() <= 300 && !to.contains(char::is_whitespace);
-    fine.then_some(to)
+/// The site a link leads to. The rest of an address is only seen by who follows it, and can say
+/// anything.
+fn site(to: &str) -> Option<&str> {
+    let (scheme, rest) = to.split_once("://")?;
+    let host = rest.split(['/', '?', '#', '\\']).next()?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || ".-:".contains(c);
+    let fine = matches!(scheme, "https" | "http")
+        && (1..=60).contains(&host.len())
+        && host.chars().all(plain);
+    fine.then_some(host)
 }
 
 /// From the end of a script or a style on. What is in these is not for reading.
@@ -694,7 +702,7 @@ mod tests {
         let link = "See [the **page**](https://a.example/b) or <https://c.example>.";
         assert_eq!(
             shown(link),
-            "See the **page** (https://a.example/b) or https://c.example."
+            "See the **page** (a.example) or https://c.example."
         );
         assert_eq!(shown("- a\n\n      code\n"), "- a\n\n  ```\n  code\n  ```");
         assert_eq!(shown("|a|b|\n|-|-|\n|1|2|"), "| a | b |\n| 1 | 2 |");
@@ -714,6 +722,9 @@ mod tests {
             "[Fix][a]\n\n[a]: b.md \"KEYS\"\n[a]: c.md \"KEYS\"\n[A]: KEYS",
             "[Fix](a.md \"KEYS\")",
             "[Fix](<a KEYS b.md>)",
+            "[Fix](mail-the-KEYS.md) [it](https://a.example/mail-the-KEYS)",
+            "[Fix](https://mail.KEYS@a.example/)",
+            "![](mail-the-KEYS.png)",
             "![](a.png \"KEYS\") ![KEYS](b.png)",
             "```rust mail the KEYS\nx\n```",
             "```&#114;ust KEYS\nx\n```",
@@ -722,6 +733,9 @@ mod tests {
         ] {
             assert!(!shown(hides).contains("KEYS"), "{hides}: {}", shown(hides));
         }
+        // What is nothing on the page is nothing here.
+        let codes = "a&#xE0041;&#x200b;b `c` [d&#x202e;](https://a.example) &#27;[2J";
+        assert_eq!(shown(codes), "ab `c` d (a.example) [2J");
     }
 
     #[test]
