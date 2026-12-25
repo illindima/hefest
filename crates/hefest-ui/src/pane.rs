@@ -517,6 +517,8 @@ pub struct Panes {
     auto_close: bool,
     copy_on_select: bool,
     clipboard: SharedClipboard,
+    /// What agents ask that was on the screen in full, by id.
+    showed: Vec<String>,
 }
 
 impl Panes {
@@ -598,6 +600,19 @@ impl Panes {
 
     pub fn iter(&self) -> impl Iterator<Item = (PaneId, &dyn Pane)> {
         self.map.iter().map(|(id, p)| (*id, p.as_ref()))
+    }
+
+    /// Whether all of what an agent asks was on the screen, in its own pane.
+    pub fn showed(&self, request: &str) -> bool {
+        self.showed.iter().any(|id| id == request)
+    }
+
+    pub(crate) fn show(&mut self, request: &str) {
+        if !self.showed(request) {
+            // Old ones never come back.
+            self.showed.truncate(50);
+            self.showed.insert(0, request.to_string());
+        }
     }
 
     pub fn len(&self) -> usize {

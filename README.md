@@ -507,8 +507,8 @@ see at a glance which one is working, which is done and which is waiting for you
   for word, in the overview and the app's side panel: `y` (Allow once) or `d` (Deny). The app's
   notification has the same two buttons if the whole request fits in it. An answer counts once;
   "always allow" stays with the agent's own prompt. What cannot be shown in full, or contains
-  signs that nobody can see, can only be allowed in the agent's terminal. This works for Claude
-  Code, Codex and Kiro. Claude Code asks in its terminal at the same time, and the first answer
+  signs that nobody can see, can only be allowed in the agent's terminal; what is longer than the
+  screen, once you have scrolled to its end. This works for Claude Code, Codex and Kiro. Claude Code asks in its terminal at the same time, and the first answer
   counts; Codex and Kiro wait for Hefest, and "Ask in the terminal" (`ctrl+] A`) gives the
   question back to them.
 - **A file that others change.** Before an agent changes a file that another worktree of the
@@ -518,8 +518,9 @@ see at a glance which one is working, which is done and which is waiting for you
   such as `cargo test`. When an agent that changed something wants to stop, Hefest runs it and
   sends the agent back with the end of the output if it fails, three times at most. It runs by
   itself and runs what the agent wrote, so only in folders you trust. The command is kept with
-  Hefest's own data, not in the repository. Kiro cannot be sent back: there you only see that the
-  tests failed.
+  Hefest's own data, not in the repository. An agent that may write to that data, such as one that
+  works in your home folder, gets neither tests nor answers from Hefest. Kiro cannot be sent
+  back: there you only see that the tests failed.
 - **Send code** ("Agent: send the selection"): the selection or the file and line goes
   into the agent's prompt as `@src/main.rs#L12-20`, ready for your question.
 - **Names:** an agent is named after your first request, so a list of them can be read. `r` in the

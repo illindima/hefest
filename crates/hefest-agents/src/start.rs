@@ -125,13 +125,14 @@ impl Start<'_> {
             if self.config.warn {
                 tell(hooks::WARN, Path::new("1"));
             }
-            if let Some(data) = self.data_dir {
+            // One that may write there could trust its own folder and choose what runs, or
+            // answer itself.
+            let may = || std::iter::once(self.folder).chain(self.more.iter().map(|f| &**f));
+            let safe = |p: &Path| !may().any(|f| holds(f, p));
+            if let Some(data) = self.data_dir.filter(|d| safe(d)) {
                 tell(hooks::DATA, data);
             }
-            // One that may write there could answer itself.
-            let asks = self.state_dir.map(ask::dir);
-            let mut may = std::iter::once(self.folder).chain(self.more.iter().map(|f| &**f));
-            if let Some(asks) = asks.filter(|a| !may.any(|f| holds(f, a))) {
+            if let Some(asks) = self.state_dir.map(ask::dir).filter(|a| safe(a)) {
                 tell(hooks::ASKS, &asks);
             }
         }
@@ -274,5 +275,44 @@ mod tests {
         assert_eq!(told("copilot"), both);
         assert_eq!(told("codex"), both);
         assert!(told("other").is_empty(), "it may not know the option");
+    }
+
+    #[test]
+    fn an_agent_that_may_write_hefests_data_is_not_told_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| {
+            let path = dir.path().join(n);
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        };
+        let (home, work) = (at("home"), at("work"));
+        let (data, state, files) = (at("home/data"), at("home/state"), at("files"));
+        let own = std::env::current_exe().unwrap();
+        let config = AgentsConfig {
+            claude: own.to_str().unwrap().into(),
+            ..AgentsConfig::default()
+        };
+        let told = |folder: &Path, more: &[PathBuf]| {
+            let start = Start {
+                info: &AgentInfo::new("claude", "claude".into()),
+                folder,
+                config: &config,
+                brain: None,
+                more,
+                hefest: Path::new("hefest"),
+                files: Some(&files),
+                state_dir: Some(&state),
+                data_dir: Some(&data),
+                history: None,
+                report: false,
+                pane: 1,
+            };
+            let env = start.spawn().unwrap().env;
+            [hooks::DATA, hooks::ASKS].map(|name| env.iter().any(|(k, _)| k == name))
+        };
+        assert_eq!(told(&work, &[]), [true, true]);
+        assert_eq!(told(&home, &[]), [false, false]);
+        assert_eq!(told(&work, std::slice::from_ref(&home)), [false, false]);
+        assert_eq!(told(&data, &[]), [false, true]);
     }
 }

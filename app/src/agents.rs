@@ -46,6 +46,8 @@ pub struct Agent {
     pub info: AgentInfo,
     pub view: Entity<TerminalView>,
     track: Track,
+    /// Of what it asks, in its tab.
+    pub asked: gpui::ScrollHandle,
     /// Typed into its prompt once it is ready.
     pending: Option<String>,
     /// Its files are listed.
@@ -183,6 +185,7 @@ impl Agents {
             info,
             view,
             track: Track::default(),
+            asked: gpui::ScrollHandle::new(),
             pending: None,
             open: false,
         });
@@ -334,6 +337,7 @@ impl Workspace {
             info,
             view,
             track,
+            asked: gpui::ScrollHandle::new(),
             pending,
             open: false,
         });
@@ -513,7 +517,11 @@ impl Workspace {
         a.info.since = at;
         if status == AgentStatus::NeedsYou {
             // What it reports may be read before its question was looked for.
-            a.info.request = a.track.asks(&asks::look(true, cx));
+            let request = a.track.asks(&asks::look(true, cx));
+            if a.info.request != request {
+                a.info.request = request;
+                a.asked = gpui::ScrollHandle::new();
+            }
         }
         if status == AgentStatus::Idle
             && let Some(text) = a.pending.take()
@@ -601,6 +609,8 @@ impl Workspace {
                     cx.dismiss_system_notification(&tag).detach();
                 }
                 a.info.request = request;
+                // Read from its start.
+                a.asked = gpui::ScrollHandle::new();
                 cx.notify();
             }
         }

@@ -15,6 +15,7 @@ use hefest_core::model::agent::{Request, program};
 use crate::others;
 use crate::panes::Item;
 use crate::picker::{Choice, Source};
+use crate::side::Section;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::workspace::Workspace;
@@ -125,12 +126,25 @@ impl Workspace {
     }
 
     /// Answers the agent in front.
-    pub fn answer_here(&mut self, said: Answer, cx: &mut Context<Self>) {
+    pub fn answer_here(&mut self, said: Answer, window: &mut Window, cx: &mut Context<Self>) {
         let front = match self.current() {
             Some(Item::Terminal(v)) => self.agents.of(v),
             _ => None,
         };
+        // Allowed with a key is only what the tab shows, to its end.
+        let read = front.is_some_and(|a| {
+            let (at, high) = (a.asked.offset().y, a.asked.bounds().size.height);
+            let end = -a.asked.max_offset().y.abs();
+            a.info.request.as_ref().is_some_and(|r| r.hidden) && high > px(0.) && at <= end + px(1.)
+        });
         match front.and_then(|a| a.info.request.clone()) {
+            Some(_) if said == Answer::Allow && !read => {
+                self.show_section(Section::Agents, window, cx);
+                self.say(
+                    "Read it to its end first. The button to allow it is there".into(),
+                    cx,
+                );
+            }
             Some(request) => self.answer(&request, said, cx),
             None => self.say(
                 "The agent in front asks for nothing. Those that do are in the side panel".into(),
@@ -208,6 +222,7 @@ impl Workspace {
             .bottom(px(8.))
             .max_h(relative(0.9))
             .overflow_y_scroll()
+            .track_scroll(&a.asked)
             .occlude()
             .flex()
             .flex_col()

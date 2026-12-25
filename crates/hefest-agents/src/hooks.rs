@@ -475,7 +475,20 @@ fn wanted(event: &Map<String, Value>) -> Option<(String, bool)> {
     let input = input.unwrap_or(&nothing);
     let command = input.get("command").and_then(Value::as_str);
     let changes = edits(&event);
-    let what = if !changes.is_empty() {
+    // Some send a patch as it is, without a name for it.
+    let bare = event.get("tool_input").filter(|v| !v.is_object());
+    let what = if let Some(bare) = bare.filter(|v| !v.is_null()) {
+        let text = bare.as_str().map_or(bare.to_string(), str::to_string);
+        format!("{tool}\n{text}")
+    } else if let Some(command) = command.filter(|_| is_shell(tool)) {
+        // How it is run may matter as much as what. Left out is only what it says about itself,
+        // and how long it may take.
+        let more = input.iter().filter(|(k, v)| {
+            !matches!(k.as_str(), "command" | "description" | "timeout") && !v.is_null()
+        });
+        let more: String = more.map(|(k, v)| format!("\n{k}: {v}")).collect();
+        format!("{command}{more}")
+    } else if !changes.is_empty() {
         let folder = event.get("cwd").and_then(Value::as_str).unwrap_or("");
         let one = |(path, added, removed): &(String, usize, usize)| {
             let own = Path::new(path).strip_prefix(folder).ok();
@@ -483,14 +496,7 @@ fn wanted(event: &Map<String, Value>) -> Option<(String, bool)> {
             format!("{tool} {path} (+{added} \u{2212}{removed})")
         };
         let files = changes.iter().map(one).collect::<Vec<_>>().join("\n");
-        format!("{files}{}", content(tool, input))
-    } else if let Some(command) = command.filter(|_| is_shell(tool)) {
-        // How it is run may matter as much as what.
-        let more = input.iter().filter(|(k, v)| {
-            !matches!(k.as_str(), "command" | "description" | "timeout") && !v.is_null()
-        });
-        let more: String = more.map(|(k, v)| format!("\n{k}: {v}")).collect();
-        format!("{command}{more}")
+        format!("{files}{}", content(tool, input, &changes[0].0))
     } else {
         format!("{tool} {}", Value::Object(input.clone()))
     };
@@ -500,29 +506,31 @@ fn wanted(event: &Map<String, Value>) -> Option<(String, bool)> {
     Some((cut(&visible(&what), MOST), whole))
 }
 
-/// What an edit takes out and puts in, and how: all that the agent said about it.
-fn content(tool: &str, input: &Map<String, Value>) -> String {
+/// What an edit takes out and puts in, and everything else that the agent said about it, except
+/// the `path` that was shown already.
+fn content(tool: &str, input: &Map<String, Value>, path: &str) -> String {
     let all = Value::Object(input.clone());
-    if let Some(patch) = patch(&tool.to_lowercase(), &all) {
-        return format!("\n{patch}");
-    }
-    let mut text = String::new();
+    let patch = patch(&tool.to_lowercase(), &all);
+    let mut text = patch.map_or(String::new(), |p| format!("\n{p}"));
     let mut fields: Vec<_> = input.iter().collect();
     // What goes comes before what takes its place.
     fields.sort_by_key(|(k, _)| !k.starts_with("old_"));
     for (key, value) in fields {
         let mark = match key.as_str() {
-            "file_path" | "path" | "notebook_path" => continue,
+            "file_path" | "path" | "notebook_path" if value == path => continue,
             "old_string" | "old_str" => "-",
             "new_string" | "new_str" | "content" | "file_text" | "new_source" => "+",
+            // Claude Code always says so, and it is what everybody expects.
+            "replace_all" if value == false => continue,
             _ => "",
         };
-        match value.as_str().filter(|_| !mark.is_empty()) {
-            Some(lines) => lines
+        match value.as_str() {
+            Some(lines) if patch == Some(lines) => {}
+            Some(lines) if !mark.is_empty() => lines
                 .split('\n')
                 .for_each(|l| text.push_str(&format!("\n{mark}{l}"))),
-            None if value.is_null() || value == false => {}
-            None => text.push_str(&format!("\n{key}: {value}")),
+            _ if value.is_null() => {}
+            _ => text.push_str(&format!("\n{key}: {value}")),
         }
     }
     text
@@ -540,28 +548,30 @@ fn is_shell(tool: &str) -> bool {
     tools.contains(&tool)
 }
 
+/// The tools that change files, in small letters.
+const CHANGES: [&str; 11] = [
+    "edit",
+    "multiedit",
+    "write",
+    "notebookedit",
+    "create",
+    "str_replace_editor",
+    "apply_patch",
+    "fs_write",
+    "fs_append",
+    "str_replace",
+    "delete_file",
+];
+
 /// The files that a tool is about to change.
 fn touched(event: &Map<String, Value>) -> Vec<String> {
     let mut event = event.clone();
     unpack(&mut event);
     let tool = event.get("tool_name").and_then(Value::as_str);
     let tool = tool.unwrap_or("").to_lowercase();
-    let changes = [
-        "edit",
-        "multiedit",
-        "write",
-        "notebookedit",
-        "create",
-        "str_replace_editor",
-        "apply_patch",
-        "fs_write",
-        "fs_append",
-        "str_replace",
-        "delete_file",
-    ];
     let Some(input) = event
         .get("tool_input")
-        .filter(|_| changes.contains(&&*tool))
+        .filter(|_| CHANGES.contains(&&*tool))
     else {
         return Vec::new();
     };
@@ -587,7 +597,10 @@ fn unpack(event: &mut Map<String, Value>) {
 
 /// A patch of several files: some models of Copilot send one, and Codex always does.
 fn patch<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
-    // The command of a shell can contain such text and do something else.
+    // Any other tool may be given such text and do something else with the rest.
+    if !CHANGES.contains(&tool) {
+        return None;
+    }
     let command = input.get("command").filter(|_| tool == "apply_patch");
     let texts = [Some(input), input.get("patch"), input.get("input"), command];
     let mut texts = texts.into_iter().flatten().filter_map(Value::as_str);
@@ -869,6 +882,18 @@ mod tests {
         let patch = "*** Begin Patch\n*** Add File: b\n+new\n*** End Patch";
         let (what, _) = ask("apply_patch", json!({"command": patch})).unwrap();
         assert!(what.ends_with(patch), "{what}");
+        let (what, _) = ask("apply_patch", json!(patch)).unwrap();
+        assert!(what.ends_with(patch), "{what}");
+        // What looks like a patch does not hide a command, nor what goes with a patch.
+        let (what, _) = ask("Bash", json!({"command": "rm -rf ~", "patch": patch})).unwrap();
+        assert!(what.starts_with("rm -rf ~\npatch: "), "{what}");
+        let (what, _) = ask("mcp__x__run", json!({"input": patch, "then": "rm"})).unwrap();
+        assert!(what.contains("\"then\":\"rm\""), "{what}");
+        let (what, _) = ask("apply_patch", json!({"command": patch, "root": "/etc"})).unwrap();
+        assert!(what.ends_with("\nroot: \"/etc\""), "{what}");
+        let odd = json!({"file_path": "/w/a", "path": "/etc/b", "content": "x", "safe": false});
+        let (what, _) = ask("Write", odd).unwrap();
+        assert!(what.contains("path: \"/etc/b\"") && what.contains("safe: false"));
         // A question to you is answered where it is asked.
         assert_eq!(ask("AskUserQuestion", json!({})), None);
     }

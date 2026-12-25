@@ -1820,8 +1820,8 @@ impl Render for Workspace {
             NewCopilot => |this, w, cx| this.new_agent("copilot", w, cx);
             NewCodex => |this, w, cx| this.new_agent("codex", w, cx);
             NewKiro => |this, w, cx| this.new_agent("kiro", w, cx);
-            AllowAgent => |this, _w, cx| this.answer_here(hefest_agents::Answer::Allow, cx);
-            DenyAgent => |this, _w, cx| this.answer_here(hefest_agents::Answer::Deny, cx);
+            AllowAgent => |this, w, cx| this.answer_here(hefest_agents::Answer::Allow, w, cx);
+            DenyAgent => |this, w, cx| this.answer_here(hefest_agents::Answer::Deny, w, cx);
             AgentTests => |this, w, cx| this.ask_tests(w, cx);
             KiroReports => |this, _w, cx| this.let_kiro_report(cx);
             ChooseAgent => |this, w, cx| this.pick_agent(w, cx);

@@ -258,6 +258,13 @@ impl Terminal {
         if let Some(shared) = caps::wslenv(cmd.get_env("WSLENV")) {
             cmd.env("WSLENV", shared);
         }
+        // Hefest may have been started by an agent of another Hefest. What that one was told does
+        // not count here.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("HEFEST_AGENT_") {
+                cmd.env_remove(name);
+            }
+        }
         for (k, v) in &spawn.env {
             cmd.env(k, v);
         }

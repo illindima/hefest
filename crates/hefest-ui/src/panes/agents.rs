@@ -54,6 +54,23 @@ pub struct AgentsPane {
     names: Vec<String>,
     opens: Vec<Action>,
     requests: Vec<Option<Request>>,
+    /// Lines of the selected row that are above the list: it can be taller than that.
+    within: usize,
+    /// Whether the selected row goes on below the list, as last rendered.
+    below: bool,
+    page: usize,
+    /// How much of the selected request was on the screen, from its start.
+    read: Read,
+}
+
+/// See [`AgentsPane::read`].
+#[derive(Debug, Default)]
+struct Read {
+    id: String,
+    /// Another width breaks the lines elsewhere.
+    width: usize,
+    lines: usize,
+    whole: bool,
 }
 
 impl AgentsPane {
@@ -71,6 +88,15 @@ impl AgentsPane {
     }
 
     fn step(&mut self, by: isize) {
+        // First to the end of what it asks, or back to its start.
+        if by > 0 && self.below {
+            self.within += self.page;
+            return;
+        }
+        if by < 0 && self.within > 0 {
+            self.within = self.within.saturating_sub(self.page);
+            return;
+        }
         let last = self.rows.len().saturating_sub(1);
         self.selected = self.selected.saturating_add_signed(by).min(last);
     }
@@ -265,8 +291,15 @@ impl Pane for AgentsPane {
             // With the heading above the first one.
             let from = if self.selected == 0 { 0 } else { first };
             self.scroll = self.scroll.max(end.saturating_sub(height)).min(from);
+            let tall = (end - first).saturating_sub(height);
+            self.within = self.within.min(tall);
+            if tall > 0 {
+                self.scroll = first + self.within;
+            }
         }
         self.scroll = self.scroll.min(lines.len().saturating_sub(height));
+        self.page = height.saturating_sub(1).max(1);
+        self.note_read(lines.iter().map(|l| l.1), width, height);
         self.first_y = list.y;
         let marked = Style::new().bg(t.selection_bg);
         let seen = lines.into_iter().skip(self.scroll).take(height);
@@ -319,6 +352,13 @@ impl Pane for AgentsPane {
                 let Some(request) = self.requests.get(self.selected).cloned().flatten() else {
                     return PaneOutcome::Ignored;
                 };
+                let read = self.read.whole && self.read.id == request.id;
+                if c == 'y' && request.whole && !read {
+                    return PaneOutcome::Action(Action::SetStatus {
+                        text: "It goes on below: read all of it first (down)".into(),
+                        level: StatusLevel::Info,
+                    });
+                }
                 let answer = if c == 'y' {
                     Answer::Allow
                 } else {
@@ -389,7 +429,9 @@ impl Pane for AgentsPane {
                 let Some(i) = self.hits.get(line).copied().flatten() else {
                     return PaneOutcome::Ignored;
                 };
-                self.selected = i;
+                if self.selected != i {
+                    (self.selected, self.within) = (i, 0);
+                }
                 // One click selects, a double click goes there.
                 if clicks >= 2 {
                     return self.go(i);
@@ -472,6 +514,39 @@ impl AgentsPane {
                 }
             }
         }
+    }
+
+    /// Notes how far the selected request has been on the screen, without a gap.
+    fn note_read(
+        &mut self,
+        rows: impl Iterator<Item = Option<usize>>,
+        width: usize,
+        height: usize,
+    ) {
+        let mine = rows.enumerate().filter(|(_, i)| *i == Some(self.selected));
+        let mine: Vec<usize> = mine.map(|(n, _)| n).collect();
+        let (first, end) = match (mine.first(), mine.last()) {
+            (Some(first), Some(last)) => (*first, last + 1),
+            _ => (0, 0),
+        };
+        self.below = end > self.scroll + height;
+        let request = self.requests.get(self.selected).and_then(|r| r.as_ref());
+        let Some(request) = request else {
+            self.read = Read::default();
+            return;
+        };
+        if self.read.id != request.id || self.read.width != width {
+            self.read = Read {
+                id: request.id.clone(),
+                width,
+                ..Read::default()
+            };
+        }
+        if self.scroll <= first + self.read.lines {
+            let seen = (self.scroll + height).min(end).saturating_sub(first);
+            self.read.lines = self.read.lines.max(seen);
+        }
+        self.read.whole |= self.read.lines >= end - first;
     }
 
     /// What an agent wants to be allowed, word for word, and the keys to answer.

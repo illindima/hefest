@@ -120,27 +120,31 @@ pub(super) fn render_panes(
             pane.render(inner, buf, &ctx);
             // Its program waits for Hefest and shows no question of its own.
             let info = state.agents.get(id);
-            if let Some(request) = info.and_then(|a| a.request.as_ref()).filter(|r| r.hidden) {
-                render_request(buf, inner, request, focused, &ctx);
+            if let Some(request) = info.and_then(|a| a.request.as_ref()).filter(|r| r.hidden)
+                && render_request(buf, inner, request, focused, &ctx)
+            {
+                panes.show(&request.id);
             }
         }
     }
     (rects, close_buttons)
 }
 
-/// What an agent asks, over the end of its pane, with the keys that answer.
+/// What an agent asks, over the end of its pane, with the keys that answer. Returns whether all
+/// of it is there.
 fn render_request(
     buf: &mut Buffer,
     area: Rect,
     request: &Request,
     focused: bool,
     ctx: &RenderCtx<'_>,
-) {
+) -> bool {
     let t = ctx.theme;
     let warn = Style::new().fg(t.warn);
     let mut text = unchanged(&request.what, usize::from(area.width));
-    let room = usize::from(area.height.saturating_sub(4));
-    let cut = text.len() > room;
+    let room = usize::from(area.height.saturating_sub(5));
+    let cut = text.len() > room || area.width < 2;
+    let more = text.len().saturating_sub(room);
     text.truncate(room);
     let all: &[(&str, &str)] = match request.whole {
         _ if cut => &[("agents.open", "shows all of it")],
@@ -158,6 +162,9 @@ fn render_request(
         Line::styled("It wants to do this:", warn),
     ];
     lines.extend(text.into_iter().map(|l| Line::styled(l, t.text())));
+    if more > 0 {
+        lines.push(Line::styled(format!("({more} more lines)"), warn));
+    }
     let mut keys = Line::default();
     for (id, what) in all {
         let mut key = binding(ctx.state, id);
@@ -178,5 +185,7 @@ fn render_request(
     let height = (lines.len() as u16).min(area.height);
     let at = Rect::new(area.x, area.bottom() - height, area.width, height);
     Clear.render(at, buf);
+    let all_there = !cut && lines.len() <= usize::from(area.height);
     Paragraph::new(lines).render(at, buf);
+    all_there
 }

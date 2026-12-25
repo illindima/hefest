@@ -76,6 +76,7 @@ impl App {
                 Effect::AgentRenamed(pane) => self.agent_renamed(pane),
                 Effect::StopAgent(id) => self.stop_agent(id),
                 Effect::AnswerAgent(request, answer) => self.answer_agent(&request, answer),
+                Effect::AnswerHere(request, answer) => self.answer_here(&request, answer),
                 Effect::AskTests => self.ask_tests(),
                 Effect::LetKiroReport => self.let_kiro_report(),
                 Effect::RenamePast { session, name } => {

@@ -265,7 +265,7 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::AnswerHere(answer) => {
             let here = state.agents.get(&state.focused());
             match here.and_then(|a| a.request.clone()) {
-                Some(request) => fx.push(Effect::AnswerAgent(request, answer)),
+                Some(request) => fx.push(Effect::AnswerHere(request, answer)),
                 None => state.set_status(
                     "The agent in front asks for nothing. Those that do are in the overview",
                     StatusLevel::Info,

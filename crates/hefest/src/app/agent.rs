@@ -234,6 +234,16 @@ impl App {
         }
     }
 
+    /// With a key, for the agent in front. What was not on the screen in full is shown first.
+    pub(super) fn answer_here(&mut self, request: &Request, answer: Answer) {
+        if answer != Answer::Allow || self.panes.showed(&request.id) {
+            return self.answer_agent(request, answer);
+        }
+        self.dispatch(Action::OpenAgents);
+        let text = "Read all of it here first, then y allows it";
+        self.set_status(text, StatusLevel::Info);
+    }
+
     /// Asks for the tests of the repository the agent in front works in, or the open one.
     pub(super) fn ask_tests(&mut self) {
         let front = self.state.focused();

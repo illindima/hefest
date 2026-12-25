@@ -288,7 +288,8 @@ mod tests {
     fn place() -> Place {
         let dir = tempfile::tempdir().unwrap();
         let at = |n: &str| {
-            let path = dir.path().canonicalize().unwrap().join(n);
+            // Git on Windows does not take the long form of a path.
+            let path = dunce::canonicalize(dir.path()).unwrap().join(n);
             std::fs::create_dir_all(&path).unwrap();
             path
         };

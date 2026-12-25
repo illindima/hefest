@@ -211,24 +211,25 @@ class Hefest:
         else:
             os.kill(self.pid, signal.SIGKILL)
             os.waitpid(self.pid, 0)
+        os.close(self.fd)  # there are only so many terminals
         logs = glob.glob(os.path.join(self.root, "state", "logs", "hefest*"))
         text = "".join(open(p, encoding="utf-8", errors="replace").read() for p in logs)
         shutil.rmtree(self.root, ignore_errors=True)
         return text
 
 
-def run(binary, fakebin, seq, cmd, kitty, from_terminal):
+def run(binary, fakebin, seq, cmd, kitty, from_terminal, slow=1):
     keys = [parse_key(k) for k in seq.split(" ")]
     data = [encode(k, kitty) for k in keys]
     if any(d is None for d in data):
         return (seq, cmd, kitty, from_terminal, "n/a", "")
     f = Hefest(binary, kitty, fakebin)
-    f.pump(1.2)
+    f.pump(1.2 * slow)
     if from_terminal:
-        f.send(b"\x1dt", 1.0)  # ctrl+] t: a terminal pane, focused
+        f.send(b"\x1dt", 1.0 * slow)  # ctrl+] t: a terminal pane, focused
     for d in data:
-        f.send(d, 0.2)
-    f.pump(0.4)
+        f.send(d, 0.2 * slow)
+    f.pump(0.4 * slow)
     log = f.quit()
     ran = re.findall(r"hefest_keys: (.+?) ran ([\w.]+)", log)
     # The setup key (ctrl+] t) and the closing ctrl+q are logged too: look past them.
@@ -260,6 +261,12 @@ def main() -> int:
                 jobs.append((seq, cmd, kitty, from_terminal))
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
         results = list(pool.map(lambda j: run(binary, fakebin, *j), jobs))
+    # On a busy computer a key can come before Hefest is ready: once more, alone and slower.
+    for i, job in enumerate(jobs):
+        to_pane = job[3] and not reserved_in_terminal(parse_key(job[0].split(" ")[0]))
+        if results[i][4] == "missed" and not to_pane:
+            print(f"missed at first, ran {results[i][5]}: {job}")
+            results[i] = run(binary, fakebin, *job, slow=3)
     shutil.rmtree(fakebin, ignore_errors=True)
 
     failures = 0

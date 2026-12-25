@@ -304,7 +304,7 @@ fn what_an_agent_wants_is_shown_word_for_word() {
     ] {
         let fx = asked(&mut h, keys);
         assert!(
-            matches!(&fx[..], [Effect::AnswerAgent(r, a)] if *r == request && *a == answer),
+            matches!(&fx[..], [Effect::AnswerHere(r, a)] if *r == request && *a == answer),
             "{fx:?}"
         );
     }
@@ -328,7 +328,43 @@ fn what_an_agent_wants_is_shown_word_for_word() {
         .as_mut()
         .unwrap()
         .what = long;
-    assert!(h.draw(60, 16).contains("shows all of it"));
+    let r = h
+        .state
+        .agents
+        .get_mut(&id)
+        .unwrap()
+        .request
+        .as_mut()
+        .unwrap();
+    (r.id, r.whole) = ("long".into(), true);
+    let s = h.draw(60, 16);
+    assert!(
+        s.contains("shows all of it") && s.contains("more lines"),
+        "{s}"
+    );
+    assert!(h.panes.showed("abc") && !h.panes.showed("long"));
+    // In the overview it is allowed once all of it was on the screen.
+    h.act(Action::OpenAgents);
+    let overview = h.state.focused();
+    let press = |h: &mut Harness, key: &str| {
+        h.draw(60, 16);
+        let key = Key::parse_seq(key).unwrap()[0];
+        let done = h.panes.get_mut(overview).unwrap().handle_key(key);
+        matches!(
+            done,
+            hefest_ui::PaneOutcome::Action(Action::AnswerAgent(_, Answer::Allow))
+        )
+    };
+    assert!(!press(&mut h, "y"));
+    let mut pages = 0;
+    while !press(&mut h, "y") {
+        press(&mut h, "down");
+        pages += 1;
+        assert!(pages < 30);
+    }
+    assert!(pages > 1);
+    // It is not enough to go to the end and see only that.
+    h.act(Action::ClosePane);
     // The overview has all of it.
     let mut a = h.state.agents[&id].clone();
     a.request = Some(request);

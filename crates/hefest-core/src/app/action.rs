@@ -334,6 +334,8 @@ pub enum Effect {
     AgentRenamed(PaneId),
     StopAgent(String),
     AnswerAgent(crate::model::agent::Request, crate::model::agent::Answer),
+    /// The same from a key: allowed only if the pane in front showed all of it.
+    AnswerHere(crate::model::agent::Request, crate::model::agent::Answer),
     AskTests,
     LetKiroReport,
     RenamePast {

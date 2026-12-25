@@ -235,6 +235,7 @@ def term_main(binary: str) -> list:
         HEFEST_CONFIG_DIR=os.path.join(root, "cfg"),
         HEFEST_DATA_DIR=os.path.join(root, "data"),
         HEFEST_STATE_DIR=os.path.join(root, "state"),
+        HEFEST_AGENT_DATA="/of-another-hefest",  # as if an agent had started it
     )
     pid, fd = pty.fork()
     if pid == 0:
@@ -263,11 +264,13 @@ def term_main(binary: str) -> list:
     pump(0.3)
     os.write(fd, b"\x14")  # ctrl+t: new terminal
     pump(1.0)
-    os.write(fd, b"echo hefest-$((6*7)); echo pid-$$-end\r")
+    os.write(fd, b"echo hefest-$((6*7)); echo pid-$$-end; echo data-${HEFEST_AGENT_DATA:-none}-end\r")
     pump(1.0)
     found = re.search(rb"pid-(\d+)-end", plain())
     if b"hefest-42" not in plain():
         failures.append("term: command output never appeared")
+    if b"data-none-end" not in plain():
+        failures.append("term: a terminal was told what another Hefest told its agent")
     os.write(fd, b"exit 7\r")
     pump(1.0)
     if os.environ.get("HEFEST_SMOKE_DUMP"):
