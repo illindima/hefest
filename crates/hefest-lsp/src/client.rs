@@ -218,12 +218,16 @@ impl Client {
         else {
             return Err(io::Error::other("no pipes to the server"));
         };
-        let mut client = Client::connect(stdout, stdin, server, root, on_event);
+        // Known before anybody can notice its end: one that stops at once has a reason, too.
+        let shared = Shared {
+            stderr_open: true,
+            ..Shared::default()
+        };
+        let mut client = Client::talk(stdout, stdin, shared, server, root, on_event);
         client.process = Some((child, tree));
         // Servers log to stderr: it is drained (a full pipe would stall the server) and
         // its last line kept, to say why a server stopped.
         let shared = client.shared.clone();
-        lock(&shared).stderr_open = true;
         std::thread::Builder::new()
             .name("lsp-stderr".into())
             .spawn(move || {
@@ -249,8 +253,19 @@ impl Client {
         root: &Path,
         on_event: OnEvent,
     ) -> Client {
+        Client::talk(reader, writer, Shared::default(), server, root, on_event)
+    }
+
+    fn talk(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        shared: Shared,
+        server: &Launch,
+        root: &Path,
+        on_event: OnEvent,
+    ) -> Client {
         let (tx, rx) = mpsc::channel::<Value>();
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let shared = Arc::new(Mutex::new(shared));
         let root_uri = uri::from_path(root);
         let name = root.file_name().map_or_else(
             || "workspace".to_string(),
