@@ -116,12 +116,9 @@ fn utf8_or_lossy(bytes: &[u8]) -> String {
 }
 
 fn decode_utf16(bytes: &[u8], le: bool) -> String {
-    let units = bytes.chunks_exact(2).map(|c| {
-        if le {
-            u16::from_le_bytes([c[0], c[1]])
-        } else {
-            u16::from_be_bytes([c[0], c[1]])
-        }
+    let units = bytes.as_chunks::<2>().0.iter().map(|c| match le {
+        true => u16::from_le_bytes(*c),
+        false => u16::from_be_bytes(*c),
     });
     char::decode_utf16(units)
         .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))

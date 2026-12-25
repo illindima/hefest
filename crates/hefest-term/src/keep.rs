@@ -304,7 +304,7 @@ fn serve_from(folder: &Path, keep: Keep) -> Result<Option<Exit>, String> {
     std::thread::Builder::new()
         .name("hefest-keep-door".into())
         .spawn(move || {
-            for id in 0.. {
+            for id in 0..=u64::MAX {
                 match door.accept() {
                     Ok(stream) => at_door.clone().welcome(id, stream),
                     // Such as too many open files: not again at once.

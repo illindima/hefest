@@ -253,8 +253,8 @@ impl App {
             );
             let _ = tx.send(AppMsg::Indexed(index));
         };
-        // Scan at once: starting a watcher can take a second or more (macOS FSEvents under
-        // load), and search, the file tree and the finder wait for the index.
+        // Scan at once: starting a watcher can take a while (on macOS when many files lie beside
+        // this program), and search, the file tree and the finder wait for the index.
         let (tx, to_scan) = (self.msg_tx.clone(), places.clone());
         self.scans.begin();
         tokio::task::spawn_blocking(move || scan(&to_scan, &tx));

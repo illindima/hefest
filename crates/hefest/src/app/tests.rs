@@ -511,8 +511,9 @@ async fn external_change_reloads_clean_document() {
         line: Some(1),
     });
     pump(&mut a, "load", |a| editor_text(a).is_some()).await;
-    // macOS starts FSEvents watchers one at a time, slowly (about 1.7 s each), and the
-    // tests running alongside start theirs too: wait for this one.
+    // macOS looks through the folder this program is in before it starts a watcher. With the
+    // leftovers of many builds beside it that takes seconds, for one test after the other: if
+    // this times out, `cargo clean` helps.
     pump_for(&mut a, "watcher", Duration::from_secs(60), |a| {
         a._watcher.is_some()
     })

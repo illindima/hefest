@@ -23,7 +23,7 @@ impl Picture {
     /// hides all of it.
     pub fn on_checks(&mut self, side: u32) {
         let (width, side) = (self.width.max(1) as usize, side.max(1) as usize);
-        for (i, p) in self.rgba.chunks_exact_mut(4).enumerate() {
+        for (i, p) in self.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             if p[3] == 255 {
                 continue;
             }
@@ -48,7 +48,7 @@ impl Picture {
         for y in y {
             let row = (y * self.width) as usize * 4;
             let part = row + x.start as usize * 4..row + x.end as usize * 4;
-            for p in self.rgba.get(part)?.chunks_exact(4) {
+            for p in self.rgba.get(part)?.as_chunks::<4>().0 {
                 for (s, c) in sum.iter_mut().zip(p) {
                     *s += u64::from(*c);
                 }

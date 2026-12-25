@@ -20,7 +20,9 @@ fn is_oid(text: &str) -> bool {
 pub fn parse_log(out: &str) -> Vec<Commit> {
     let fields: Vec<&str> = out.split('\0').collect();
     fields
-        .chunks_exact(7)
+        .as_chunks::<7>()
+        .0
+        .iter()
         .filter_map(|f| {
             if !is_oid(f[0]) {
                 return None;
