@@ -16,9 +16,9 @@ use crate::theme::Theme;
 use crate::ui::{icon_button, tip};
 
 /// Longer lines are hard to read.
-const WIDEST: f32 = 820.;
+pub const WIDEST: f32 = 820.;
 /// Around the text.
-const MARGIN: f32 = 28.;
+pub const MARGIN: f32 = 28.;
 
 /// Columns of a table with no more letters are never broken.
 const SHORT: f32 = 14.;

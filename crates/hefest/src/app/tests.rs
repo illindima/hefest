@@ -124,6 +124,20 @@ async fn layout_save_and_load_through_effects() {
     assert_eq!(b.panes.len(), 2);
 }
 
+/// What the run loop does from time to time.
+fn timers(app: &mut App) {
+    let due = |at: Option<Instant>| at.is_some_and(|t| Instant::now() >= t);
+    if due(app.agents.next_poll) {
+        app.poll_agents();
+    }
+    if due(app.trees.next_look) {
+        app.look_at_trees();
+    }
+    if due(app.tickets.next_look) {
+        app.look_at_tickets();
+    }
+}
+
 /// Processes background messages until `done` holds (or fails after 10 s).
 async fn pump(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
     pump_for(app, what, Duration::from_secs(10), done).await;
@@ -137,13 +151,7 @@ async fn pump_for(app: &mut App, what: &str, limit: Duration, done: impl Fn(&App
         if left.is_zero() {
             panic!("timed out waiting for: {what}\n{}", screen(app));
         }
-        // As the run loop does: agent status is polled.
-        if app.agents.next_poll.is_some_and(|t| Instant::now() >= t) {
-            app.poll_agents();
-        }
-        if app.trees.next_look.is_some_and(|t| Instant::now() >= t) {
-            app.look_at_trees();
-        }
+        timers(app);
         tokio::select! {
             Some(msg) = app.msg_rx.recv() => { app.on_msg(msg); }
             Some(action) = app.rx.recv() => app.dispatch(action),
@@ -156,12 +164,7 @@ async fn pump_for(app: &mut App, what: &str, limit: Duration, done: impl Fn(&App
 async fn settle(app: &mut App, time: Duration) {
     let deadline = Instant::now() + time;
     while Instant::now() < deadline {
-        if app.agents.next_poll.is_some_and(|t| Instant::now() >= t) {
-            app.poll_agents();
-        }
-        if app.trees.next_look.is_some_and(|t| Instant::now() >= t) {
-            app.look_at_trees();
-        }
+        timers(app);
         tokio::select! {
             Some(msg) = app.msg_rx.recv() => { app.on_msg(msg); }
             Some(action) = app.rx.recv() => app.dispatch(action),
@@ -1566,6 +1569,7 @@ async fn until_shown(a: &mut App, text: &str) {
         if screen(a).contains(text) {
             return;
         }
+        timers(a);
         let next = tokio::time::timeout(Duration::from_millis(20), a.msg_rx.recv());
         if let Ok(Some(msg)) = next.await {
             a.on_msg(msg);
@@ -1706,6 +1710,69 @@ async fn a_task_started_twice_at_once_still_runs() {
     until_shown(&mut a, "ran [go]").await;
     assert_eq!(a.state.focused(), first);
     assert!(!a.panes.get(first).unwrap().exited());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_task_is_written_down_handed_to_an_agent_and_done() {
+    let own = tempfile::tempdir().unwrap();
+    let (_dir, root) = repo();
+    let mut a = app(own.path());
+    a.set_trust_file(own.path().join("trusted.json"));
+    a.set_tracker_dirs(&own.path().join("config"), &own.path().join("data"));
+    hefest_sys::trust::keep(&own.path().join("trusted.json"), &root, true).unwrap();
+    a.set_agent_dir(own.path().join("agents"), false);
+    a.state.config.agents.claude = fake_claude(own.path()).display().to_string();
+    a.open_workspace(root.clone());
+    pump(&mut a, "repository", |a| a.git.repo.is_some()).await;
+
+    type_keys(&mut a, "ctrl+] u");
+    assert_eq!(a.state.kind_of(a.state.focused()), Some(PaneKind::Tickets));
+    until_shown(&mut a, "Press n to write something down").await;
+    type_keys(&mut a, "n");
+    a.on_input(InputEvent::Paste("Cart forgets items".into()));
+    type_keys(&mut a, "enter");
+    until_shown(&mut a, "○ Cart forgets items").await;
+    let file = root.join(".hefest/tasks/cart-forgets-items.md");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text + "\nAfter signing in.\n").unwrap();
+
+    // The first choice is Claude Code in a worktree. What to do is typed, not sent.
+    type_keys(&mut a, "w");
+    until_shown(&mut a, "Who works on cart-forgets-items?").await;
+    type_keys(&mut a, "enter");
+    until_shown(&mut a, "After signing in.").await;
+    let agent = a.state.focused();
+    assert_eq!(a.state.kind_of(agent), Some(PaneKind::Agent));
+    let folder = a.state.agents[&agent].folder.clone().unwrap();
+    assert!(folder.ends_with("cart-forgets-items"), "{folder:?}");
+    assert!(screen(&mut a).contains("Work on the task cart-forgets-items"));
+    settle(&mut a, Duration::from_millis(600)).await;
+    assert_eq!(a.state.agents[&agent].status, AgentStatus::Idle);
+
+    // Its status, once it is done.
+    type_keys(&mut a, "ctrl+] u s");
+    until_shown(&mut a, "cart-forgets-items is To do").await;
+    type_keys(&mut a, "down enter");
+    until_shown(&mut a, "✓ Cart forgets items").await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("---\nstatus: done\n"), "{text}");
+
+    // Nobody connects a tracker by accident, and nothing of a wrong address is kept.
+    type_keys(&mut a, "+");
+    a.on_input(InputEvent::Paste("http://jira.example/browse/A-1".into()));
+    type_keys(&mut a, "enter");
+    until_shown(&mut a, "has to start with https://").await;
+    type_keys(&mut a, "esc +");
+    a.on_input(InputEvent::Paste("http://127.0.0.1:9/browse/A-1".into()));
+    type_keys(&mut a, "enter");
+    a.on_input(InputEvent::Paste("secret".into()));
+    let s = screen(&mut a);
+    assert!(s.contains("******") && !s.contains("secret"), "{s}");
+    type_keys(&mut a, "enter");
+    until_shown(&mut a, "127.0.0.1:9:").await;
+    assert!(!own.path().join("config/trackers.yaml").exists());
+    assert!(!own.path().join("data/tracker-tokens.json").exists());
 }
 
 #[cfg(unix)]

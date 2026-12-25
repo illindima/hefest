@@ -174,6 +174,15 @@ impl App {
         }
     }
 
+    /// A new agent in a folder. What to `ask` it is typed for the user when it listens.
+    pub(super) fn agent_with(&mut self, program: String, folder: PathBuf, ask: Option<String>) {
+        self.dispatch(Action::AgentIn { program, folder });
+        let track = self.agents.tracks.get_mut(&self.state.focused());
+        if let Some((track, ask)) = track.zip(ask) {
+            track.ask(ask);
+        }
+    }
+
     /// Starts an agent again after its program ended (enter in the pane).
     pub(super) fn restart_agent(&mut self, id: PaneId) {
         let track = self.agents.tracks.get(&id);
@@ -253,6 +262,13 @@ impl App {
                 }
             }
             let news = track.look(info, ended);
+            if let Some(ask) = track.due(info)
+                && let Some(p) = self.panes.get_mut(pane)
+            {
+                let mode = p.as_terminal().map(Terminal::mode).unwrap_or_default();
+                p.handle_paste(&hefest_term::unsent(&ask, mode));
+                changed = true;
+            }
             if let Some(name) = track.name(info) {
                 info.name = name.to_string();
                 if let Some(t) = self.panes.get(pane).and_then(|p| p.as_terminal()) {

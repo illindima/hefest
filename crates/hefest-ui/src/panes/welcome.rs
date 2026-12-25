@@ -355,6 +355,16 @@ fn start(state: &AppState) -> Vec<Entry> {
     out.push(
         Entry::command(
             state,
+            "tasks.open",
+            "Tasks",
+            "What there is to do, in this project and in Jira, Azure DevOps, GitHub, GitLab or \
+             Linear; hand one to an agent.",
+        )
+        .detail("w starts an agent on one", Tone::Dim),
+    );
+    out.push(
+        Entry::command(
+            state,
             "git.open",
             "Source control",
             "Stage, commit, branches and stashes; enter on a file shows its diff.",

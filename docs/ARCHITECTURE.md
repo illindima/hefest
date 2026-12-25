@@ -41,6 +41,7 @@ inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches 
 | `hefest-plugins` | adapter | core, sys | installed plugins: fetching with git, keeping and reading them |
 | `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them |
 | `hefest-agents` | adapter | core, sys, term | agents: the command that starts one, what it reports, those that run without a window, past conversations, names |
+| `hefest-tracker` | adapter | core, sys | tickets: a project's own as files, and those of Jira, Azure DevOps, GitHub, GitLab and Linear |
 | `hefest-preview` | adapter | core, sys | Markdown laid out; pictures, SVG and PDF read and painted in a process of their own |
 | `hefest-ui` | ui | core, editor, diff, term, preview | ratatui rendering, the `Pane` trait and every pane, theme |
 | `hefest` | root | all | CLI, event loop, effect executor, background services |
@@ -102,6 +103,7 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
 | `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `fake` (an in-process server for tests) |
 | `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `watch`, `history`, `names` |
+| `hefest-tracker` | `lib` (the trait `Tracker`: list, open, create, set, say), one module for each service, `own` (files), `http` (requests through curl), `html` (HTML to Markdown), `tokens`, `desk` (which sources there are; connecting one) |
 | `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
 | `hefest-update` | `lib` (the newest release, asked at every start, once a day while the app stays open, and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening) |
@@ -114,7 +116,7 @@ view/            the frame: tab bar, panes, status bar, overlays
   tabs.rs leader.rs panes.rs status.rs overlays.rs
 pane.rs          the Pane trait, PaneOutcome, Request, PaneMsg
 panes/           one file per pane: editor, file_tree, search, git, diff, log, terminal,
-                 agents, worktrees, brain, preview, welcome, help, scratch
+                 agents, worktrees, tickets, brain, preview, welcome, help, scratch
 finder.rs find.rs  the go-to-file and Find in Files overlays
 theme.rs         colours and glyph sets
 ```
@@ -377,6 +379,24 @@ and its opposite know the folders. Names are unique, and folders inside each oth
 - **Restore.** Layout snapshots keep `(pane, AgentSaved { program, name, session })`;
   restoring starts each agent again with `--resume`. A restart that exits within 10 s
   drops the conversation id so the next start is fresh.
+
+## 5e. Tickets
+
+People see "tasks". In the code they are tickets, because a task there is a command that runs or
+tests a project.
+
+- **A source** is a folder (`Source::Own`) or a tracker (`Source::Tracker`). `Desk::sources` says
+  which there are, `Desk::tracker` gives what reads and changes one. Every call blocks, so both
+  versions make them off the UI thread.
+- **A project's own** are Markdown files in `.hefest/tasks`. A link that leads out of the folder is
+  not followed, neither for reading nor for writing.
+- **Tokens** go to curl through its standard input, not its command line, where other programs could
+  read them. Redirects are not followed, and only https is allowed (http for this computer). A token
+  is bound to its address and project: changing `trackers.yaml` does not send it somewhere else.
+- **What others wrote** loses its control and invisible characters (`Ticket::cleaned`) before it is
+  drawn or handed to an agent, and the request is typed, never sent (`hefest_term::unsent`).
+- **When to type it:** once the agent has reported that it is ready and its terminal has been quiet
+  for a moment (`Track::due`).
 
 ## 6. Threading model
 

@@ -13,6 +13,12 @@ pub const TITLE_START: f32 = if MAC { 90. } else { 10. };
 /// Minimize, maximize and close on Windows, and the signs on them.
 pub const WINDOW_BUTTON: f32 = 46.;
 pub const WINDOW_SIGN: f32 = 10.;
+/// Where the text of a panel begins.
+pub const EDGE: f32 = 14.;
+/// Rows light up a little outside of it: from there to their text.
+pub const INSET: f32 = 6.;
+/// The corners of buttons, fields and rows.
+pub const ROUND: f32 = 6.;
 /// A card on the board: how wide it wants to be, and how wide it gets.
 pub const CARD: f32 = 320.;
 pub const CARD_MOST: f32 = 460.;

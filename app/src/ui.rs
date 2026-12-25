@@ -1,5 +1,6 @@
 //! Small pieces every view is made of.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
@@ -8,11 +9,13 @@ use gpui::{
 };
 use hefest_core::AgentStatus;
 
+use crate::icons::small;
 use crate::platform::keys;
+use crate::sizes::{EDGE, INSET, ROUND};
 use crate::theme::Theme;
 
-/// Icons lie on whole pixels at the size they are drawn for: 18, and 24 for `…-big`. Any
-/// other size blurs them.
+/// Icons lie on whole pixels at the size they are drawn for: 18, 14 for `…-small` and 20 for
+/// `…-big`. Any other size blurs them.
 pub fn icon(name: &'static str, color: Hsla) -> Svg {
     let size = match name.rsplit_once('-') {
         Some((_, "big")) => 20.,
@@ -26,21 +29,6 @@ pub fn icon(name: &'static str, color: Hsla) -> Svg {
         .text_color(color)
 }
 
-/// The drawing of an icon for a button. Those without one keep their size.
-fn small(name: &'static str) -> &'static str {
-    macro_rules! small {
-        ($($name:literal)*) => {
-            match name {
-                $($name => concat!($name, "-small"),)*
-                other => other,
-            }
-        };
-    }
-    small!(
-        "plus" "minus" "close" "down" "up" "pull" "undo" "more" "refresh" "fold" "copy" "edit" "pin" "split" "zoom" "eye" "folder" "agent" "copilot"
-    )
-}
-
 pub fn icon_button(id: impl Into<ElementId>, name: &'static str, t: Theme) -> Stateful<Div> {
     div()
         .id(id)
@@ -49,13 +37,14 @@ pub fn icon_button(id: impl Into<ElementId>, name: &'static str, t: Theme) -> St
         .items_center()
         .justify_center()
         .size(px(t.size.button))
-        .rounded(px(5.))
+        .rounded(px(ROUND))
         .hover(|d| d.bg(t.hover))
         .active(|d| d.bg(t.active))
         .child(icon(small(name), t.dim))
 }
 
-/// A labelled button; `main` is the one thing to press here.
+/// A labelled button; `main` is the one thing to press here. The others are outlined, here as in
+/// the title bar.
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -63,10 +52,10 @@ pub fn button(
     t: Theme,
 ) -> Stateful<Div> {
     let label = label.into();
-    let (back, text) = if main {
-        (t.accent, t.on_accent)
+    let (back, edge, text) = if main {
+        (t.accent, t.accent, t.on_accent)
     } else {
-        (t.active, t.text)
+        (gpui::transparent_black(), t.edge, t.text)
     };
     div()
         .id(id)
@@ -76,15 +65,31 @@ pub fn button(
         .justify_center()
         .gap_1p5()
         .h(px(t.size.button))
-        .px_3()
-        .rounded(px(5.))
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .px(px(10.))
+        .rounded(px(ROUND))
+        .border_1()
+        .border_color(edge)
         .bg(back)
         .text_color(text)
-        .hover(|d| d.opacity(0.88))
-        .active(|d| d.opacity(0.75))
+        .map(|d| match main {
+            true => d.hover(|d| d.opacity(0.9)).active(|d| d.opacity(0.8)),
+            false => d.hover(|d| d.bg(t.hover)).active(|d| d.bg(t.active)),
+        })
         // Without one, what is added stands alone: an empty label would still take a gap.
         .when(!label.is_empty(), |d| d.child(label))
+}
+
+/// A button with an icon in front of its label.
+pub fn icon_label(
+    id: impl Into<ElementId>,
+    image: &'static str,
+    label: impl Into<SharedString>,
+    t: Theme,
+) -> Stateful<Div> {
+    button(id, "", false, t)
+        .pl(px(7.))
+        .child(icon(small(image), t.dim))
+        .child(label.into())
 }
 
 pub fn chip(text: impl Into<SharedString>, color: Hsla, t: Theme) -> Div {
@@ -107,13 +112,55 @@ pub fn panel_head(text: impl Into<SharedString>, t: Theme) -> Div {
         .items_center()
         .gap_2()
         .h(px(t.size.head))
-        .pl_4()
+        .pl(px(EDGE))
         // The panel's close button is there.
         .pr(px(t.size.button + 16.))
         .text_size(px(t.size.title))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(t.text)
         .child(div().flex_1().min_w_0().truncate().child(text.into()))
+}
+
+/// The top of a part of a panel that folds up: what it is, its name, and a word about it.
+/// Buttons come after.
+pub fn section_head(
+    id: impl Into<ElementId>,
+    folded: bool,
+    image: &'static str,
+    name: impl Into<SharedString>,
+    about: impl Into<SharedString>,
+    t: Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1p5()
+        .h(px(t.size.row))
+        .pl(px(INSET))
+        .rounded(px(ROUND))
+        .hover(|d| d.bg(t.hover))
+        .child(icon(
+            if folded { "right-small" } else { "down-small" },
+            t.dim,
+        ))
+        .child(icon(small(image), t.dim))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(name.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .text_size(px(t.size.small))
+                .text_color(t.dim)
+                .child(about.into()),
+        )
 }
 
 pub fn popup(t: Theme) -> Div {
@@ -126,11 +173,17 @@ pub fn popup(t: Theme) -> Div {
         .shadow_xl()
 }
 
+/// While a menu is open. A tip would cover it: the pointer still rests on the button.
+pub static MENU: AtomicBool = AtomicBool::new(false);
+
 pub struct Tip(SharedString, SharedString, Theme);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.2;
+        if MENU.load(Ordering::Relaxed) {
+            return div();
+        }
         // Below the pointer, which would cover it.
         div().pt_4().pl_1().child(
             popup(t)
@@ -205,7 +258,11 @@ pub fn heat(id: impl Into<ElementId>, status: AgentStatus, seen: bool, t: Theme)
 
 /// An empty place: what it is for, and what to do.
 pub fn empty(text: impl Into<SharedString>, t: Theme) -> Div {
-    div().px_4().py_1().text_color(t.dim).child(text.into())
+    div()
+        .px(px(EDGE))
+        .py_1()
+        .text_color(t.dim)
+        .child(text.into())
 }
 
 /// The keys that work in a popup, along its bottom.

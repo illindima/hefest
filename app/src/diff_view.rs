@@ -1475,9 +1475,8 @@ impl Render for DiffView {
                             button("whole", "", false, t)
                                 .px_2()
                                 .text_size(px(t.size.small))
-                                .border_1()
-                                .border_color(t.edge)
-                                .when(!whole, |d| d.bg(t.plate).text_color(t.dim))
+                                .when(whole, |d| d.bg(t.active))
+                                .when(!whole, |d| d.text_color(t.dim))
                                 .child(icon("unfold-small", if whole { t.text } else { t.dim }))
                                 .child("Whole file")
                         } else {

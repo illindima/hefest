@@ -212,6 +212,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         app.set_trust_file(hefest_sys::trust::file(&paths.data_dir));
         app.set_workplaces_file(hefest_sys::workplaces::file(&paths.data_dir));
         app.set_repos_file(hefest_sys::repos::file(&paths.data_dir));
+        app.set_tracker_dirs(&paths.config_dir, &paths.data_dir);
         app.set_sources_dir(paths.state_dir.join("sources"));
         app.set_recent_file(paths.data_dir.join("recent.json"));
         let check =

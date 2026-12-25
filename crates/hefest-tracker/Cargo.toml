@@ -1,0 +1,17 @@
+[package]
+name = "hefest-tracker"
+description = "Hefest tickets: the project's own, and those of Jira, Azure DevOps, GitHub, GitLab and Linear"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hefest-core.workspace = true
+hefest-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

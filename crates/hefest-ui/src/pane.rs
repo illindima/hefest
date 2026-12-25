@@ -23,7 +23,7 @@ use ratatui::layout::{Position, Rect};
 
 use crate::panes::{
     AgentsPane, BrainPane, DiffPane, EditorPane, FileTreePane, GitPane, HelpPane, LogPane,
-    PreviewPane, ScratchPane, SearchPane, TerminalPane, WelcomePane, WorktreesPane,
+    PreviewPane, ScratchPane, SearchPane, TerminalPane, TicketsPane, WelcomePane, WorktreesPane,
 };
 use crate::theme::{Glyphs, Theme};
 
@@ -284,6 +284,16 @@ pub enum PaneMsg {
         repos: Arc<Vec<crate::panes::RepoView>>,
         here: Vec<PathBuf>,
     },
+    /// The tickets of every source, and the branches that are checked out somewhere.
+    Tickets {
+        listed: Arc<Vec<hefest_core::config::Listed>>,
+        branches: Arc<Vec<String>>,
+    },
+    /// All about one, or why it cannot be read.
+    Ticket(
+        hefest_core::TicketAt,
+        Result<Arc<crate::panes::TicketPage>, String>,
+    ),
     /// A git operation finished (successfully or not): clears "working" state.
     GitDone,
     /// A commit went through in this repository: its message box closes.
@@ -552,6 +562,7 @@ impl Panes {
             PaneKind::Agent => Box::new(TerminalPane::agent(self.copy_on_select)),
             PaneKind::Agents => Box::new(AgentsPane::new()),
             PaneKind::Worktrees => Box::new(WorktreesPane::new()),
+            PaneKind::Tickets => Box::new(TicketsPane::new()),
             PaneKind::Brain => Box::new(BrainPane::new()),
         }
     }

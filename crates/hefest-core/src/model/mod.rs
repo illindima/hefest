@@ -15,3 +15,4 @@ pub mod layout;
 pub mod note;
 pub mod preview;
 pub mod task;
+pub mod ticket;

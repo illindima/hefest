@@ -306,7 +306,7 @@ impl Workspace {
             let worktrees = |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 w.open_board(window, cx);
             };
-            menu.push(Choice::new("split", "Worktrees", worktrees));
+            menu.push(Choice::new("trees", "Worktrees", worktrees));
         }
         let others = self
             .recent
@@ -477,11 +477,14 @@ impl Workspace {
             .gap_2p5()
             .w(px(t.size.bar))
             .h_full()
-            .py(px(GAP))
+            .pb(px(GAP))
+            // In line with the title of the panel beside it.
+            .pt(px(GAP + (t.size.head - t.size.bar_button) / 2.))
             .child(section(Section::Files, cx))
             .child(section(Section::Search, cx))
             .child(section(Section::Git, cx))
-            .child(self.draw_board_button(place("worktrees", "split-big", false), cx))
+            .child(self.draw_board_button(place("worktrees", "trees-big", false), cx))
+            .child(section(Section::Tasks, cx))
             .child(gap())
             .child(section(Section::Agents, cx))
             .child(section(Section::Brain, cx))

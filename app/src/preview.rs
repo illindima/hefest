@@ -67,8 +67,11 @@ pub enum Beside {
 }
 
 pub struct PreviewView {
+    /// Empty: the text is in no file.
     path: PathBuf,
     kind: Preview,
+    /// Part of another view, without a bar of its own.
+    bare: bool,
     /// Links and pictures lead nowhere outside of it.
     root: PathBuf,
     bytes: usize,
@@ -166,6 +169,7 @@ impl PreviewView {
         Self {
             path,
             kind,
+            bare: false,
             root,
             bytes: 0,
             error: None,
@@ -193,13 +197,21 @@ impl PreviewView {
         }
     }
 
+    /// A text inside of another view. Its links lead to files if it is in one itself.
+    pub fn within(path: PathBuf, root: PathBuf, theme: Theme, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::new(path, Preview::Markdown, root, theme, cx);
+        view.bare = true;
+        view
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// Where a link leads, if that is in this folder.
     pub fn target(&self, link: &str) -> Option<(PathBuf, String)> {
-        markdown::beside(&self.path, &self.root, link)
+        let in_file = !self.path.as_os_str().is_empty();
+        in_file.then(|| markdown::beside(&self.path, &self.root, link))?
     }
 
     pub fn kind(&self) -> Preview {
@@ -322,7 +334,7 @@ impl PreviewView {
             return self.load(None, cx);
         }
         let beside = |f: &String| {
-            let to = markdown::beside(&self.path, &self.root, f);
+            let to = self.target(f);
             to.is_some_and(|(p, _)| p == path)
         };
         let gone: Vec<String> = self
@@ -459,7 +471,7 @@ impl PreviewView {
         let Some((file, wide)) = self.queue.first().cloned() else {
             return;
         };
-        let path = markdown::beside(&self.path, &self.root, &file).map(|p| p.0);
+        let path = self.target(&file).map(|p| p.0);
         let work = cx.background_executor().spawn(async move {
             let path = path.ok_or("it is not in this folder")?;
             let kind = Preview::of(&path).ok_or("it is not a picture")?;
@@ -869,7 +881,7 @@ impl Render for PreviewView {
                     )
                     .on_action(cx.listener(|this, _: &EditorZoomReset, _, cx| this.reset(cx)))
             })
-            .child(self.draw_bar(cx))
+            .when(!self.bare, |d| d.child(self.draw_bar(cx)))
             .child(
                 div()
                     .id("body")
@@ -955,10 +967,6 @@ impl Workspace {
             Item::Preview(p) => Some(p),
             _ => None,
         }
-    }
-
-    pub fn on_preview(&self) -> bool {
-        self.preview().is_some()
     }
 
     /// The file in front, as text or as what it is.

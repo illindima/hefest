@@ -11,7 +11,7 @@ window. Fast, keyboard-first, written in Rust, for Windows, macOS and Linux.
 
 **In its own window** (`hefest ui`, macOS and Windows):
 
-![Hefest in its own window: the list of agents, an editor, an agent at work and a terminal](docs/images/app.png)
+![Hefest in its own window: the list of agents and past conversations, an editor, and an agent that waits for permission](docs/images/app.png)
 
 *Hefest* (Гефест) is Hephaestus, the Greek god of the forge, as he is spelled in Ukrainian.
 In the *Iliad* he works with golden helpers who think, speak and know their craft, and
@@ -31,6 +31,9 @@ mistake. Hefest is built for that, not for writing code by vibes:
   bell and sends a desktop notification.
 - **Review in place.** Diffs side by side, staging by hunk or line, history with its graph,
   blame, conflicts resolved with a key: the git you need to check an agent's work.
+- **Tasks at hand.** The project's own tasks and those of Jira, Azure DevOps, GitHub, GitLab or
+  Linear in one list. Start an agent on one: it gets a worktree and the task, and you read it
+  before it is sent.
 - **A second brain.** Markdown notes (decisions, conventions, gotchas) that Claude Code
   searches before a task and adds to after it, per project and global, over MCP.
 - **Several repositories at once.** Open a front end and its API in one window: search, agents
@@ -178,7 +181,7 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+]` `a` / `c` / `o` / `s` | New Claude Code / Copilot CLI / agents overview / send the selection |
 | `ctrl+]` `i` / `r` / `d` | Next agent that needs you / past conversations / leave an agent running and close its pane |
 | `ctrl+]` `v` | Preview Markdown or SVG, or go back to the text |
-| `ctrl+]` `t` `g` `w` `e` `b` `f` `p` `?` | Terminal, git, worktrees, files, brain, open file, palette, all shortcuts |
+| `ctrl+]` `t` `g` `w` `u` `e` `b` `f` `p` `?` | Terminal, git, worktrees, tasks, files, brain, open file, palette, all shortcuts |
 | `ctrl+]` `n` / `tab` / `shift+tab` | New tab / next / previous tab (`ctrl+pageup/pagedown` too) |
 | `ctrl+]` `<` `>` `+` `_` | Resize: narrower, wider, taller, shorter |
 | `F8` / `shift+F8` | Next / previous error or warning |
@@ -543,6 +546,52 @@ date:
 
 The app shows the agents of all its windows, the terminal version those of its own window. Agents
 come back to their worktree when you open the folder again.
+
+### Tasks
+
+**Tasks** (`⌥⌘T` in the app, `ctrl+] u` in the terminal version) lists what there is to do: the
+tasks of each open folder, then those of the trackers you connected.
+
+![The tasks of a project and of a Jira project in one list, and one of them open with its description and comments](docs/images/app-tasks.png)
+
+- **The project's own** are Markdown files in `.hefest/tasks/`, one for each task, with its status
+  on top (`status: todo`, `doing` or `done`; `type`, `labels`, `assignee` if you like). They go
+  through git with the code, and an agent can read and change them like any other file. `+` in the
+  app and `n` in the terminal version write one.
+- **Trackers:** Jira (cloud and your own server), Azure DevOps, GitHub Issues, GitLab and Linear.
+  "Tasks: Connect a tracker" asks for the address of a project, as copied from the browser, and
+  then for a token. Hefest asks the tracker once with it, and keeps it only if that works.
+- **A task's page** has its description and comments. From there you change the status (only to
+  what the tracker allows now), add a comment, or open it in the tracker.
+- **Start an agent on it** (`w`): in a worktree named after the task, or in the folder as it is.
+  The task is typed into the agent's prompt and **not sent**: others may have written it, so read
+  it, add to it, then press `enter`. A task that has a worktree is marked, and starting on it again
+  goes to the same one.
+
+What Hefest asks a tracker for: the open tasks of that project, and what was done lately. It asks
+every minute and a half while you look at them, and never otherwise. It cannot delete anything there.
+
+Connections are in `trackers.yaml` beside `config.yaml`, never in a project, so a folder you open
+cannot name an address to send your token to. Each can have:
+
+```yaml
+trackers:
+- name: SHOP
+  service: jira          # jira, azure, github, gitlab, linear
+  url: https://your-team.atlassian.net
+  project: SHOP
+  user: you@example.com  # Jira Cloud only
+  query: assignee = currentUser()   # only those: JQL, or WIQL for Azure DevOps
+  folders: [~/code/shop]            # only show it with these open
+  token_env: SHOP_TOKEN             # take the token from this variable
+```
+
+Without `token_env` tokens are in `tracker-tokens.json` in the data folder, which only you can
+read. They are sent over https only, to that address only. Hefest writes `trackers.yaml` itself when you connect
+or disconnect one, and does not keep comments you put into it.
+
+The five services have been tried against servers that answer as their documentation says, not yet
+against real accounts.
 
 ### Reopening a folder
 

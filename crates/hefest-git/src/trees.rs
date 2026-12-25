@@ -444,6 +444,16 @@ impl Repo {
         Ok(dunce_canonical(&path))
     }
 
+    /// The worktree with a branch of this kind, if there is one. Else a new one, on `branch`.
+    pub fn tree_for(&self, branch: &str, is_it: impl Fn(&str) -> bool) -> Result<PathBuf> {
+        let mut all = self.worktrees()?.into_iter().skip(1);
+        let found = all.find(|w| w.branch.as_deref().is_some_and(&is_it) && w.path.is_dir());
+        match found {
+            Some(w) => Ok(dunce_canonical(&w.path)),
+            None => self.add_tree(branch),
+        }
+    }
+
     /// Merges a worktree's branch into the base, in the worktree that has the base. A merge
     /// that does not work out is taken back.
     pub fn merge_tree(&self, path: &Path) -> Result<String> {

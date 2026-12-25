@@ -12,8 +12,8 @@ use hefest_core::{Action, Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind}
 use hefest_preview::Picture;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::style::{Color, Style};
+use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use crate::pane::{Pane, PaneMsg, PaneOutcome, PreviewMsg, RenderCtx, Request};
@@ -21,8 +21,7 @@ use crate::theme::Theme;
 
 mod text;
 
-pub use text::Doc;
-use text::Laid;
+pub use text::{Doc, Laid};
 
 /// Pixels painted for each one that is shown, to each side: their mean is smoother.
 const FINER: u32 = 4;
@@ -215,22 +214,14 @@ impl PreviewPane {
         self.top = self.top.min(self.last_top());
         let rows = self.laid.rows.iter().skip(self.top);
         for (y, row) in (area.y..area.bottom()).zip(rows) {
-            let spans = row.cells.iter().map(|c| {
-                let on = c.link.is_some() && c.link == self.link && ctx.focused;
-                let look = if on {
-                    c.style.add_modifier(Modifier::REVERSED)
-                } else {
-                    c.style
-                };
-                Span::styled(c.char.to_string(), look)
-            });
+            let text = row.line(self.link.filter(|_| ctx.focused));
             let line = Rect::new(
                 area.x + 2.min(area.width),
                 y,
                 area.width.saturating_sub(2),
                 1,
             );
-            Line::from_iter(spans).render(line, buf);
+            text.render(line, buf);
         }
     }
 
@@ -515,6 +506,7 @@ mod tests {
     use super::*;
     use crate::theme::Glyphs;
     use hefest_core::{AppState, Config, Keymap};
+    use ratatui::style::Modifier;
 
     fn draw(p: &mut PreviewPane, w: u16, h: u16) -> Buffer {
         let area = Rect::new(0, 0, w, h);

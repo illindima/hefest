@@ -34,6 +34,10 @@ impl App {
                         self.show_trees();
                         self.look_at_trees();
                     }
+                    if kind == PaneKind::Tickets {
+                        self.show_tickets();
+                        self.look_at_tickets();
+                    }
                     if self.indexed && matches!(kind, PaneKind::FileTree | PaneKind::Search) {
                         self.send_to(id, PaneMsg::Index(self.index.clone()));
                     }
@@ -77,6 +81,7 @@ impl App {
                     self.change_history(|f| hefest_agents::history::remove(f, &session));
                 }
                 Effect::Tree(command) => self.tree_command(command),
+                Effect::Ticket(command) => self.ticket_command(command),
                 Effect::CreateBrain => self.create_brain(),
                 Effect::Notify { title, body } => self.notify(&title, &body),
                 Effect::NoteFromSelection => self.note_from_selection(),

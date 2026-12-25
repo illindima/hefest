@@ -6,6 +6,7 @@ use std::ops::Range;
 use hefest_editor::Hl;
 use hefest_preview::markdown::{self, Align, Block, Text};
 use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
 use crate::theme::{Glyphs, Theme};
@@ -53,6 +54,22 @@ pub struct Cell {
     pub char: char,
     pub style: Style,
     pub link: Option<usize>,
+}
+
+impl Row {
+    /// To be drawn, with the link that is chosen in reverse.
+    pub fn line(&self, link: Option<usize>) -> Line<'static> {
+        let spans = self.cells.iter().map(|c| {
+            let on = c.link.is_some() && c.link == link;
+            let look = if on {
+                c.style.add_modifier(Modifier::REVERSED)
+            } else {
+                c.style
+            };
+            Span::styled(c.char.to_string(), look)
+        });
+        Line::from_iter(spans)
+    }
 }
 
 #[derive(Debug, Default)]

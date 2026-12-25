@@ -319,6 +319,12 @@ impl Picker {
         self
     }
 
+    /// What is typed is not shown.
+    pub fn secret(self, cx: &mut Context<Self>) -> Self {
+        self.input.update(cx, |i, _| i.secret = true);
+        self
+    }
+
     fn go_to(&mut self, to: Tab, cx: &mut Context<Self>) {
         if to == Tab::Text {
             let query = self.input.read(cx).text().to_string();

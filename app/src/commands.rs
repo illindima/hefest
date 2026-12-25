@@ -120,7 +120,7 @@ fn all() -> Vec<Command> {
             "Puts all changes aside, to take back later.";
         "up" "Git: Stashes…" Stashes
             "Changes you put aside: take them back, or drop them.";
-        "split" "Git: Worktrees" Worktrees
+        "trees" "Git: Worktrees" Worktrees
             "What every worktree of your repositories changed, and which agents work there.";
         "history" "Git: History" History
             "Commits and how branches joined. Open one to see its changes.";
@@ -130,6 +130,12 @@ fn all() -> Vec<Command> {
             "Copies a repository from its address into a folder you choose.";
         "refresh" "Git: Refresh" RefreshGit
             "Reads the repository again.";
+        "tasks" "Tasks: Show" ShowTasks
+            "What there is to do: this project's own tasks, and those of your trackers.";
+        "plus" "Tasks: New…" NewTask
+            "Writes a task down in .hefest/tasks, or in the tracker you look at.";
+        "plug" "Tasks: Connect a tracker…" ConnectTracker
+            "Jira, Azure DevOps, GitHub, GitLab or Linear, by the address of a project.";
         "brain" "Brain: Show notes" ShowBrain
             "Notes that agents read before they work and add to as they learn.";
         "plus" "Brain: New note…" NewNote

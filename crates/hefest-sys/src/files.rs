@@ -45,6 +45,38 @@ pub fn read_text(path: &Path, most: u64) -> io::Result<String> {
     String::from_utf8(read(path, most)?).map_err(io::Error::other)
 }
 
+/// Whether `path` leads to a place outside `workspace`, or cannot be followed. A project comes
+/// from someone else: a link in it must not reach the user's own files.
+pub fn leaves(workspace: &Path, path: &Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(workspace) else {
+        return true;
+    };
+    // What is not there yet goes where its folder is.
+    let there = path.ancestors().find(|p| p.symlink_metadata().is_ok());
+    let real = there.and_then(|p| std::fs::canonicalize(p).ok());
+    !real.is_some_and(|p| p.starts_with(root))
+}
+
+/// Writes a file that only this user can read.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = temp_beside(path, b"")?;
+    let write = || {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// Makes the folder (and those above it) for this user only. One that was there is closed to
 /// others too.
 pub fn private_dir(dir: &Path) -> io::Result<()> {

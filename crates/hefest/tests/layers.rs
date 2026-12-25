@@ -4,7 +4,8 @@
 //! domain    hefest-diff ← hefest-core ← hefest-editor          no I/O
 //! adapters  hefest-sys, hefest-fs, hefest-git, hefest-term,       the outside world, behind
 //!           hefest-store, hefest-brain, hefest-lsp,            domain types
-//!           hefest-update, hefest-agents, hefest-preview
+//!           hefest-update, hefest-agents, hefest-preview,
+//!           hefest-tracker
 //! ui        hefest-ui                                        domain (+ hefest-term's live grid,
 //!                                                            hefest-preview's pictures)
 //! root      hefest                                           wires everything
@@ -27,6 +28,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("hefest-preview", &["hefest-core", "hefest-sys"]),
     ("hefest-brain", &["hefest-core", "hefest-sys"]),
     ("hefest-lsp", &["hefest-core", "hefest-sys"]),
+    ("hefest-tracker", &["hefest-core", "hefest-sys"]),
     ("hefest-plugins", &["hefest-core", "hefest-sys"]),
     ("hefest-update", &["hefest-sys"]),
     // Starts agents in terminals and gives them the brain's notes.
@@ -70,6 +72,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "hefest-update",
             "hefest-agents",
             "hefest-preview",
+            "hefest-tracker",
             "hefest-ui",
         ],
     ),

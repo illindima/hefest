@@ -48,7 +48,12 @@ pub(super) fn render_prompt(
     let label_w = label.chars().count();
     let room = usize::from(inner.width).saturating_sub(label_w + 1).max(1);
     let skip = prompt.cursor.saturating_sub(room);
-    let shown: String = prompt.text.chars().skip(skip).take(room + 1).collect();
+    let shown = prompt.text.chars().skip(skip).take(room + 1);
+    let shown: String = if prompt.kind.secret() {
+        shown.map(|_| '*').collect()
+    } else {
+        shown.collect()
+    };
     Line::from(vec![
         Span::styled(label, theme.key_hint()),
         Span::styled(shown, theme.text().add_modifier(Modifier::BOLD)),
@@ -60,6 +65,19 @@ pub(super) fn render_prompt(
             "such as fix-login: starts at the main branch, in a folder of its own"
         }
         hefest_core::PromptKind::AddRepo => "a folder in a git repository",
+        hefest_core::PromptKind::NewTicket(source) => {
+            shells = format!("in {} ({})", source.name(), source.kind());
+            shells.as_str()
+        }
+        hefest_core::PromptKind::TicketSay(at) => {
+            shells = format!("on {} {}", at.ticket.key, at.ticket.title);
+            shells.as_str()
+        }
+        hefest_core::PromptKind::ConnectTracker => {
+            "Of Jira, Azure DevOps, GitHub, GitLab or Linear, as copied from the browser"
+        }
+        hefest_core::PromptKind::TrackerUser(_) => "Jira Cloud wants it beside the token",
+        hefest_core::PromptKind::TrackerToken(to) => to.service.token(),
         hefest_core::PromptKind::CloneUrl => "https://… or git@host:owner/repo.git",
         hefest_core::PromptKind::CloneDest { .. } => "The new folder; it must not exist yet",
         hefest_core::PromptKind::NewBranch => "Created from the current commit, then switched to",

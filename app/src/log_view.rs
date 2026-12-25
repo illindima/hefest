@@ -312,7 +312,7 @@ impl Render for LogView {
                     }))
                     .child(
                         button("all", "All branches", false, t)
-                            .when(!self.all, |d| d.bg(gpui::transparent_black()))
+                            .when(self.all, |d| d.bg(t.active))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.all = !this.all;
                                 this.reload(cx);

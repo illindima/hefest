@@ -224,7 +224,7 @@ impl Workspace {
                 Box::new(NewCopilot),
             ),
             row(
-                "file-big",
+                "file-text-big",
                 "Open a file",
                 "Type part of its name. main.rs:20 goes to line 20.",
                 Box::new(QuickOpen),
@@ -243,10 +243,16 @@ impl Workspace {
             ),
             changes,
             row(
-                "split-big",
+                "trees-big",
                 "Worktrees",
                 "Every branch at work in a folder of its own: what changed, and which agent is there.",
                 Box::new(Worktrees),
+            ),
+            row(
+                "tasks-big",
+                "Tasks",
+                "This project's own, and those of Jira, Azure DevOps, GitHub, GitLab and Linear.",
+                Box::new(ShowTasks),
             ),
             brain,
             setup,

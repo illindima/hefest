@@ -32,6 +32,8 @@ pub enum TreesReply {
     Made {
         path: PathBuf,
         agent: Option<String>,
+        /// What to type for the user once it listens.
+        ask: Option<String>,
     },
     Done(Result<String, String>),
 }
@@ -187,13 +189,10 @@ impl App {
                 self.refresh_tree_diffs(&changed);
                 true
             }
-            TreesReply::Made { path, agent } => {
+            TreesReply::Made { path, agent, ask } => {
                 self.look_at_trees();
                 match agent {
-                    Some(program) => self.dispatch(Action::AgentIn {
-                        program,
-                        folder: path,
-                    }),
+                    Some(program) => self.agent_with(program, path, ask),
                     None => {
                         self.set_status(format!("Made {}", path.display()), StatusLevel::Info);
                     }
@@ -223,7 +222,7 @@ impl App {
 
     /// Works in a repository, which has to be trusted: git runs its hooks when it checks out
     /// or merges.
-    fn in_repo(
+    pub(super) fn in_repo(
         &mut self,
         root: PathBuf,
         work: impl FnOnce(&Repo) -> Result<TreesReply, GitError> + Send + 'static,
@@ -245,18 +244,27 @@ impl App {
         });
     }
 
-    fn choose_agent(&mut self, title: String, action: impl Fn(Option<String>) -> Action) {
+    /// The programs of the agents there are, and what they are called.
+    pub(super) fn agent_programs(&self) -> Vec<(String, String)> {
         let custom = self.state.config.agents.custom.keys().cloned();
         let names = ["claude".to_string(), "copilot".to_string()];
-        let mut items: Vec<Choice> = names
+        let titled = |name: String| {
+            let title = match name.as_str() {
+                "claude" => "Claude Code".into(),
+                "copilot" => "Copilot CLI".into(),
+                other => other.into(),
+            };
+            (name, title)
+        };
+        names.into_iter().chain(custom).map(titled).collect()
+    }
+
+    fn choose_agent(&mut self, title: String, action: impl Fn(Option<String>) -> Action) {
+        let mut items: Vec<Choice> = self
+            .agent_programs()
             .into_iter()
-            .chain(custom)
-            .map(|name| Choice {
-                title: match name.as_str() {
-                    "claude" => "Claude Code".into(),
-                    "copilot" => "Copilot CLI".into(),
-                    other => other.into(),
-                },
+            .map(|(name, title)| Choice {
+                title,
                 detail: "starts there".into(),
                 action: action(Some(name)),
             })
@@ -272,17 +280,14 @@ impl App {
         self.dispatch(Action::Choose(Choose::new(title, items)));
     }
 
-    fn confirm(&mut self, title: String, about: String, yes: &str, command: TreeCommand) {
+    pub(super) fn confirm(&mut self, title: String, about: String, yes: &str, action: Action) {
         let choice = |title: &str, action| Choice {
             title: title.into(),
             detail: String::new(),
             action,
         };
         // First the one that a key pressed by accident may take.
-        let items = vec![
-            choice("Cancel", Action::CloseChoose),
-            choice(yes, Action::Tree(command)),
-        ];
+        let items = vec![choice("Cancel", Action::CloseChoose), choice(yes, action)];
         let mut choose = Choose::new(title, items).careful();
         choose.about = vec![about, String::new()];
         self.dispatch(Action::Choose(choose));
@@ -361,7 +366,11 @@ impl App {
                         let kept = trust::keep(&file, &path, true);
                         kept.map_err(|e| GitError::Io(e.to_string()))?;
                     }
-                    Ok(TreesReply::Made { path, agent })
+                    Ok(TreesReply::Made {
+                        path,
+                        agent,
+                        ask: None,
+                    })
                 });
             }
             TreeCommand::Merge { root, path } => self.in_repo(root, move |repo| {
@@ -394,7 +403,7 @@ impl App {
                 s.ahead
             ),
             "Merge",
-            TreeCommand::Merge { root, path },
+            Action::Tree(TreeCommand::Merge { root, path }),
         );
     }
 
@@ -429,7 +438,7 @@ impl App {
             format!("Remove the worktree {}?", s.name()),
             about,
             "Remove",
-            TreeCommand::Remove { root, path, force },
+            Action::Tree(TreeCommand::Remove { root, path, force }),
         );
     }
 

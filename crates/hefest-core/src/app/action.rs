@@ -1,13 +1,16 @@
 //! Actions (the only way to change state) and effects (side effects for the app to run).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::app::choose::Choose;
 use crate::app::state::StatusLevel;
+use crate::config::{Connection, Source};
 use crate::model::find::FindRequest;
 use crate::model::key::Key;
 use crate::model::layout::{Axis, Dir, LayoutSnapshot, PaneId, PaneKind};
 use crate::model::task::{Task, What};
+use crate::model::ticket::{Move, Ticket};
 use crate::{DiffTarget, GitSummary, PromptKind};
 
 /// Whether the programs a folder's setup names are started.
@@ -185,6 +188,9 @@ pub enum Action {
     /// Shows every worktree of the repositories the user works with.
     OpenWorktrees,
     Tree(TreeCommand),
+    /// Shows what there is to do.
+    OpenTickets,
+    Ticket(TicketCommand),
     /// Sends the focused pane's selection (or file and line) to an agent pane.
     AttachToAgent,
     /// Shows the brain pane.
@@ -321,6 +327,7 @@ pub enum Effect {
     },
     ForgetPast(String),
     Tree(TreeCommand),
+    Ticket(TicketCommand),
     CreateBrain,
     /// An agent wants you while you look elsewhere: tell the outer terminal (bell and a
     /// desktop notification where supported).
@@ -401,6 +408,40 @@ pub enum TreeCommand {
         /// Also what is nowhere else.
         force: bool,
     },
+}
+
+/// A ticket and where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketAt {
+    pub source: Source,
+    pub ticket: Box<Ticket>,
+}
+
+/// What the view of the tickets asks for. Those that ask lead to the ones that do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TicketCommand {
+    /// Reads all sources again.
+    Refresh,
+    /// Reads everything about one.
+    Read(TicketAt),
+    AskMove(TicketAt),
+    Move(TicketAt, Move),
+    /// Asks who works on it, and where.
+    AskStart(TicketAt),
+    Start {
+        at: TicketAt,
+        /// None: only the worktree.
+        agent: Option<String>,
+        /// In a new worktree, on a branch of its own.
+        apart: bool,
+    },
+    /// Shows its page in the browser, or its file.
+    Show(TicketAt),
+    AskRemove(TicketAt),
+    Remove(TicketAt),
+    /// Takes a tracker off, with its token.
+    AskDrop(Arc<Connection>),
+    Drop(Arc<Connection>),
 }
 
 /// Git commands from the palette or a key; the app runs them.

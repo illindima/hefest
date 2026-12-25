@@ -115,6 +115,7 @@ pub(super) fn short_label(cmd: &hefest_core::Command) -> String {
         "agents.next" => "next waiting",
         "agents.history" => "past sessions",
         "agent.leave" => "to background",
+        "tasks.open" => "tasks",
         "terminal.new" => "terminal",
         "git.open" => "git",
         "worktrees.open" => "worktrees",

@@ -18,6 +18,7 @@ mod editor_view;
 mod files;
 mod find;
 mod git;
+mod icons;
 mod input;
 mod kept;
 mod keys;
@@ -40,6 +41,7 @@ mod sizes;
 mod tasks;
 mod terminal_view;
 mod theme;
+mod tickets;
 mod tree;
 mod ui;
 mod updates;
@@ -63,24 +65,7 @@ struct Icons;
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        macro_rules! icons {
-            ($($name:literal)*) => {
-                match path {
-                    $($name => Some(include_bytes!(concat!("../assets/", $name, ".svg")).as_slice()),)*
-                    _ => None,
-                }
-            };
-        }
-        let icon = icons!(
-            "play" "play-big" "right" "down" "close" "plus" "file" "terminal" "sidebar" "branch" "search" "folder"
-            "files" "agent" "copilot" "brain" "more" "check" "minus" "undo" "refresh" "up" "pull"
-            "history" "split" "error" "warning" "note" "edit" "trash" "copy" "globe" "command"
-            "zoom" "eye" "eye-small" "commit" "comment" "fold" "pin" "keyboard" "file-text" "file-code" "file-image"
-            "folder-big" "search-big" "commit-big" "agent-big" "brain-big" "warning-big"
-            "history-big" "terminal-big" "copilot-big" "file-big" "split-big" "pull-big"
-            "command-big" "sliders" "sliders-big" "branch-big" "plus-small" "minus-small" "close-small" "down-small" "up-small" "pull-small" "undo-small" "more-small" "refresh-small" "fold-small" "unfold-small" "left-small" "right-small" "copy-small" "edit-small" "pin-small" "split-small" "zoom-small" "folder-small" "agent-small" "copilot-small"
-        );
-        Ok(icon.map(Cow::Borrowed))
+        Ok(icons::drawing(path).map(Cow::Borrowed))
     }
 
     fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {

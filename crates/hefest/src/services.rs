@@ -117,6 +117,7 @@ pub enum AppMsg {
     /// For the repository with this number.
     Git(u64, crate::app::git::GitReply),
     Trees(crate::app::trees::TreesReply),
+    Tickets(crate::app::tickets::TicketsReply),
     /// Recently opened workspaces were read from disk.
     Recent(Vec<PathBuf>),
     /// A newer Hefest release is out.

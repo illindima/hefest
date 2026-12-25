@@ -105,6 +105,9 @@ commands! {
     "terminal.clear", "Terminal: clear screen and scrollback" => Action::PaneCommand(PaneCommand::Clear);
     "agents.open", "Agents: overview (every agent and what it is doing)" => Action::OpenAgents;
     "worktrees.open", "Worktrees: what changed in each, and who works there" => Action::OpenWorktrees;
+    "tasks.open", "Tasks: what there is to do, here and in your trackers" => Action::OpenTickets;
+    "tasks.connect", "Tasks: connect a tracker (Jira, Azure DevOps, GitHub, GitLab, Linear)…" =>
+        Action::OpenPrompt { kind: PromptKind::ConnectTracker, text: String::new() };
     "agents.next", "Agents: go to the next one that needs you" => Action::NextWaiting;
     "agents.history", "Agents: continue a past conversation…" => Action::OpenHistory;
     "agent.leave", "Agent: close its pane, leave it running in the background" => Action::LeaveAgent(None);

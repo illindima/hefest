@@ -25,6 +25,7 @@ hefest-agents.workspace = true
 hefest-preview.workspace = true
 hefest-lsp.workspace = true
 hefest-plugins.workspace = true
+hefest-tracker.workspace = true
 hefest-update.workspace = true
 arboard.workspace = true
 dunce.workspace = true

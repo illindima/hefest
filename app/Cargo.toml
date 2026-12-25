@@ -4,7 +4,7 @@
 
 [package]
 name = "hefest-app"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
@@ -25,6 +25,7 @@ hefest-plugins = { path = "../crates/hefest-plugins" }
 hefest-preview = { path = "../crates/hefest-preview" }
 hefest-sys = { path = "../crates/hefest-sys" }
 hefest-term = { path = "../crates/hefest-term" }
+hefest-tracker = { path = "../crates/hefest-tracker" }
 hefest-update = { path = "../crates/hefest-update" }
 anyhow = "1"
 dunce = "1"

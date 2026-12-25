@@ -74,6 +74,7 @@ impl App {
             AppMsg::AgentStopped { name, result } => self.agent_stopped(&name, result),
             AppMsg::Git(id, reply) => self.on_git(id, reply),
             AppMsg::Trees(reply) => return self.on_trees(reply),
+            AppMsg::Tickets(reply) => return self.on_tickets(reply),
             AppMsg::NewRelease(version) => self.dispatch(Action::NewRelease(version)),
             AppMsg::Recent(list) => {
                 // Keep what was remembered meanwhile in front.

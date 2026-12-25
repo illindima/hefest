@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::clock::today;
 use crate::note::{Kind, Note, Scope, slug};
 use crate::secrets;
-use hefest_sys::files;
+use hefest_sys::files::{self, leaves};
 
 /// The folders of each scope, for one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,18 +72,6 @@ pub fn project_key(workspace: &Path) -> String {
 
 /// Larger notes are not read.
 const MAX_NOTE: u64 = 1024 * 1024;
-
-/// Whether `path` leads to a place outside `workspace`, or cannot be followed. A project comes
-/// from someone else: a link in it must not reach the user's own files.
-fn leaves(workspace: &Path, path: &Path) -> bool {
-    let Ok(root) = std::fs::canonicalize(workspace) else {
-        return true;
-    };
-    // What is not there yet goes where its folder is.
-    let there = path.ancestors().find(|p| p.symlink_metadata().is_ok());
-    let real = there.and_then(|p| std::fs::canonicalize(p).ok());
-    !real.is_some_and(|p| p.starts_with(root))
-}
 
 /// The workspace of a project's brain folder.
 fn workspace_of(brain: &Path) -> Option<&Path> {

@@ -22,6 +22,7 @@ use crate::platform::{MAC, TERMINAL_KEY};
 use crate::preview::PreviewView;
 use crate::terminal_view::TerminalView;
 use crate::theme::Theme;
+use crate::tickets::TicketView;
 use crate::ui::{icon, icon_button, popup, tip};
 use crate::workspace::Workspace;
 
@@ -48,6 +49,7 @@ pub enum Item {
     Log(Entity<LogView>),
     Board(Entity<BoardView>),
     Preview(Entity<PreviewView>),
+    Ticket(Entity<TicketView>),
 }
 
 impl Item {
@@ -59,6 +61,7 @@ impl Item {
             Item::Log(v) => v.focus_handle(cx),
             Item::Board(v) => v.focus_handle(cx),
             Item::Preview(v) => v.focus_handle(cx),
+            Item::Ticket(v) => v.focus_handle(cx),
         }
     }
 
@@ -70,6 +73,7 @@ impl Item {
             Item::Log(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Board(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Preview(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
+            Item::Ticket(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
         }
     }
 
@@ -81,6 +85,7 @@ impl Item {
             Item::Log(v) => v.clone().into_any_element(),
             Item::Board(v) => v.clone().into_any_element(),
             Item::Preview(v) => v.clone().into_any_element(),
+            Item::Ticket(v) => v.clone().into_any_element(),
         }
     }
 }
@@ -587,7 +592,15 @@ impl Workspace {
                 };
                 (mark("history"), name, false)
             }
-            Item::Board(_) => (mark("split"), "Worktrees".into(), false),
+            Item::Board(_) => (mark("trees"), "Worktrees".into(), false),
+            Item::Ticket(v) => {
+                let ticket = &v.read(cx).at.ticket;
+                (
+                    mark(crate::tickets::sign(ticket.stage)),
+                    crate::tickets::tab(ticket),
+                    false,
+                )
+            }
             Item::Preview(p) => {
                 let p = p.read(cx);
                 let name = p.path().file_name().unwrap_or_default().to_string_lossy();

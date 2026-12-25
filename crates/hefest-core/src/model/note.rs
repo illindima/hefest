@@ -319,14 +319,14 @@ impl FileLink {
     }
 }
 
-fn ensure_newline(mut s: String) -> String {
+pub(super) fn ensure_newline(mut s: String) -> String {
     if !s.ends_with('\n') {
         s.push('\n');
     }
     s
 }
 
-fn split_front_matter(text: &str) -> (&str, &str) {
+pub(super) fn split_front_matter(text: &str) -> (&str, &str) {
     let t = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Some(rest) = t
         .strip_prefix("---\n")
@@ -346,13 +346,13 @@ fn split_front_matter(text: &str) -> (&str, &str) {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Value {
+pub(super) enum Value {
     One(String),
     Many(Vec<String>),
 }
 
 /// `key: value`, `key: [a, b]`, and `key:` followed by `- item` lines.
-fn parse_yaml(front: &str) -> Vec<(String, Value)> {
+pub(super) fn parse_yaml(front: &str) -> Vec<(String, Value)> {
     let mut out: Vec<(String, Value)> = Vec::new();
     for line in front.lines() {
         let trimmed = line.trim();
@@ -427,7 +427,7 @@ fn unquote(s: &str) -> String {
     s.to_string()
 }
 
-fn yaml_scalar(s: &str) -> String {
+pub(super) fn yaml_scalar(s: &str) -> String {
     let plain = !s.is_empty()
         && !s.starts_with(|c: char| "[]{}#&*!|>'\"%@`-?:,".contains(c) || c.is_whitespace())
         && !s.ends_with(char::is_whitespace)
@@ -446,7 +446,7 @@ fn yaml_scalar(s: &str) -> String {
     }
 }
 
-fn yaml_list(items: &[String]) -> String {
+pub(super) fn yaml_list(items: &[String]) -> String {
     let parts: Vec<String> = items
         .iter()
         .map(|i| {

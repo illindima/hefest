@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::app::action::TicketAt;
+use crate::config::{Connection, Source};
 use crate::model::key::{Key, KeyCode};
 
 /// What a prompt's answer is for.
@@ -22,6 +24,14 @@ pub enum PromptKind {
     },
     /// A repository to show with its worktrees.
     AddRepo,
+    /// The title of a new ticket.
+    NewTicket(Source),
+    /// What to say about a ticket.
+    TicketSay(TicketAt),
+    /// The address of a tracker's project, then whose account it is, then the token.
+    ConnectTracker,
+    TrackerUser(Box<Connection>),
+    TrackerToken(Box<Connection>),
     /// Which shell a new terminal runs.
     TerminalShell,
     /// Which agent a new agent pane runs.
@@ -53,6 +63,11 @@ impl PromptKind {
             PromptKind::AddFolder => "Add folder to the workplace",
             PromptKind::NewTree { .. } => "Branch for the new worktree",
             PromptKind::AddRepo => "Add repository: folder",
+            PromptKind::NewTicket(_) => "New task",
+            PromptKind::TicketSay(_) => "Comment",
+            PromptKind::ConnectTracker => "Connect a tracker: address of the project",
+            PromptKind::TrackerUser(_) => "Your account there (email address)",
+            PromptKind::TrackerToken(_) => "Token",
             PromptKind::TerminalShell => "New terminal with shell",
             PromptKind::AgentName => "New agent",
             PromptKind::NewFile => "New file (end with / for a folder)",
@@ -60,6 +75,11 @@ impl PromptKind {
             PromptKind::CopyPath { .. } => "Copy to",
             PromptKind::DeletePath { .. } => "Delete for good? y / n",
         }
+    }
+
+    /// Whether the answer is not for the eyes of others.
+    pub fn secret(&self) -> bool {
+        matches!(self, PromptKind::TrackerToken(_))
     }
 
     /// Whether an empty answer is allowed.

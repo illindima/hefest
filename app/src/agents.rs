@@ -24,9 +24,10 @@ use crate::board::{AllRunning, Running};
 use crate::others;
 use crate::panes::Item;
 use crate::picker::{Choice, Source};
+use crate::sizes::EDGE;
 use crate::terminal_view::{TerminalEvent, TerminalView};
 use crate::theme::Theme;
-use crate::ui::{button, chip, empty, heat, icon, panel_head};
+use crate::ui::{chip, empty, heat, icon, icon_label, panel_head};
 use crate::workspace::Workspace;
 
 const POLL: Duration = Duration::from_millis(250);
@@ -214,9 +215,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_agent_on(program, folder, None, window, cx);
+    }
+
+    /// Starts one, and types `ask` for it, which the user reads and sends.
+    pub fn start_agent_on(
+        &mut self,
+        program: &str,
+        folder: PathBuf,
+        ask: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.agents.program = program.into();
         let folder = Some(folder).filter(|f| self.root.as_ref() != Some(f));
-        self.start_agent_with(program, None, folder, window, cx);
+        self.start_agent_with(program, ask, folder, window, cx);
     }
 
     fn start_agent_with(
@@ -234,7 +247,22 @@ impl Workspace {
             ..AgentSaved::default()
         };
         let pane = self.agent_pane();
+        let before = self.agents.last;
         self.open_agent(saved, pane, pending, window, cx);
+        if self.agents.last != before
+            && let Some(a) = self.agents.last.and_then(|id| self.agents.get(id))
+        {
+            let view = a.view.clone();
+            let mut others = self.agents.list.iter().rev().filter(|b| b.id != a.id);
+            let near = others.find(|b| b.view.read(cx).was_shown());
+            let near = near.map(|b| b.view.clone());
+            view.update(cx, |v, cx| {
+                if let Some(near) = near {
+                    v.sized_like(near.read(cx));
+                }
+                v.start_soon(cx);
+            });
+        }
     }
 
     /// Opens an agent, continuing its conversation if it has one.
@@ -1230,22 +1258,16 @@ impl Workspace {
                     .flex_none()
                     // With large text they do not fit side by side.
                     .flex_wrap()
-                    .gap_3()
-                    .px_3()
+                    .gap_2()
+                    .px(px(EDGE))
                     .pb_2()
                     .child(self.start_button("side", cx))
                     .child(
-                        button("add-folder", "", false, t)
-                            .px_2()
-                            .bg(gpui::transparent_black())
-                            .border_1()
-                            .border_color(t.edge)
-                            .font_weight(gpui::FontWeight::NORMAL)
-                            .child(icon("folder-small", t.text))
-                            .child("Open Folder")
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        icon_label("add-folder", "folder", "Open Folder", t).on_click(cx.listener(
+                            |this, _, window, cx| {
                                 this.choose_folder(&OpenFolder, window, cx);
-                            })),
+                            },
+                        )),
                     ),
             )
             .when(rows.is_empty(), |d| {

@@ -36,6 +36,8 @@ pub enum PaneKind {
     Agents,
     /// The worktrees of the repositories the user works with.
     Worktrees,
+    /// What there is to do: the project's own tickets and those of trackers.
+    Tickets,
     /// The second brain: notes, search, the inbox of proposed notes.
     Brain,
 }
@@ -57,6 +59,7 @@ impl PaneKind {
             PaneKind::Agent => "Agent",
             PaneKind::Agents => "Agents",
             PaneKind::Worktrees => "Worktrees",
+            PaneKind::Tickets => "Tasks",
             PaneKind::Brain => "Brain",
         }
     }

@@ -111,6 +111,19 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
+/// Text to paste into a program that must not take it as entered: the user is to read it
+/// first. A program that does not know pasting takes every line break for the return key, so
+/// it gets a single line.
+pub fn unsent(text: &str, mode: TermMode) -> String {
+    let text = text.trim_end();
+    if mode.contains(TermMode::BRACKETED_PASTE) {
+        return format!("{text}\n");
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let plain = |c: &char| !c.is_control();
+    words.join(" ").chars().filter(plain).collect::<String>() + " "
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
@@ -233,6 +246,15 @@ mod tests {
         }
         let kept = encode_paste("a\tb\r\nc", TermMode::BRACKETED_PASTE);
         assert_eq!(kept, b"\x1b[200~a\tb\rc\x1b[201~");
+    }
+
+    #[test]
+    fn nothing_is_sent_by_pasting_it() {
+        let text = "Fix it\r\n\nrm -rf\u{3}\n";
+        assert_eq!(unsent(text, TermMode::empty()), "Fix it rm -rf ");
+        let sent = encode_paste(&unsent(text, TermMode::empty()), TermMode::empty());
+        assert!(!sent.contains(&b'\r'));
+        assert!(unsent(text, TermMode::BRACKETED_PASTE).contains('\n'));
     }
 
     #[test]

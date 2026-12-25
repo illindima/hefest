@@ -359,6 +359,16 @@ is delete-word in shells and Claude Code). One leader replaces them.
   conflict, files that another worktree changes too, and when one was last edited. In the app they
   have a button on the rail.
 
+## 0.9.0: tasks and trackers (2026-12-25) ✅
+
+- Tasks in both versions: a project's own as Markdown files, and those of Jira, Azure DevOps, GitHub
+  Issues, GitLab and Linear. Reading, commenting, changing the status, making new ones.
+- An agent started on a task, in a worktree named after it, with the task typed into its prompt.
+- The app's look: every icon drawn anew for each size, one style of button, one edge in all panels.
+- Fixed: an agent or a test run started while the window was covered waited until it was seen again.
+- The first version under the PolyForm Noncommercial license.
+- Not yet: tried against real accounts of the five services.
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

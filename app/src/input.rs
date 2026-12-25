@@ -40,6 +40,8 @@ pub struct Input {
     scroll: Pixels,
     focus: FocusHandle,
     pub theme: Theme,
+    /// Shows dots, and is not copied.
+    pub secret: bool,
     /// Points larger than other text.
     pub larger: f32,
 }
@@ -74,6 +76,7 @@ impl Input {
             scroll: px(0.),
             focus: cx.focus_handle(),
             theme,
+            secret: false,
             larger: 0.,
         }
     }
@@ -277,7 +280,7 @@ impl Input {
 
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
         let at = self.range();
-        if !at.is_empty() {
+        if !at.is_empty() && !self.secret {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[at.clone()].to_string()));
             if cut {
                 self.replace(at, "", cx);
@@ -316,6 +319,9 @@ impl Input {
         let empty = self.text.is_empty();
         let shown: SharedString = if empty {
             self.placeholder.clone()
+        } else if self.secret {
+            // One for each byte, so that places in the text stay the same.
+            "*".repeat(self.text.len()).into()
         } else {
             self.text.clone().into()
         };
@@ -429,7 +435,9 @@ impl Input {
             }
             let mut y = origin.y;
             for (_, line) in &self.lines {
-                let at = point(origin.x, y);
+                // The caret stands before the placeholder, not in it.
+                let after = if self.text.is_empty() { px(2.) } else { px(0.) };
+                let at = point(origin.x + after, y);
                 let _ = line.paint(
                     at,
                     px(self.theme.size.line),
@@ -676,6 +684,14 @@ mod tests {
         assert_eq!(text(cx), "fix ahe ");
         cx.simulate_keystrokes("cmd-a delete");
         assert_eq!(text(cx), "");
+        // A token stays in its field.
+        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+        input.update(cx, |i, _| i.secret = true);
+        cx.simulate_input("token-1");
+        cx.simulate_keystrokes("cmd-a cmd-c cmd-x");
+        assert_eq!(text(cx), "token-1");
+        let kept = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(kept.as_deref(), Some("before"));
     }
 
     #[gpui::test]

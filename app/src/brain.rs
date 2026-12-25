@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, MouseButton,
-    MouseDownEvent, SharedString, Subscription, Window, div, prelude::*, px,
+    MouseDownEvent, Subscription, Window, div, prelude::*, px,
 };
 use hefest_brain::store::{self, Dirs};
 use hefest_brain::{Brain, Embedder, Query};
@@ -17,8 +17,9 @@ use hefest_sys::Paths;
 use crate::input::{Input, InputEvent, field};
 use crate::panes::Item;
 use crate::picker::Choice;
+use crate::sizes::{EDGE, INSET, ROUND};
 use crate::theme::Theme;
-use crate::ui::{button, chip, empty, icon, icon_button, tip};
+use crate::ui::{button, chip, empty, icon, icon_button, section_head, tip};
 use crate::workspace::Workspace;
 
 /// Notes drawn at once; searching finds the others.
@@ -413,8 +414,8 @@ impl Workspace {
             .flex_none()
             .justify_center()
             .h(px(t.size.tall_row))
-            .px_2()
-            .rounded_md()
+            .px(px(INSET))
+            .rounded(px(ROUND))
             .hover(|d| d.bg(t.hover))
             .active(|d| d.bg(t.active))
             .child(
@@ -494,33 +495,12 @@ impl Workspace {
             }
         });
         let folded = b.folded.contains(&scope);
-        let head = div()
-            .id(SharedString::from(name))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .h(px(t.size.row + 4.))
-            .pl_1()
-            .rounded_md()
-            .hover(|d| d.bg(t.hover))
-            .child(icon(if folded { "right" } else { "down" }, t.dim))
-            .child(icon(image, t.dim))
-            .child(
-                div()
-                    .flex_none()
-                    .ml_0p5()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(name),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .ml_1()
-                    .text_size(px(t.size.small))
-                    .text_color(t.dim)
-                    .when(exists, |d| d.child(of.len().to_string())),
-            )
+        let count = if exists {
+            of.len().to_string()
+        } else {
+            String::new()
+        };
+        let head = section_head(name, folded, image, name, count, t)
             .tooltip(tip(about, &place.unwrap_or_default(), t))
             .when(exists && scope != Scope::Inbox, |d| {
                 let what = if scope == Scope::Repo {
@@ -551,7 +531,7 @@ impl Workspace {
         }
         let say = |text: &'static str| {
             div()
-                .px_2()
+                .px(px(INSET))
                 .pt_1()
                 .pb_2()
                 .text_color(t.dim)
@@ -572,7 +552,7 @@ impl Workspace {
                 rows.push(
                     div()
                         .flex()
-                        .px_2()
+                        .px(px(INSET))
                         .pb_2()
                         .child(
                             button("create-brain", "Create project brain", true, t)
@@ -594,7 +574,7 @@ impl Workspace {
                 }
                 if rest > 0 {
                     let text = format!("{rest} more. Search to find them.");
-                    rows.push(empty(text, t).px_2().into_any_element());
+                    rows.push(empty(text, t).px(px(INSET)).into_any_element());
                 }
             }
         }
@@ -625,7 +605,7 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .px_2()
+                    .px(px(EDGE))
                     .pb_2()
                     .child(field(&b.input, window, t, cx)),
             )
@@ -637,7 +617,7 @@ impl Workspace {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .px_2()
+                    .px(px(EDGE - INSET))
                     .overflow_y_scroll()
                     .children(sections),
             )

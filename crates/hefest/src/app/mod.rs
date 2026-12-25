@@ -38,6 +38,7 @@ mod tasks;
 mod term;
 #[cfg(test)]
 mod tests;
+pub mod tickets;
 pub mod trees;
 use git::GitService;
 
@@ -114,6 +115,7 @@ pub struct App {
     /// Where it is kept which folders are open together (none in tests).
     workplaces_file: Option<PathBuf>,
     trees: trees::TreesState,
+    tickets: tickets::TicketsState,
     previews: preview::Previews,
     /// The session database and the current session.
     sessions: session::Sessions,
@@ -190,6 +192,7 @@ impl App {
             trust_asked: HashSet::new(),
             workplaces_file: None,
             trees: trees::TreesState::default(),
+            tickets: tickets::TicketsState::default(),
             previews: Default::default(),
             shells: None,
             lsp: lsp::Lsp::default(),

@@ -1344,6 +1344,11 @@ impl App {
             PromptKind::AgentName => self.new_agent_named(text),
             PromptKind::NewTree { root } => self.new_tree(root, text),
             PromptKind::AddRepo => self.add_repo(&text),
+            kind @ (PromptKind::NewTicket(_)
+            | PromptKind::TicketSay(_)
+            | PromptKind::ConnectTracker
+            | PromptKind::TrackerUser(_)
+            | PromptKind::TrackerToken(_)) => self.ticket_answer(kind, text),
             kind @ (PromptKind::OpenFolder | PromptKind::AddFolder) => {
                 let path = self.index.root().join(expand_home(&text));
                 match dunce::canonicalize(&path) {

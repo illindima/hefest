@@ -142,6 +142,7 @@ impl Workspace {
         }
         self.search.set_theme(theme, cx);
         self.brain.set_theme(theme, cx);
+        self.tickets.set_theme(theme, cx);
         if let Some((picker, ..)) = &self.picker {
             picker.update(cx, |p, cx| p.set_theme(theme, cx));
         }

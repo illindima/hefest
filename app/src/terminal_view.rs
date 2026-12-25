@@ -71,6 +71,9 @@ pub fn shell(profile: Option<ShellProfile>, cwd: PathBuf) -> Spawn {
     }
 }
 
+/// By then a terminal is drawn, if its window is.
+const DRAWN: Duration = Duration::from_millis(500);
+
 struct Frame {
     behind: Vec<(Bounds<Pixels>, Hsla)>,
     text: Vec<(Point<Pixels>, ShapedLine)>,
@@ -107,6 +110,8 @@ pub struct TerminalView {
     composing: String,
     caret: Bounds<Pixels>,
     ended: bool,
+    /// Starts without having been shown.
+    unseen: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,7 +168,56 @@ impl TerminalView {
             composing: String::new(),
             caret: Bounds::default(),
             ended: false,
+            unseen: false,
         }
+    }
+
+    /// Starts it soon, shown or not: a window that is covered or minimised is not drawn, and
+    /// what the user started must not wait for that.
+    pub fn start_soon(&mut self, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(DRAWN);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.unseen = true;
+                if this.ask == Some(Ask::WhenShown) {
+                    this.ask = Some(Ask::Asked);
+                    cx.emit(TerminalEvent::Begin);
+                }
+                this.start_unseen();
+            });
+        })
+        .detach();
+    }
+
+    /// The size to start with if it is not shown: that of one in the same place.
+    pub fn sized_like(&mut self, other: &Self) {
+        (self.bounds, self.cell) = (other.bounds, other.cell);
+    }
+
+    pub fn was_shown(&self) -> bool {
+        self.bounds.size.width > px(2. * PAD)
+    }
+
+    fn start_unseen(&mut self) {
+        if self.unseen && self.ask.is_none() && !self.started() {
+            let (cols, rows) = if self.was_shown() {
+                self.cells()
+            } else {
+                (100, 30)
+            };
+            self.start(cols, rows);
+        }
+    }
+
+    /// Columns and rows that fit into its bounds.
+    fn cells(&self) -> (u16, u16) {
+        let fit = |all: Pixels, one: f32| (f32::from(all) - 2. * PAD) / one;
+        let size = self.bounds.size;
+        (
+            fit(size.width, self.cell.width).max(2.) as u16,
+            fit(size.height, self.cell.height).max(1.) as u16,
+        )
     }
 
     /// Types `line` and enter once the program is up.
@@ -204,6 +258,7 @@ impl TerminalView {
         self.restart(spawn, cx);
         self.open = open;
         self.ask = None;
+        self.start_unseen();
     }
 
     /// The user is done with what runs in it.
@@ -389,13 +444,12 @@ impl TerminalView {
         }
     }
 
-    /// Adds a line to a prompt. Without bracketed paste a line break would send it.
+    /// Types text into a prompt, for the user to send.
     pub fn add_line(&mut self, text: &str, cx: &mut Context<Self>) {
-        let end = match &self.term {
-            Some(t) if t.mode().contains(TermMode::BRACKETED_PASTE) => "\n",
-            _ => " ",
-        };
-        self.paste_text(&format!("{}{end}", text.trim_end()), cx);
+        if let Some(term) = &self.term {
+            let text = hefest_term::unsent(text, term.mode());
+            self.paste_text(&text, cx);
+        }
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -628,8 +682,8 @@ impl TerminalView {
             (tall * 1.12).ceil().max(1.),
         );
         self.bounds = bounds;
-        let cols = ((f32::from(bounds.size.width) - 2. * PAD) / self.cell.width).max(2.) as u16;
-        let rows = ((f32::from(bounds.size.height) - 2. * PAD) / self.cell.height).max(1.) as u16;
+        self.unseen = false;
+        let (cols, rows) = self.cells();
         match &mut self.term {
             Some(t) => t.resize(cols, rows),
             None if self.ask == Some(Ask::WhenShown) => {
@@ -1035,7 +1089,53 @@ impl Render for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::block;
+    #![allow(clippy::unwrap_used)]
+    use gpui::{AppContext as _, TestAppContext};
+    use hefest_term::Spawn;
+
+    use super::{DRAWN, TerminalEvent, TerminalView, block};
+    use crate::theme::Theme;
+
+    fn view(cx: &mut TestAppContext) -> gpui::Entity<TerminalView> {
+        let spawn = Spawn {
+            name: "none".into(),
+            // That it was tried shows. A real one has threads, which these tests cannot have.
+            program: std::env::temp_dir().join("hefest-no-such-program"),
+            args: vec![],
+            cwd: std::env::temp_dir(),
+            env: vec![],
+        };
+        cx.new(|cx| TerminalView::new(spawn, Theme::dark(), cx))
+    }
+
+    #[gpui::test]
+    fn what_the_user_started_does_not_wait_to_be_drawn(cx: &mut TestAppContext) {
+        let (lazy, soon, asks) = (view(cx), view(cx), view(cx));
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        cx.update(|cx| {
+            soon.update(cx, |v, cx| v.start_soon(cx));
+            asks.update(cx, |v, cx| {
+                v.wait();
+                v.start_soon(cx);
+            });
+            cx.subscribe(&asks, move |view, event, cx| {
+                if matches!(event, TerminalEvent::Begin) {
+                    count.set(count.get() + 1);
+                    view.update(cx, |v, cx| v.begin(v.spawn.clone(), None, cx));
+                }
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| soon.read(cx).started() || asks.read(cx).started()));
+        cx.executor().advance_clock(DRAWN * 2);
+        cx.run_until_parked();
+        assert!(cx.read(|cx| soon.read(cx).started() && asks.read(cx).started()));
+        assert!(!cx.read(|cx| lazy.read(cx).started()));
+        assert_eq!(asked.get(), 1);
+        assert!(cx.read(|cx| soon.read(cx).error.is_some()));
+    }
 
     #[test]
     fn block_characters_cover_the_right_part_of_the_cell() {

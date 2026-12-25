@@ -13,6 +13,7 @@ mod preview;
 mod scratch;
 mod search;
 mod terminal;
+mod tickets;
 mod welcome;
 mod worktrees;
 
@@ -29,6 +30,7 @@ pub use preview::{Doc as PreviewDoc, Go, PreviewPane};
 pub use scratch::ScratchPane;
 pub use search::SearchPane;
 pub use terminal::TerminalPane;
+pub use tickets::{TicketPage, TicketsPane};
 pub use welcome::WelcomePane;
 pub use worktrees::{RepoView, WorktreesPane};
 

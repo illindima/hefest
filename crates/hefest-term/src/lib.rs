@@ -9,5 +9,5 @@ pub mod replay;
 pub mod terminal;
 
 pub use alacritty_terminal;
-pub use input::{MouseButton, MouseReport, encode_key, encode_mouse, encode_paste};
+pub use input::{MouseButton, MouseReport, encode_key, encode_mouse, encode_paste, unsent};
 pub use terminal::{Events, Exit, Listener, Spawn, TermEvent, Terminal, detached, feed};

@@ -133,11 +133,13 @@ impl Workspace {
             view.update(cx, |v, cx| {
                 v.task = Some(task.title);
                 v.run_instead(task.command, cx);
+                v.start_soon(cx);
             });
             return;
         }
         let folder = task.folder.unwrap_or_else(|| self.home());
         let view = self.setup_terminal("", Some(task.command), folder, window, cx);
+        view.update(cx, |v, cx| v.start_soon(cx));
         view.update(cx, |v, _| v.task = Some(task.title));
         self.started.terminals.push((task.slot, view));
     }

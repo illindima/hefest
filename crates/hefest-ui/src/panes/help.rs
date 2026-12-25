@@ -61,6 +61,10 @@ const SECTIONS: &[(&str, &[Row])] = &[
                 &["worktrees.open"],
                 "Worktrees: what changed in each, who works there",
             ),
+            (
+                &["tasks.open"],
+                "Tasks: what there is to do, here and in your trackers",
+            ),
             (&["brain.open"], "Brain: notes and search"),
             (&["help.open"], "This help"),
             (&["app.quit"], "Quit"),

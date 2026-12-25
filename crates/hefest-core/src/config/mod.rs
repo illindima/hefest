@@ -5,10 +5,12 @@
 pub mod lsp;
 pub mod mac;
 pub mod setup;
+pub mod trackers;
 
 pub use lsp::LspConfig;
 pub use mac::MacConfig;
 pub use setup::Setup;
+pub use trackers::{Connection, Listed, Service, Source, Trackers};
 
 use std::collections::BTreeMap;
 

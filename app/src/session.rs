@@ -198,7 +198,7 @@ impl Workspace {
             Item::Log(_) => Some(SavedItem::History),
             Item::Board(_) => Some(SavedItem::Board),
             Item::Preview(p) => Some(SavedItem::Preview(p.read(cx).path().to_path_buf())),
-            Item::Diff(_) => None,
+            Item::Diff(_) | Item::Ticket(_) => None,
         };
         let mut groups: Vec<_> = self
             .groups
@@ -325,6 +325,9 @@ impl Workspace {
             Section::Search => Section::Files,
             section => section,
         };
+        if self.section == Section::Tasks {
+            self.watch_tickets(cx);
+        }
         let here = self.groups.contains_key(&saved.focused) && (saved.focused != DOCK || self.dock);
         let to = if here {
             saved.focused
@@ -430,12 +433,16 @@ impl Workspace {
                     PaneKind::Git => section = section.or(Some(Section::Git)),
                     PaneKind::Agents => section = section.or(Some(Section::Agents)),
                     PaneKind::Brain => section = section.or(Some(Section::Brain)),
+                    PaneKind::Tickets => section = section.or(Some(Section::Tasks)),
                     _ => {}
                 }
             }
         }
         if let Some(section) = section {
             self.section = section;
+            if section == Section::Tasks {
+                self.watch_tickets(cx);
+            }
         }
         if runs.is_empty() && agents.is_empty() {
             return;

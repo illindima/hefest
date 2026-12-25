@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -44,6 +45,7 @@ use crate::side::Section;
 use crate::tasks::Started;
 use crate::terminal_view::{self, TerminalEvent, TerminalView};
 use crate::theme::Theme;
+use crate::tickets::TicketsState;
 use crate::tree::{self, Row};
 use crate::ui::{button, icon, popup, tip};
 
@@ -115,6 +117,7 @@ pub struct Workspace {
     pub search: Search,
     pub agents: Agents,
     pub brain: BrainState,
+    pub tickets: TicketsState,
     pub lsp: Lsp,
     pub started: Started,
     pub nav: Nav,
@@ -182,6 +185,19 @@ pub fn read_config(paths: Option<&Paths>) -> (Option<Config>, Option<String>) {
     }
 }
 
+/// A question whose answer is a line of text. No text is no answer.
+fn asked(
+    note: &str,
+    then: impl Fn(&mut Workspace, String, &mut Window, &mut Context<Workspace>) + 'static,
+) -> Source {
+    let answer: Answer = std::rc::Rc::new(move |text, this, window, cx| {
+        if !text.is_empty() {
+            then(this, text, window, cx);
+        }
+    });
+    Source::Text(answer, note.into())
+}
+
 impl Workspace {
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (send, mut inbox) = mpsc::unbounded();
@@ -241,6 +257,7 @@ impl Workspace {
             rows: Vec::new(),
             recent: crate::session::recent(paths.as_ref()),
             brain: BrainState::new(paths.as_ref(), theme, cx),
+            tickets: TicketsState::new(paths.as_ref(), theme, cx),
             agents: Agents::new(paths.as_ref()),
             config,
             plugins,
@@ -874,15 +891,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let theme = self.theme;
-        let answer: Answer = std::rc::Rc::new(move |text, this, window, cx| {
-            if !text.is_empty() {
-                then(this, text, window, cx);
-            }
-        });
         let picker = cx.new(|cx| {
-            Picker::new(placeholder, Source::Text(answer, note.into()), theme, cx)
-                .with_text(text, select, cx)
+            Picker::new(placeholder, asked(note, then), theme, cx).with_text(text, select, cx)
         });
+        self.show_picker(picker, window, cx);
+    }
+
+    /// Asks for something nobody else may read, such as a token.
+    pub fn ask_secret(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        note: &str,
+        then: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = self.theme;
+        let picker = cx.new(|cx| Picker::new(placeholder, asked(note, then), theme, cx).secret(cx));
         self.show_picker(picker, window, cx);
     }
 
@@ -1311,6 +1336,7 @@ impl Workspace {
                 self.tell_board(cx);
             }
             Item::Diff(_) | Item::Log(_) | Item::Board(_) | Item::Preview(_) => {}
+            Item::Ticket(_) => {}
         }
     }
 
@@ -1472,6 +1498,7 @@ impl Workspace {
     }
 
     fn draw_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        crate::ui::MENU.store(self.menu.is_some(), Ordering::Relaxed);
         let t = self.theme;
         let (at, choices) = self.menu.as_ref()?;
         let list = popup(t)
@@ -1540,8 +1567,9 @@ impl Workspace {
 
     fn draw_status(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        // A preview has no line and column.
-        let editor = self.editor().filter(|_| !self.on_preview());
+        // Only an editor in front has a line and a column.
+        let front = matches!(self.current(), Some(Item::Editor(_)));
+        let editor = self.editor().filter(|_| front);
         let place = editor.map(|e| {
             let e = e.read(cx);
             let (line, col) = e.place();
@@ -1748,6 +1776,9 @@ impl Render for Workspace {
             ShowAgents => |this, w, cx| this.show_section(Section::Agents, w, cx);
             NextAgent => |this, w, cx| this.show_waiting(w, cx);
             PastConversations => |this, w, cx| this.pick_past(w, cx);
+            ShowTasks => |this, w, cx| this.show_section(Section::Tasks, w, cx);
+            NewTask => |this, w, cx| this.new_ticket(None, w, cx);
+            ConnectTracker => |this, w, cx| this.connect_tracker(w, cx);
             ShowBrain => |this, w, cx| this.show_section(Section::Brain, w, cx);
             NewTerminal => |this, w, cx| this.new_terminal(w, cx);
             NextTab => |this, w, cx| this.step(1, w, cx);
@@ -2869,6 +2900,82 @@ mod tests {
     fn labels(w: &Workspace) -> Vec<String> {
         let label = |g: &Git| g.status.as_ref().map(|s| s.head.label());
         w.repos().filter_map(|(_, g)| label(g)).collect()
+    }
+
+    #[gpui::test]
+    fn a_task_from_its_title_to_its_worktree(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [web, ..] = repos(dir.path());
+        let view = opened(dir.path(), &web, cx);
+        let cx = &mut window(cx);
+        view.update_in(cx, |w, window, cx| {
+            w.trusts.say(&web, true).unwrap();
+            w.find_repo_of(&web, cx);
+            w.show_section(Section::Tasks, window, cx);
+        });
+        cx.run_until_parked();
+        let click = |what: &'static str, cx: &mut gpui::VisualTestContext| {
+            let at = cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}"));
+            cx.simulate_click(at.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        click("new-ticket-0", cx);
+        cx.simulate_input("Cart forgets items");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let file = web.join(".hefest/tasks/cart-forgets-items.md");
+        let text = || std::fs::read_to_string(&file).unwrap();
+        assert!(text().contains("status: todo"));
+        view.read_with(cx, |w, _| {
+            assert!(matches!(w.current(), Some(Item::Ticket(_))))
+        });
+        // Its page and its row change the same file.
+        let pick = |title: &str, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |w, window, cx| {
+                let (_, menu) = w.menu.take().unwrap();
+                let titles: Vec<_> = menu.iter().map(|c| c.title.clone()).collect();
+                let one = menu.iter().find(|c| c.title == title);
+                let one = one.unwrap_or_else(|| panic!("{title} is not in {titles:?}"));
+                (one.run.clone())(w, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        click("ticket-status", cx);
+        pick("In progress", cx);
+        assert!(text().contains("status: doing"));
+        click("stage-cart-forgets-items", cx);
+        pick("To do", cx);
+        assert!(text().contains("status: todo"));
+        // A comment is written below. Nothing is not a comment.
+        click("ticket-say", cx);
+        assert!(!text().contains("**"));
+        view.update_in(cx, |w, window, cx| {
+            let Some(Item::Ticket(v)) = w.current() else {
+                panic!("the page is gone")
+            };
+            window.focus(&v.read(cx).comment_focus(cx), cx);
+        });
+        cx.simulate_input("Only in Safari");
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        assert!(text().contains("Only in Safari"));
+        // Somebody works on it: the branch has its name.
+        click("ticket-start", cx);
+        pick("Only make a worktree", cx);
+        wait_for(&view, "the worktree", cx, &|w, _| {
+            w.tickets.works_on("cart-forgets-items")
+        });
+        // What is done is out of the way.
+        click("stage-cart-forgets-items", cx);
+        pick("Done", cx);
+        assert!(text().contains("status: done"));
+        assert!(cx.debug_bounds("stage-cart-forgets-items").is_none());
+        click("ticket-more", cx);
+        pick("Delete…", cx);
+        cx.simulate_prompt_answer("Delete");
+        cx.run_until_parked();
+        assert!(!file.exists());
+        view.read_with(cx, |w, _| assert!(w.items().next().is_none()));
     }
 
     #[gpui::test]

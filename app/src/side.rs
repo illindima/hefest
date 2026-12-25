@@ -25,6 +25,7 @@ pub enum Section {
     Git,
     Agents,
     Brain,
+    Tasks,
 }
 
 impl Section {
@@ -36,6 +37,7 @@ impl Section {
             Section::Git => ("commit-big", "Changes", "⌃⇧G"),
             Section::Agents => ("agent-big", "Agents", "⇧⌘A"),
             Section::Brain => ("brain-big", "Brain", "⇧⌘B"),
+            Section::Tasks => ("tasks-big", "Tasks", "⌥⌘T"),
         }
     }
 }
@@ -49,6 +51,10 @@ impl Workspace {
             Section::Brain => {
                 self.load_brain(cx);
                 window.focus(&self.brain.input_focus(cx), cx);
+            }
+            Section::Tasks => {
+                self.watch_tickets(cx);
+                window.focus(&self.tickets.input_focus(cx), cx);
             }
             Section::Git => {
                 self.refresh_git(cx);
@@ -314,7 +320,7 @@ impl Workspace {
             .h(px(t.size.files_row))
             .w_full()
             .text_size(px(t.size.files))
-            .pl(px(4. + 18. * row.depth as f32))
+            .pl(px(1. + 18. * row.depth as f32))
             .pr_2()
             .rounded_md()
             .hover(|d| d.bg(t.hover))
@@ -433,6 +439,7 @@ impl Workspace {
             Section::Git => self.draw_git(window, cx).into_any_element(),
             Section::Agents => self.draw_agents(cx).into_any_element(),
             Section::Brain => self.draw_brain(window, cx).into_any_element(),
+            Section::Tasks => self.draw_tickets(window, cx).into_any_element(),
         };
         // On top of whatever the section has in its head.
         let hide = icon_button("hide-side", "close", t)

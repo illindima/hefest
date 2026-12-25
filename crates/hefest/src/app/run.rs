@@ -65,6 +65,7 @@ where
             app.agents.next_poll,
             app.agents.next_look,
             app.trees.next_look,
+            app.tickets.next_look,
             app.rest.map(|r| r.0),
         ]
         .into_iter()
@@ -108,6 +109,9 @@ where
                 }
                 if app.trees.next_look.is_some_and(|t| Instant::now() >= t) {
                     app.look_at_trees();
+                }
+                if app.tickets.next_look.is_some_and(|t| Instant::now() >= t) {
+                    app.look_at_tickets();
                 }
                 if app.rest.is_some_and(|r| Instant::now() >= r.0) {
                     dirty |= app.pointer_rests();

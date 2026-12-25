@@ -32,6 +32,7 @@ use crate::input::{Input, InputEvent, field};
 use crate::log_view::{LogEvent, LogView, PAGE};
 use crate::panes::Item;
 use crate::picker::{Choice, Source};
+use crate::sizes::{EDGE, INSET};
 use crate::theme::Theme;
 use crate::ui::{button, empty, icon_button, panel_head, tip};
 use crate::workspace::{Msg, Workspace};
@@ -1580,7 +1581,7 @@ impl Workspace {
                     Part::Staged => "Staged",
                     Part::Changes => "Changes",
                 };
-                line.pl_2()
+                line.pl(px(INSET))
                     .pr_1()
                     .text_size(px(t.size.small))
                     .text_color(t.dim)
@@ -1642,7 +1643,7 @@ impl Workspace {
                 } else {
                     change.letter()
                 };
-                line.pl_2()
+                line.pl(px(INSET))
                     .pr_1()
                     .when(in_front, |d| d.bg(t.active))
                     .hover(|d| d.bg(t.hover))
@@ -1738,7 +1739,7 @@ impl Workspace {
                 w.stash(window, cx)
             }),
             Choice::new("up", "Stashes…", |w, window, cx| w.pick_stash(window, cx)),
-            Choice::new("split", "Worktrees", |w, window, cx| {
+            Choice::new("trees", "Worktrees", |w, window, cx| {
                 w.open_board(window, cx)
             })
             .hint("⌥⌘W"),
@@ -1804,7 +1805,7 @@ impl Workspace {
                 .flex_none()
                 .flex_wrap()
                 .gap_1()
-                .px_2()
+                .px(px(EDGE))
                 .pb_2()
                 .children(self.repos().filter_map(one))
         })
@@ -1869,7 +1870,7 @@ impl Workspace {
                     .flex_col()
                     .flex_none()
                     .gap_2()
-                    .px_2()
+                    .px(px(EDGE))
                     .pb_3()
                     .child(field(&g.message, window, t, cx))
                     .child(

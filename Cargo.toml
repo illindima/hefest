@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.92"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -25,6 +25,7 @@ hefest-plugins = { path = "crates/hefest-plugins" }
 hefest-update = { path = "crates/hefest-update" }
 hefest-agents = { path = "crates/hefest-agents" }
 hefest-preview = { path = "crates/hefest-preview" }
+hefest-tracker = { path = "crates/hefest-tracker" }
 
 ratatui = "0.30"
 crossterm = { version = "0.29", features = ["event-stream"] }

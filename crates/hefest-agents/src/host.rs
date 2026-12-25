@@ -14,6 +14,8 @@ use crate::live::Keepers;
 use crate::start::{Start, events};
 use crate::{names, now};
 
+/// A terminal this quiet is drawn: what is typed arrives where it should.
+const REST: Duration = Duration::from_millis(700);
 /// Agents that do not report: output this recent means working...
 pub const BUSY: Duration = Duration::from_millis(1500);
 /// ...and after this long working, going quiet means done (shorter bursts are typing).
@@ -208,6 +210,8 @@ pub struct Track {
     failed: u8,
     /// It cannot have a process of its own, so it runs in the window's.
     here: bool,
+    /// What to type for the user once it listens.
+    ask: Option<String>,
 }
 
 impl Default for Track {
@@ -220,6 +224,7 @@ impl Default for Track {
             busy_since: Instant::now(),
             failed: 0,
             here: false,
+            ask: None,
         }
     }
 }
@@ -229,6 +234,7 @@ impl Track {
         *self = Self {
             failed: self.failed,
             here: self.here,
+            ask: self.ask.take(),
             ..Self::default()
         };
     }
@@ -254,16 +260,32 @@ impl Track {
         names::stand_in(&info.program, &info.name).then_some(name)
     }
 
+    /// Types this for the user when the agent is ready for it. It is not sent: the user reads
+    /// it first.
+    pub fn ask(&mut self, text: String) {
+        self.ask = Some(text);
+    }
+
+    /// What there is to type now: it listens, and its terminal has come to rest.
+    pub fn due(&mut self, info: &AgentInfo) -> Option<String> {
+        self.ask.as_ref()?;
+        // One that reports says when it has started, after questions like whom to trust.
+        let listens = !self.reports(info) || self.follow.as_ref().is_some_and(|f| f.heard);
+        let rests = self.last_output.is_some_and(|t| t.elapsed() > REST);
+        let idle = matches!(info.status, AgentStatus::Idle | AgentStatus::Done);
+        (listens && rests && idle).then(|| self.ask.take())?
+    }
+
     /// Its terminal printed something.
     pub fn output(&mut self, info: &AgentInfo) -> Option<Change> {
-        if self.reports(info) {
-            return None;
-        }
         let now = Instant::now();
         if self.last_output.is_none_or(|t| now - t > BUSY) {
             self.busy_since = now;
         }
         self.last_output = Some(now);
+        if self.reports(info) {
+            return None;
+        }
         let long = now - self.busy_since >= SUSTAINED;
         (long && info.status != AgentStatus::Working).then(|| Change::to(AgentStatus::Working))
     }

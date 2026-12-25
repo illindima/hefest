@@ -302,6 +302,11 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             focus(state, id);
         }
         Action::Tree(command) => fx.push(Effect::Tree(command)),
+        Action::OpenTickets => {
+            let id = open_side(state, PaneKind::Tickets, 0.5, &mut fx);
+            focus(state, id);
+        }
+        Action::Ticket(command) => fx.push(Effect::Ticket(command)),
         Action::AttachToAgent => fx.push(Effect::AttachToAgent),
         Action::CreateBrain => fx.push(Effect::CreateBrain),
         Action::OpenBrain => {

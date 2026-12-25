@@ -24,7 +24,7 @@ use crate::panes::Item;
 use crate::picker::{Choice, Source};
 use crate::sizes::{CARD, CARD_MOST};
 use crate::theme::Theme;
-use crate::ui::{button, chip, heat, icon, icon_button, tip};
+use crate::ui::{button, chip, heat, icon, icon_button, icon_label, tip};
 use crate::workspace::Workspace;
 
 /// How often the worktrees are looked at while the board is seen, and while the window is
@@ -278,6 +278,11 @@ impl BoardView {
 
     // ---- drawing -----------------------------------------------------------------------
 
+    /// How wide a row of cards can be; 0 before it is known.
+    fn room(&self) -> f32 {
+        (f32::from(self.scroll.bounds().size.width) - 2. * MARGIN).max(0.)
+    }
+
     fn draw_repo(
         &self,
         i: usize,
@@ -303,8 +308,8 @@ impl BoardView {
             .map(|(r, s)| self.draw_card(r, s, all, cx).into_any_element())
             .collect();
         // Places left in the last row, so that its cards are as wide as those above.
-        let row = f32::from(self.scroll.bounds().size.width) - 2. * MARGIN + GAP;
-        let columns = ((row / (CARD + GAP)) as usize).max(1);
+        let room = self.room();
+        let columns = (((room + GAP) / (CARD + GAP)) as usize).max(1);
         let blank = (columns - cards.len() % columns) % columns;
         div()
             .id(("repo", i))
@@ -334,13 +339,11 @@ impl BoardView {
                             .child(crate::welcome::tilde(&repo.root)),
                     )
                     .child(
-                        button("new", "", false, t)
-                            .px_2()
-                            .child(icon("plus-small", t.text))
-                            .child("New worktree")
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                        icon_label("new", "plus", "New worktree", t).on_click(cx.listener(
+                            move |_, _, _, cx| {
                                 cx.emit(BoardEvent::New(new.clone()));
-                            })),
+                            },
+                        )),
                     )
                     .child(
                         icon_button("repo-menu", "more", t)
@@ -357,7 +360,7 @@ impl BoardView {
                     .flex_wrap()
                     .gap(px(GAP))
                     .children(cards)
-                    .children((0..blank).map(|_| width(div()))),
+                    .children((0..blank).map(|_| width(div(), room))),
             )
     }
 
@@ -389,7 +392,7 @@ impl BoardView {
         };
         let border = if picked { t.steel } else { t.edge };
         let (select, right) = (path.clone(), path.clone());
-        width(div())
+        width(div(), self.room())
             .id(gpui::SharedString::from(format!("card-{}", path.display())))
             .flex()
             .flex_col()
@@ -782,11 +785,13 @@ impl BoardView {
     }
 }
 
-/// As wide as a card.
-fn width(d: gpui::Div) -> gpui::Div {
+/// As wide as a card, and never wider than there is room.
+fn width(d: gpui::Div, room: f32) -> gpui::Div {
+    // Nothing is known of the room before the first time it is drawn.
+    let least = if room > 0. { room.min(280.) } else { 280. };
     d.flex_grow(1.)
         .flex_basis(px(CARD))
-        .min_w(px(CARD.min(280.)))
+        .min_w(px(least))
         .max_w(px(CARD_MOST))
 }
 
@@ -886,10 +891,7 @@ impl Render for BoardView {
                             .child(what),
                     )
                     .child(
-                        button("add-repo", "", false, t)
-                            .px_2()
-                            .child(icon("folder-small", t.text))
-                            .child("Add repository")
+                        icon_label("add-repo", "folder", "Add repository", t)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(BoardEvent::AddRepo))),
                     ),
             )
@@ -1228,7 +1230,7 @@ impl Workspace {
 
     /// Runs `work` in a repository on the board, which the user has to trust: git runs its
     /// hooks when it checks out or merges.
-    fn in_repo<T: Send + 'static>(
+    pub fn in_repo<T: Send + 'static>(
         &mut self,
         root: &Path,
         work: impl FnOnce(&Repo) -> Result<T, hefest_git::GitError> + Send + 'static,
