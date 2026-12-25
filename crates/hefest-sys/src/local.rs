@@ -149,13 +149,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(knock(dir.path()).is_err());
         let door = Door::open(dir.path()).unwrap();
-        let other = port::Door::open(dir.path()).unwrap();
+        // In a folder of its own: on Windows both are ports, and a folder has one door.
+        let beside = tempfile::tempdir().unwrap();
+        let other = port::Door::open(beside.path()).unwrap();
         let mut out = knock(dir.path()).unwrap();
         out.write_all(b"hi").unwrap();
         let mut buf = [0; 2];
         door.accept().unwrap().read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"hi");
-        port::knock(dir.path()).unwrap().write_all(b"yo").unwrap();
+        port::knock(beside.path())
+            .unwrap()
+            .write_all(b"yo")
+            .unwrap();
         other.accept().unwrap().read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"yo");
         assert!(fits(dir.path()));

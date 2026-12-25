@@ -46,6 +46,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         shell: bash
+        timeout-minutes: 35
         run: scripts/ci_test.sh --workspace
       - name: Benchmarks compile
         run: cargo bench --workspace --no-run --locked

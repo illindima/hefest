@@ -1,8 +1,6 @@
 //! An agent goes on without the window that started it, with the real program keeping it.
-#![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -23,8 +21,47 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+fn shows(window: &Terminal, what: &str) {
+    let started = Instant::now();
+    while !window.screen_text().contains(what) {
+        let late = started.elapsed() > Duration::from_secs(60);
+        let (why, screen) = (window.failed(), window.screen_text());
+        assert!(!late && why.is_none(), "no {what:?}: {why:?}\n{screen}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Ends what a failed test leaves: agents go on by themselves.
+struct EndAll(Keepers);
+
+impl Drop for EndAll {
+    fn drop(&mut self) {
+        for (id, _) in self.0.list() {
+            let _ = self.0.stop(&id);
+        }
+    }
+}
+
 /// Answers each line, and reports it as Claude Code does.
 fn fake_claude(dir: &Path) -> String {
+    if cfg!(windows) {
+        let script = dir.join("claude.cmd");
+        let text = format!(
+            r#"@echo off
+echo ready
+:next
+set "line="
+set /p line=
+if errorlevel 1 exit /b
+echo {{"hook_event_name":"UserPromptSubmit","prompt":"%line%","session_id":"conv-1"}}| "{HEFEST}" hook
+echo you said %line%
+echo {{"hook_event_name":"Stop","session_id":"conv-1"}}| "{HEFEST}" hook
+goto next
+"#
+        );
+        std::fs::write(&script, text.replace('\n', "\r\n")).unwrap();
+        return script.display().to_string();
+    }
     let script = dir.join("claude");
     let text = format!(
         r#"#!/bin/sh
@@ -38,7 +75,11 @@ done
 "#
     );
     std::fs::write(&script, text).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     script.display().to_string()
 }
 
@@ -50,6 +91,7 @@ fn an_agent_goes_on_without_its_window_is_found_again_and_ended() {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::create_dir_all(&data).unwrap();
     let keepers = Keepers::new(&state, HEFEST.into());
+    let _end = EndAll(keepers.clone());
     let host = Host {
         dir: Some(state.join("run")),
         keepers: Some(keepers.clone()),
@@ -90,13 +132,10 @@ fn an_agent_goes_on_without_its_window_is_found_again_and_ended() {
     let mut info = AgentInfo::new("claude", "claude 1".into());
     let window = show(&mut info);
     let live = info.live.clone().unwrap();
-    until("started", || {
-        assert_eq!(window.failed(), None);
-        window.screen_text().contains("ready")
-    });
+    shows(&window, "ready");
     // The window goes at once: what was typed still arrives.
-    window.write(b"mend the bellows\n");
-    until("heard", || window.screen_text().contains("you said"));
+    window.write(b"mend the bellows\r");
+    shows(&window, "you said");
     drop(window);
 
     let mut watch = Watch::new(Some(keepers.clone()), host.history.clone());
@@ -117,9 +156,7 @@ fn an_agent_goes_on_without_its_window_is_found_again_and_ended() {
     again.session = Some("conv-1".into());
     let window = show(&mut again);
     assert_eq!(again.live.as_ref(), Some(&live));
-    until("shown again", || {
-        window.screen_text().contains("you said mend the bellows")
-    });
+    shows(&window, "you said mend the bellows");
 
     let (text, ok) = hefest(&["agents", "stop", &live]);
     assert!(ok && text.contains("has ended"), "{text}");
