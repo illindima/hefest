@@ -37,6 +37,8 @@ cat > $app/Contents/Info.plist <<P
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>An agent in Hefest wants to hear you. Hefest itself does not listen.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

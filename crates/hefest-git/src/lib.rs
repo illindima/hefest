@@ -96,8 +96,12 @@ impl Repo {
                 m.source.kind() != gix::config::source::Kind::Repository
             };
             let look = Default::default();
+            // Without an answer it is tried out, with a link that is made in the work tree and
+            // removed each time the status is read: whoever watches the folder reads it again.
+            let links = hefest_sys::files::LINKS;
             gix::ThreadSafeRepository::discover_opts(path, look, |o, _| {
                 o.filter_config_section(users)
+                    .config_overrides([format!("core.symlinks={links}")])
             })
             .map_err(GitError::gix)?
             .to_thread_local()

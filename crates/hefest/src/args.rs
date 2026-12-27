@@ -39,6 +39,8 @@ pub enum Mode {
     Keys,
     /// Install the newest release over this program (`hefest update`).
     Update,
+    /// Tell those who make Hefest about a problem (`hefest report`).
+    Report,
     /// List, add, update or remove plugins: the words after `hefest plugin`.
     Plugin(Vec<String>),
     /// Open the folder in the app with its own window (`hefest ui`).
@@ -65,6 +67,7 @@ USAGE:
                                      runs (`hefest plugin help` for the rest)
     hefest update                     Install the newest release in place of this hefest, and
                                      the app of the same release
+    hefest report                     Report a problem; what is sent is shown first
 
 ARGS:
     [FOLDER]                   Workspace folder to open (default: current directory). With
@@ -135,6 +138,9 @@ impl Args {
                 }
                 "update" if out.workspace.is_none() && out.mode == Mode::Run => {
                     set_mode(&mut out, Mode::Update)?;
+                }
+                "report" if out.workspace.is_none() && out.mode == Mode::Run => {
+                    set_mode(&mut out, Mode::Report)?;
                 }
                 "plugin" if out.workspace.is_none() && out.mode == Mode::Run => {
                     let words = it.by_ref().map(|a| a.to_string_lossy().into_owned());

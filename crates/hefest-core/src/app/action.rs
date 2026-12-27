@@ -8,7 +8,7 @@ use crate::app::state::StatusLevel;
 use crate::config::{Connection, Source};
 use crate::model::find::FindRequest;
 use crate::model::key::Key;
-use crate::model::layout::{Axis, Dir, LayoutSnapshot, PaneId, PaneKind};
+use crate::model::layout::{Arrange, Axis, Dir, LayoutSnapshot, PaneId, PaneKind};
 use crate::model::task::{Task, What};
 use crate::model::ticket::{Move, Ticket};
 use crate::{DiffTarget, GitSummary, PromptKind};
@@ -75,6 +75,10 @@ pub enum Action {
         grow: bool,
     },
     ToggleZoom,
+    /// Every pane of the tab in this order.
+    Arrange(Arrange),
+    /// Every pane as large as those beside it.
+    EvenOut,
 
     /// Replaces the tabs with the folder's setup (`.hefest.yaml`, else `config.yaml`).
     OpenSetup,
@@ -91,6 +95,8 @@ pub enum Action {
     NewRelease(String),
     /// Runs the update command in a new terminal.
     UpdateHefest,
+    /// Tell those who make Hefest about a problem, in a terminal.
+    ReportProblem,
     NewTab,
     CloseTab,
     NextTab,

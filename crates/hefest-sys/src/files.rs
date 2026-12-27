@@ -5,6 +5,9 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+/// Whether everybody may make symbolic links here. On Windows only some may.
+pub const LINKS: bool = cfg!(unix);
+
 /// The ending of the temporary files, for those who watch folders.
 pub const TMP_SUFFIX: &str = ".hefest-tmp";
 

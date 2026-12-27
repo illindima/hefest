@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::checks::TRIES;
 use crate::names;
+use crate::together::{Did, Tested, Went};
 
 /// Something new about an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +34,16 @@ pub struct Follow {
     pub files: Vec<(String, usize, usize)>,
     /// A name for the conversation, from its first request.
     pub name: Option<String>,
+    /// How many answers it gave, and the last one.
+    pub answers: (u64, String),
+    /// What you asked for last, and when.
+    pub request: Option<(String, u64)>,
+    /// The files it changed since then.
+    pub turn: Vec<String>,
+    /// It has stopped since then.
+    pub over: bool,
+    /// The tests it had to pass, and when it last changed something.
+    pub did: Did,
     status: AgentStatus,
     /// The tool it wanted to use last.
     tool: String,
@@ -48,6 +59,11 @@ impl Follow {
             heard: false,
             files: Vec::new(),
             name: None,
+            answers: (0, String::new()),
+            request: None,
+            turn: Vec::new(),
+            over: false,
+            did: Did::default(),
             status: AgentStatus::Starting,
             tool: String::new(),
             asked: false,
@@ -90,8 +106,17 @@ impl Follow {
         let s = |k: &str| event.get(k).and_then(Value::as_str).unwrap_or("");
         let line = |text: &str| hefest_brain::one_line(text, 60);
         let edits = event.get("edits").and_then(Value::as_array);
+        let at = event.get("at").and_then(Value::as_u64);
+        let at = at.unwrap_or_else(crate::now);
         for edit in edits.into_iter().flatten() {
-            self.edited(edit);
+            self.edited(edit, at);
+        }
+        self.tested(event, at);
+        match s("hook_event_name") {
+            "Stop" => self.over = true,
+            "UserPromptSubmit" | "PreToolUse" => self.over = false,
+            "HefestTests" if s("state") == "back" => self.over = false,
+            _ => {}
         }
         let current = self.status;
         let (status, detail) = match s("hook_event_name") {
@@ -100,6 +125,8 @@ impl Follow {
                 if self.name.is_none() {
                     self.name = names::from_request(s("prompt"));
                 }
+                self.request = Some((s("prompt").to_string(), at));
+                self.turn.clear();
                 (AgentStatus::Working, line(s("prompt")))
             }
             "PreToolUse" => {
@@ -184,27 +211,55 @@ impl Follow {
                     None => (AgentStatus::NeedsYou, line(&text)),
                 }
             }
-            "Stop" => (AgentStatus::Done, String::new()),
+            "Stop" => {
+                self.answers = (self.answers.0 + 1, s("answer").to_string());
+                (AgentStatus::Done, String::new())
+            }
             "SessionEnd" => (AgentStatus::Exited, String::new()),
             _ => return None,
         };
         self.status = status;
         let session = Some(s("session_id").to_string()).filter(|s| is_session_id(s));
-        let at = event.get("at").and_then(Value::as_u64);
         Some(News {
             status,
             detail: detail.chars().filter(|c| !c.is_control()).collect(),
             session,
-            at: at.unwrap_or_else(crate::now),
+            at,
         })
     }
 
-    fn edited(&mut self, edit: &Value) {
+    fn tested(&mut self, event: &Value, at: u64) {
+        let running = |t: &mut Tested| t.went == Went::Running;
+        let went = match event.get("hook_event_name").and_then(Value::as_str) {
+            Some("HefestTests") => match event.get("state").and_then(Value::as_str) {
+                Some("run") => Went::Running,
+                Some("passed") => Went::Passed,
+                Some("back" | "failed") => Went::Failed,
+                _ => Went::NotTrusted,
+            },
+            // They were given up.
+            Some("UserPromptSubmit" | "Interrupt" | "SessionEnd") => {
+                self.did.tests.take_if(running);
+                return;
+            }
+            _ => return,
+        };
+        let began = self.did.tests.filter(|t| t.went == Went::Running);
+        let since = began.filter(|_| went != Went::Running).map(|t| t.since);
+        let since = since.unwrap_or(at);
+        self.did.tests = Some(Tested { went, since });
+    }
+
+    fn edited(&mut self, edit: &Value, at: u64) {
         let count = |i: usize| edit.get(i).and_then(Value::as_u64).map(|n| n as usize);
         let path = edit.get(0).and_then(Value::as_str);
         let (Some(path), Some(added), Some(removed)) = (path, count(1), count(2)) else {
             return;
         };
+        self.did.edited = self.did.edited.max(at);
+        if !self.turn.iter().any(|f| f == path) {
+            self.turn.push(path.to_string());
+        }
         match self.files.iter_mut().find(|f| f.0 == path) {
             Some(f) => {
                 f.1 += added;
@@ -335,6 +390,44 @@ mod tests {
             "{heard:?}"
         );
         assert!(heard[7].1.contains("2 of 3"), "{heard:?}");
+    }
+
+    #[test]
+    fn what_was_asked_and_tested_is_kept() {
+        let ask =
+            |text: &str, at: u64| event("UserPromptSubmit", json!({"prompt": text, "at": at}));
+        let tests = |state: &str, at: u64| event("HefestTests", json!({"state": state, "at": at}));
+        let edit =
+            |path: &str, at: u64| event("PostToolUse", json!({"edits": [[path, 1, 0]], "at": at}));
+        let mut events = vec![
+            ask("one", 1),
+            edit("/a", 2),
+            tests("run", 3),
+            tests("back", 5),
+        ];
+        let (f, _) = after(&events);
+        assert_eq!(
+            (f.request, f.turn),
+            (Some(("one".into(), 1)), vec!["/a".into()])
+        );
+        let failed = Tested {
+            went: Went::Failed,
+            since: 3,
+        };
+        assert_eq!((f.did.tests, f.did.edited), (Some(failed), 2));
+        // Those that you interrupted say nothing.
+        events.extend([
+            tests("run", 7),
+            ask("two", 8),
+            edit("/b", 9),
+            edit("/b", 10),
+        ]);
+        let (f, _) = after(&events);
+        assert_eq!(
+            (f.did.tests, f.did.edited, f.turn),
+            (None, 10, vec!["/b".to_string()])
+        );
+        assert_eq!(f.files.len(), 2);
     }
 
     #[test]

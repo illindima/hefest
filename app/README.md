@@ -25,27 +25,70 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
 
 ## The window
 
-- **Welcome:** an empty pane shows ways to start, what each does, and the shortcuts worth
-  learning. Arrows and `↩` choose. `⇧⌘/` shows it over your work.
-- **Title bar:** the project (each has its own color), its branch, how many agents work or wait
+- **Welcome:** an empty pane shows where you are (branch, changes, agents), four ways to start, and what you can go on
+  with: agents that are there, earlier conversations and other folders. Arrows and `↩` choose, digits open a folder.
+- **Help** (`⇧⌘/`): everything there is, with what it does, and the shortcuts worth learning.
+- **Three modes**, with the same panes, panels and shortcuts. Switch with the mode button in the title bar, `⌥⌘S`, or
+  with `app.layout` in `config.yaml`; everything open stays open.
+  - **Simple** (`menu`): your work, with a line at the bottom.
+  - **Shelf** (`shelf`): the same, with your sessions as cards below your work.
+  - **Agents** (`agents`): the shelf, for several agents on one task. Each has its own terminal in a pane of its own,
+    and beside them is what they made.
+- **Agents side by side** (Agents mode): a new agent gets its pane by itself; drag, resize, zoom and close them as ever.
+  - Above them is what they work on. **Write to all** gives every agent the same words: one that is ready gets them at
+    once, one at work finds them in its prompt for you to send, and one that asks you something gets nothing.
+  - **The result** is a pane beside them: what you asked each one, whether the tests pass, which files changed and
+    which agent changed them, and the changes themselves. Tests count only if nothing changed after they began. A
+    file that a command or you changed says so: nobody knows which agent it was.
+  - What an agent has to say without changing anything, such as a review, can be given to another one. It lands in
+    that one's prompt, for you to read and send. A comment on a line goes to the agent that wrote it.
+  - **Accept** stages all of it and takes you to the message. Nothing is committed by itself.
+  - From the fourth agent on, or in a narrow window, the result is one line below them. "Show the result" opens it.
+    In the other modes the command "Agents: Show their result" does.
+- **Sessions** (Shelf and Agents): several things at once in one window. Each session is a folder, mostly a worktree, with its
+  own files, tabs, panes, terminals, changes and agents. A click on its card, or `⌥⌘1` to `⌥⌘9`, switches
+  the window to it; the others go on.
+  - **New session** (`⌥⌘K`) asks what it is for, makes a branch and a worktree of that name, and starts an agent
+    with those words in its prompt, for you to send. "Open" in the worktrees and "Open a folder…" open one, too.
+  - A card says what the agents there do or want. "Allow once" is on it when all of the command can be read
+    there, or else a button that shows it. "Later" makes it quiet until there is something new.
+  - "Hide pane" leaves an agent of the session in front to work on with only its card; click the card, or drag it to a
+    pane, to open it again. `…` has the rest: rename, review the changes, close.
+  - A closed session keeps its folder. Agents that can go on without a window do, and stay on the shelf. The
+    sessions that were open come back with the folder the window began with.
+- **The bottom line** says what you can do where you are, with its keys. A click does it, too.
+- **Title bar:** the project, its branch, how many agents work or wait
   for you (a click goes to the one that waits longest), and a button that starts Claude,
   Copilot or an agent from `config.yaml`.
 - **Search everywhere:** press shift twice. File names, commands and lines of files with what
   you type come together. `⇥` goes to the next tab and keeps the text. Every command says what
   it does.
 - **Find in files:** the tab for text alone, also `⇧⌘F`. It lists the matching lines above the
-  file around the selected one. `⌘↩` keeps the results in the side panel.
-- **Rail:** files, changes, agents and brain open in the side panel; click again to hide it.
-  Search opens the large search, on its tab for text. Below: problems, history, the terminal.
-  Settings are last. The rail and the title bar have the same thickness and buttons.
+  file around the selected one. `⌘↩` moves it into a tab, `⌥↩` keeps the results in the side panel.
+- **Search in a tab** (`⌥⇧⌘F`, or "Search" behind a pane's `+`): for longer work. Results by file, with the file beside
+  them; drag the line between. `↩` opens a line, `⌘↩` opens it beside the search. `×` takes off what you are done
+  with, "Give to an agent" names the rest in an agent's prompt. Open as many as you need: each keeps its own
+  question, and they come back when you open the folder again.
+- **The bar on the left** has an icon for files, search, changes, worktrees, tasks, agents and brain. Point at one for its
+  name, its keys and its news, such as "Changes: 3 files". A click opens it in the side panel; click again to hide it.
+  The panel is always on the left. Drag its edge to make it wider; it keeps its width. `⌘B` hides it and brings it back.
+  Search opens the large search, on its tab for text; `⌘↩` there moves it into a tab. Below: problems, history, settings. The
+  terminal's button is in the title bar.
 - **Several folders** in one window: the project's menu adds and takes out folders. The tree shows
   each one, search covers them all, and the changes have a tab for each repository. The branch
   in the title bar is that of the file you are in.
-- **Worktrees** (`⌥⌘W`, or its button on the rail): a card for each worktree of your repositories
-  with its agents, commits, changes, and whether it would merge.
+- **Worktrees** (`⌥⌘W`): the side panel lists them, with the files, conflicts and agents of the
+  one you open. The four squares above the list show all of them as cards.
 - **Previews:** pictures and PDF open as what they are, Markdown and SVG with `⇧⌘V`.
 - **Panes:** files, diffs, history, shells and agents are tabs. Drag one to a pane's edge to
-  split it. The blue tab is the one you are typing in.
+  split it, or a whole pane by the dots before its tabs. Drag the edges between panes to size them;
+  a double click evens them out. The line is under the tab you are typing in.
+- **Arrange** (`⌥⌘P`, the four squares in the title bar): what is open in columns, rows, a grid, or one large
+  pane and the rest; or 1 to 6 new agents side by side.
+- **The terminal** (`⌘J`) starts below the rest. Drag it anywhere, as any pane; hidden and shown again it is
+  where you put it.
+- **Talk to an agent**: under its terminal, "Dictate" (`⌥⌘V`) writes what you say into its
+  prompt, and "Voice chat" (`⌥⌘B`) is a spoken conversation. See the [README](../README.md#talking-to-them).
 - **×** closes a tab, a pane, the side panel, the terminals, a dialog or a message. Unsaved
   work shows a dot in its place until you point at it, and is asked about, as is an agent
   that has not finished.
@@ -57,7 +100,8 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
   same terminal and stops what still runs there.
 - **Brain:** the project's notes and your global ones, each under its own heading, with a +
   that adds to that one. Right-click a note to move it to the other.
-- **Orange** marks only what is live: the caret, unsaved work, an agent at work.
+- **An agent's question** is under its terminal, with the whole command and the buttons to answer.
+- **Colors:** orange marks only what is live (the caret, unsaved work, an agent at work), amber what waits for you.
 
 Agents run their own full interface in a terminal, and go on when you quit Hefest. Around it, Hefest shows what each one is
 doing, the files it changed, and which one waits for you, for every open window. Point at a
@@ -73,10 +117,15 @@ There is no menu bar; `Ctrl+Shift+P` has every command.
 | `⇧ ⇧` | Search everywhere |
 | `⌘P`, `⇧⌘P` | Open a file by name (`main.rs:20` for a line), run any command |
 | `⇧⌘F` | Find in files. In it: `⌥C` case, `⌥W` words, `⌥R` regular expression, `⌥P` `⌥F` whole folder or this file, `⌥M` file mask |
+| `⌥⇧⌘F` | Search in a tab |
 | `⇧⌘E` `⌃⇧G` `⇧⌘A` `⇧⌘B` | Files, changes, agents, brain |
 | `⌥⌘C`, `⌥⌘G` | Start Claude, start Copilot |
 | `⌥⌘A`, `⌥⌘R` | Next agent that needs you, past conversations |
 | `⌥⌘W`, `⇧⌘V` | Worktrees, preview or text |
+| `⌥⌘P` | Arrange the panes, start several agents, choose the layout |
+| `⌥⌘S` | Switch mode: Simple, Shelf or Agents |
+| `⌥⌘K`, `⌥⌘1` to `⌥⌘9` | New session, go to a session |
+| `⌥⌘V`, `⌥⌘B` | Dictate to an agent, a voice chat with it |
 | `⌘L`, `⌥⌘L` | Send the selection to an agent, comment on it |
 | `⌥⌘N` | New brain note |
 | `⌘J`, `⌘T` | Show the terminal, open another |
@@ -101,6 +150,7 @@ change shows at once, and a mistake in the file changes nothing until it is fixe
 ```yaml
 app:
   theme: auto          # auto (follows the system) | dark | light
+  layout: menu         # menu (simple) | shelf (sessions below your work) | agents (side by side)
   zoom: 100            # percent, 70 to 200: all text and rows
   text_size: 12        # menus, tabs, panels
   explorer_size: 15    # the file explorer
@@ -142,7 +192,7 @@ and has been tried with a stand-in, not yet with the real program.
 ## Drawing
 
 Icons are drawn on whole pixels for one size each: 18, 20 for the ones named `-big` (the title
-bar and the rail) and 14 for `-small` (buttons). At any other size they blur, most of all on
+bar and the menu) and 14 for `-small` (buttons). At any other size they blur, most of all on
 displays that are not Retina. The shared heights of rows, buttons and headers follow the text
 and are in `src/sizes.rs`.
 

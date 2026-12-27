@@ -4,51 +4,23 @@
 // No console window beside it on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod actions;
 mod agents;
-mod asks;
-mod assist;
-mod awake;
-mod board;
-mod brain;
-mod chrome;
-mod commands;
-mod diff_view;
+mod base;
+mod code;
 #[cfg(feature = "drive")]
 mod drive;
-mod editor_view;
-mod files;
-mod find;
-mod git;
-mod icons;
-mod input;
-mod kept;
-mod keys;
-mod log_view;
-mod lsp;
-mod markdown_view;
-mod nav;
-mod others;
-mod panes;
+mod frame;
+mod panels;
+mod views;
+mod work;
+
+use agents::{asks, others};
+use base::actions::{self, NewWindow, OpenFolder, Quit};
 #[cfg(unix)]
-mod path;
-mod picker;
-mod platform;
-mod preview;
-mod search;
-mod session;
-mod settings;
-mod side;
-mod sizes;
-mod tasks;
-mod terminal_view;
-mod theme;
-mod tickets;
-mod tree;
-mod ui;
-mod updates;
-mod welcome;
-mod workspace;
+use base::path;
+use base::{icons, platform};
+use work::sessions::Host;
+use work::{Workspace, report, session, sessions, updates};
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -56,12 +28,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{
-    App, AssetSource, SharedString, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, point, prelude::*, px, size,
+    App, AssetSource, Context, SharedString, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, point, prelude::*, px, size,
 };
-
-use actions::{NewWindow, OpenFolder, Quit};
-use workspace::Workspace;
 
 struct Icons;
 
@@ -93,8 +62,7 @@ pub fn open_window(path: Option<PathBuf>, cx: &mut App) {
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
-        // It has given the keyboard to what it opened.
-        cx.new(|cx| Workspace::new(path, window, cx))
+        cx.new(|cx| Host::new(path, window, cx))
     })
     .detach_and_log_err(cx);
     updates::opened(cx);
@@ -110,8 +78,12 @@ fn quit(_: &Quit, cx: &mut App) {
 /// Quits the same way, then starts the app again with the folders that are open now.
 pub fn restart(cx: &mut App) {
     cx.defer(|cx| {
+        // The first of each window: those beside it come with it.
         let windows = cx.windows().into_iter();
-        let roots = windows.filter_map(|w| w.downcast::<Workspace>()?.read(cx).ok()?.root.clone());
+        let roots = windows.filter_map(|w| {
+            let all = sessions::in_window(w, cx);
+            all.iter().find_map(|v| v.read(cx).root.clone())
+        });
         let roots = roots.map(PathBuf::into_os_string).collect();
         ask_and_end(Some(roots), cx);
     });
@@ -120,30 +92,27 @@ pub fn restart(cx: &mut App) {
 /// Ends the app; with `again`, a new one opens those folders.
 fn ask_and_end(again: Option<Vec<OsString>>, cx: &mut App) {
     for handle in cx.windows() {
-        let Some(handle) = handle.downcast::<Workspace>() else {
+        let all = sessions::in_window(handle, cx);
+        if all.iter().all(|v| v.read(cx).unsaved(cx).is_empty()) {
             continue;
-        };
-        let asked = handle.update(cx, |w, window, cx| {
-            let unsaved = w.unsaved(cx);
-            if unsaved.is_empty() {
-                return false;
-            }
+        }
+        let again = again.clone();
+        let asked = handle.update(cx, |_, window, cx| {
             window.activate_window();
-            let settled = w.settle(unsaved, window, cx);
-            let again = again.clone();
-            cx.spawn_in(window, async move |_, cx| {
-                if settled.await {
-                    let _ = cx.update(|window, cx| {
-                        window.remove_window();
-                        // Then the next window, if it has unsaved work too.
-                        cx.defer(|cx| ask_and_end(again, cx));
-                    });
-                }
-            })
-            .detach();
-            true
+            let settled = sessions::settle(all, window, cx);
+            window
+                .spawn(cx, async move |cx| {
+                    if settled.await {
+                        let _ = cx.update(|window, cx| {
+                            window.remove_window();
+                            // Then the next window, if it has unsaved work too.
+                            cx.defer(|cx| ask_and_end(again, cx));
+                        });
+                    }
+                })
+                .detach();
         });
-        if asked.unwrap_or(false) {
+        if asked.is_ok() {
             return;
         }
     }
@@ -212,6 +181,13 @@ fn main() {
     if let Some(paths) = &paths {
         paths.make_private();
     }
+    let state_dir = paths.as_ref().map(|p| p.state_dir.clone());
+    let crashed = state_dir
+        .as_deref()
+        .is_some_and(hefest_update::report::crashed);
+    if let Some(dir) = state_dir {
+        hefest_update::report::watch(dir, "app", updates::VERSION);
+    }
     hefest_sys::process::leave_folder();
     let app = gpui_platform::application().with_assets(Icons);
 
@@ -226,7 +202,15 @@ fn main() {
         }
     });
 
+    let timed = std::env::var_os("HEFEST_MAC_TIMING").is_some();
+    let mark = move |what: &str| {
+        if timed {
+            eprintln!("{what} after {:?}", started.elapsed());
+        }
+    };
+    mark("before the app");
     app.run(move |cx: &mut App| {
+        mark("the app runs");
         actions::bind(cx);
         cx.on_action(quit);
         cx.on_action(|_: &NewWindow, cx| open_window(None, cx));
@@ -254,13 +238,11 @@ fn main() {
         others::start(&host, cx);
         let agents = paths.as_ref().map(agents::dir);
         cx.on_app_quit(move |cx| {
-            for w in cx.windows() {
-                if let Some(w) = w.downcast::<Workspace>() {
-                    let _ = w.update(cx, |w, _, cx| {
-                        w.save_session(cx);
-                        w.keep_unsaved(true, cx);
-                    });
-                }
+            for (_, view) in sessions::all(cx) {
+                view.update(cx, |w, cx| {
+                    w.save_session(cx);
+                    w.keep_unsaved(true, cx);
+                });
             }
             if let Some(agents) = &agents {
                 let _ = std::fs::remove_dir_all(agents);
@@ -270,7 +252,7 @@ fn main() {
         .detach();
         // A driven run only asks a test server.
         let look = cfg!(not(feature = "drive")) || std::env::var_os("HEFEST_RELEASES").is_some();
-        let look = look && workspace::checks_updates(paths.as_ref());
+        let look = look && work::checks_updates(paths.as_ref());
         updates::start(paths.as_ref(), look, cx);
         if open.is_empty() {
             open_window(None, cx);
@@ -278,8 +260,12 @@ fn main() {
         for path in open.drain(..) {
             open_window(Some(path), cx);
         }
+        mark("the window is there");
         if !cfg!(feature = "drive") {
             cx.activate(true);
+        }
+        if crashed {
+            report::ask(cx);
         }
 
         cx.spawn(async move |cx| {
@@ -294,7 +280,7 @@ fn main() {
         })
         .detach();
 
-        if std::env::var_os("HEFEST_MAC_TIMING").is_some() {
+        if timed {
             cx.spawn(async move |cx| {
                 let window = loop {
                     if let Some(w) = cx.update(|cx| cx.windows().first().copied()) {
@@ -306,7 +292,7 @@ fn main() {
                 };
                 let _ = window.update(cx, |_, window, _| {
                     window.on_next_frame(move |_, _| {
-                        eprintln!("first frame after {:?}", started.elapsed());
+                        mark("first frame");
                     });
                 });
             })
@@ -320,47 +306,33 @@ fn main() {
 /// Its notification was clicked.
 pub fn show_agent(id: u64, cx: &mut App) {
     cx.activate(true);
-    for w in cx.windows() {
-        let Some(w) = w.downcast::<Workspace>() else {
-            continue;
-        };
-        let _ = w.update(cx, |w, window, cx| {
-            if w.agents.get(id).is_some() {
-                window.activate_window();
-                w.show_agent(id, window, cx);
-            }
-        });
+    if let Some(found) = sessions::find(cx, |w| w.agents.get(id).is_some()) {
+        sessions::go(found, move |w, window, cx| w.show_agent(id, window, cx), cx);
     }
 }
 
 /// Shows the window that has it open, else uses the empty window if there is one.
 pub fn open_path(path: PathBuf, cx: &mut App) {
     let path = dunce::canonicalize(&path).unwrap_or(path);
-    let find = |cx: &App, is_it: &dyn Fn(&Workspace) -> bool| {
-        let all = cx.windows().into_iter();
-        all.filter_map(|w| w.downcast::<Workspace>())
-            .find(|w| w.read(cx).is_ok_and(is_it))
-    };
     let folder = path.is_dir();
     let is_main = |w: &Workspace| w.root.as_ref() == Some(&path);
     let holds = |w: &Workspace| match folder {
         true => w.folders().contains(&path),
         false => w.folders().iter().any(|f| path.starts_with(f)),
     };
-    if let Some(w) = find(cx, &is_main).or_else(|| find(cx, &holds)) {
-        let _ = w.update(cx, |w, window, cx| {
-            window.activate_window();
+    if let Some(found) = sessions::find(cx, is_main).or_else(|| sessions::find(cx, holds)) {
+        let show = move |w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
             if !folder {
                 w.open_file(&path, window, cx);
             } else if w.root.as_ref() == Some(&path) {
                 w.add_kept(window, cx);
             }
-        });
-        return;
+        };
+        return sessions::go(found, show, cx);
     }
-    match find(cx, &Workspace::is_empty) {
-        Some(w) => {
-            let _ = w.update(cx, |w, window, cx| w.open(&path, window, cx));
+    match sessions::find(cx, Workspace::is_empty) {
+        Some(found) => {
+            sessions::go(found, move |w, window, cx| w.open(&path, window, cx), cx);
         }
         None => open_window(Some(path), cx),
     }
@@ -394,7 +366,26 @@ fn file_path(url: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::file_path;
+
+    /// What a folder of this program may use: itself, and what is below it. The rest is about the
+    /// one window, and each part of it adds to `Workspace`.
+    #[test]
+    fn what_is_below_knows_nothing_of_what_is_above() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for (part, may) in [("base", &["base"][..]), ("views", &["base", "views"])] {
+            for file in std::fs::read_dir(source.join(part)).unwrap() {
+                let file = file.unwrap().path();
+                let text = std::fs::read_to_string(&file).unwrap();
+                for used in text.split("crate::").skip(1) {
+                    let end = used.find(|c: char| !c.is_alphanumeric() && c != '_');
+                    let used = &used[..end.unwrap_or(used.len())];
+                    assert!(may.contains(&used), "{} uses {used}", file.display());
+                }
+            }
+        }
+    }
 
     #[test]
     fn file_urls_become_paths() {

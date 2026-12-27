@@ -56,11 +56,35 @@ pub fn program(name: &str) -> Option<&'static Program> {
     PROGRAMS.iter().find(|p| p.name == name)
 }
 
+/// What kind of thing an agent wants to do. It comes from the tool it uses, not from its words.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wish {
+    /// A command in a shell.
+    Run,
+    /// Files get another content.
+    Change,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl Wish {
+    /// After "Claude" or "It".
+    pub fn title(self) -> &'static str {
+        match self {
+            Wish::Run => "wants to run a command",
+            Wish::Change => "wants to change a file",
+            Wish::Other => "wants to do this",
+        }
+    }
+}
+
 /// Something an agent may only do if you say so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Request {
     /// What an answer is given to.
     pub id: String,
+    pub wish: Wish,
     /// What it wants to do, word for word.
     pub what: String,
     /// That is all of it, and all of it can be seen. If not, it is answered in its terminal.

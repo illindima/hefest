@@ -97,8 +97,73 @@ pub enum Dir {
     Down,
 }
 
-pub const MIN_RATIO: f32 = 0.1;
-pub const MAX_RATIO: f32 = 0.9;
+impl Dir {
+    /// Of a split towards that side.
+    pub fn axis(self) -> Axis {
+        match self {
+            Dir::Left | Dir::Right => Axis::Horizontal,
+            Dir::Up | Dir::Down => Axis::Vertical,
+        }
+    }
+
+    /// Whether what is on that side comes first.
+    pub fn is_first(self) -> bool {
+        matches!(self, Dir::Left | Dir::Up)
+    }
+}
+
+/// Ways to arrange panes at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Arrange {
+    /// All side by side.
+    Columns,
+    /// One above the other.
+    Rows,
+    /// Rows of as many columns.
+    Grid,
+    /// The first one large on the left, the others in a column beside it.
+    Main,
+}
+
+impl Arrange {
+    /// These panes, in reading order. `None`: there are none.
+    pub fn tree(self, panes: &[PaneId]) -> Option<Node> {
+        let leaves = |of: &[PaneId]| of.iter().copied().map(Node::leaf).collect::<Vec<_>>();
+        match self {
+            Arrange::Columns => Node::line(leaves(panes), Axis::Horizontal),
+            Arrange::Rows => Node::line(leaves(panes), Axis::Vertical),
+            Arrange::Grid => {
+                let columns = (1..).find(|c| c * c >= panes.len())?.max(1);
+                // The rows above have one more where it does not come out even.
+                let rows = panes.len().div_ceil(columns).max(1);
+                let (each, more) = (panes.len() / rows, panes.len() % rows);
+                let mut rest = panes;
+                let rows = (0..rows).filter_map(|i| {
+                    let (row, after) = rest.split_at(each + usize::from(i < more));
+                    rest = after;
+                    Node::line(leaves(row), Axis::Horizontal)
+                });
+                Node::line(rows.collect(), Axis::Vertical)
+            }
+            Arrange::Main => {
+                let (first, others) = panes.split_first()?;
+                let first = Node::leaf(*first);
+                Some(match Node::line(leaves(others), Axis::Vertical) {
+                    Some(others) => Node::Split {
+                        axis: Axis::Horizontal,
+                        ratio: 0.6,
+                        first: Box::new(first),
+                        second: Box::new(others),
+                    },
+                    None => first,
+                })
+            }
+        }
+    }
+}
+
+pub const MIN_RATIO: f32 = 0.05;
+pub const MAX_RATIO: f32 = 0.95;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -115,9 +180,248 @@ pub enum Node {
     },
 }
 
+/// Where a pane was in its tab (see [`Node::place_of`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    axis: Axis,
+    ratio: f32,
+    first: bool,
+    beside: Vec<PaneId>,
+    /// It had a whole side.
+    whole: bool,
+    /// Of what is left beside this pane, which has a whole side of its own.
+    #[serde(default)]
+    within: Option<PaneId>,
+}
+
+impl Place {
+    /// Along the bottom, under everything.
+    pub fn below(ratio: f32) -> Self {
+        Self {
+            axis: Axis::Vertical,
+            ratio,
+            first: false,
+            beside: Vec::new(),
+            whole: true,
+            within: None,
+        }
+    }
+
+    /// Along the left side of everything.
+    pub fn at_left(ratio: f32) -> Self {
+        Self {
+            axis: Axis::Horizontal,
+            first: true,
+            ..Self::below(ratio)
+        }
+    }
+
+    /// The whole left side is its own.
+    pub fn is_at_left(&self) -> bool {
+        self.is_beside() && self.first && self.whole && self.within.is_none()
+    }
+
+    /// Left or right of its neighbours, not above or below them.
+    pub fn is_beside(&self) -> bool {
+        self.axis == Axis::Horizontal
+    }
+
+    /// The space changed by these factors, and the pane there keeps its size.
+    pub fn keep_size(&mut self, wide: f32, high: f32) {
+        self.ratio = kept(self.axis, self.ratio, self.first, wide, high);
+    }
+}
+
+/// The ratio at which one side of a split is as large as before, after the space changed.
+fn kept(axis: Axis, ratio: f32, first: bool, wide: f32, high: f32) -> f32 {
+    let by = match axis {
+        Axis::Horizontal => wide,
+        Axis::Vertical => high,
+    };
+    let share = if first { ratio } else { 1. - ratio };
+    let share = share / by.max(0.01);
+    let ratio = if first { share } else { 1. - share };
+    ratio.clamp(MIN_RATIO, MAX_RATIO)
+}
+
 impl Node {
     pub fn leaf(pane: PaneId) -> Node {
         Node::Leaf { pane }
+    }
+
+    /// `all` beside or below each other, each as large as the next.
+    pub fn line(all: Vec<Node>, axis: Axis) -> Option<Node> {
+        let mut out: Option<(Node, f32)> = None;
+        for node in all.into_iter().rev() {
+            out = Some(match out {
+                None => (node, 1.),
+                Some((rest, n)) => (
+                    Node::Split {
+                        axis,
+                        ratio: (1. / (n + 1.)).clamp(MIN_RATIO, MAX_RATIO),
+                        first: Box::new(node),
+                        second: Box::new(rest),
+                    },
+                    n + 1.,
+                ),
+            });
+        }
+        out.map(|(node, _)| node)
+    }
+
+    /// How many panes are in a row along `axis`.
+    fn along(&self, axis: Axis) -> usize {
+        match self {
+            Node::Leaf { .. } => 1,
+            Node::Split {
+                axis: a,
+                first,
+                second,
+                ..
+            } => {
+                let (first, second) = (first.along(axis), second.along(axis));
+                if *a == axis {
+                    first + second
+                } else {
+                    first.max(second)
+                }
+            }
+        }
+    }
+
+    /// Gives every pane as much room as those beside it.
+    pub fn even_out(&mut self) {
+        if let Node::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } = self
+        {
+            let (a, b) = (first.along(*axis) as f32, second.along(*axis) as f32);
+            *ratio = (a / (a + b)).clamp(MIN_RATIO, MAX_RATIO);
+            first.even_out();
+            second.even_out();
+        }
+    }
+
+    /// Takes leaf `id` to a side of leaf `beside`, half of whose room it gets. Returns `false`
+    /// if nothing changed.
+    pub fn put_beside(&mut self, id: PaneId, beside: PaneId, side: Dir) -> bool {
+        if id == beside || !self.contains(beside) || self.remove(id).is_none() {
+            return false;
+        }
+        self.split(beside, side.axis(), id);
+        if side.is_first() {
+            self.swap_sibling(id);
+        }
+        true
+    }
+
+    /// Takes leaf `id` to a whole side of the tab.
+    pub fn put_at_side(&mut self, id: PaneId, side: Dir) -> bool {
+        if self.remove(id).is_none() {
+            return false;
+        }
+        let n = self.along(side.axis()) as f32;
+        let share = 1. / (n + 1.);
+        let first = side.is_first();
+        self.wrap(
+            id,
+            side.axis(),
+            if first { share } else { 1. - share },
+            first,
+        );
+        true
+    }
+
+    /// Where leaf `id` is, to put it back there. `None`: not in the tree, or all of it.
+    pub fn place_of(&self, id: PaneId) -> Option<Place> {
+        let Node::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } = self
+        else {
+            return None;
+        };
+        let is = |n: &Node| matches!(n, Node::Leaf { pane } if *pane == id);
+        let place = |first, other: &Node| Place {
+            axis: *axis,
+            ratio: *ratio,
+            first,
+            beside: other.leaves(),
+            whole: true,
+            within: None,
+        };
+        match (is(first), is(second)) {
+            (true, _) => return Some(place(true, second)),
+            (_, true) => return Some(place(false, first)),
+            _ => {}
+        }
+        let (mut found, other) = match first.place_of(id) {
+            Some(p) => (p, second),
+            None => (second.place_of(id)?, first),
+        };
+        found.within = match **other {
+            Node::Leaf { pane } if found.whole && found.within.is_none() => Some(pane),
+            _ => None,
+        };
+        found.whole = found.within.is_some();
+        Some(found)
+    }
+
+    /// The space changed by these factors: leaf `id` keeps its size.
+    pub fn keep_size(&mut self, id: PaneId, wide: f32, high: f32) {
+        let Node::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } = self
+        else {
+            return;
+        };
+        let is = |n: &Node| matches!(n, Node::Leaf { pane } if *pane == id);
+        match (is(first), is(second)) {
+            (false, false) => {
+                first.keep_size(id, wide, high);
+                second.keep_size(id, wide, high);
+            }
+            (at_first, _) => *ratio = kept(*axis, *ratio, at_first, wide, high),
+        }
+    }
+
+    /// Puts a new leaf where one was: beside what is left of its neighbours, or along the
+    /// whole side it had.
+    pub fn put_back(&mut self, id: PaneId, place: &Place) {
+        // The one with the other whole side stands aside for a moment.
+        let other = place.within.and_then(|o| Some((o, self.place_of(o)?)));
+        if let Some((other, at)) = other.filter(|(_, at)| at.whole && at.within.is_none()) {
+            self.remove(other);
+            self.wrap(id, place.axis, place.ratio, place.first);
+            return self.put_back(other, &at);
+        }
+        let mut left = place.beside.clone();
+        left.retain(|b| self.contains(*b));
+        let mut node = self;
+        while !place.whole && !left.is_empty() {
+            let deeper = |n: &Node| left.iter().all(|b| n.contains(*b));
+            let second = match &*node {
+                Node::Split { first, .. } if deeper(first) => false,
+                Node::Split { second, .. } if deeper(second) => true,
+                _ => break,
+            };
+            let Node::Split {
+                first, second: s, ..
+            } = node
+            else {
+                return;
+            };
+            node = if second { s } else { first };
+        }
+        node.wrap(id, place.axis, place.ratio, place.first);
     }
 
     /// Pane ids in reading order (left-to-right, top-to-bottom).
@@ -753,6 +1057,128 @@ mod tests {
         let n = three();
         assert_eq!(n.leaves(), vec![p(1), p(2), p(3)]);
         assert!(!Node::leaf(p(1)).clone().split(p(9), Axis::Vertical, p(2)));
+    }
+
+    #[test]
+    fn a_pane_comes_back_to_where_it_was() {
+        // 1 | (2 / 3)
+        for id in [1, 2, 3] {
+            let mut n = three();
+            let place = n.place_of(p(id)).unwrap();
+            n.remove(p(id)).unwrap();
+            n.put_back(p(id), &place);
+            assert_eq!(n, three(), "{id}");
+        }
+        assert_eq!(Node::leaf(p(1)).place_of(p(1)), None);
+        assert_eq!(three().place_of(p(9)), None);
+        // Its neighbour went meanwhile: along the same side of all that is left.
+        let mut n = three();
+        let place = n.place_of(p(3)).unwrap();
+        n.remove(p(3)).unwrap();
+        n.remove(p(2)).unwrap();
+        n.put_back(p(3), &place);
+        assert_eq!(n.leaves(), vec![p(1), p(3)]);
+        // One along a whole side stays that, whatever came beside the others.
+        let mut n = three();
+        n.wrap(p(4), Axis::Vertical, 0.7, false);
+        let place = n.place_of(p(4)).unwrap();
+        n.remove(p(4)).unwrap();
+        n.wrap(p(5), Axis::Horizontal, 0.5, false);
+        n.put_back(p(4), &place);
+        let Node::Split { second, axis, .. } = &n else {
+            panic!()
+        };
+        assert_eq!((&**second, *axis), (&Node::leaf(p(4)), Axis::Vertical));
+        let mut n = three();
+        n.put_back(p(0), &Place::below(0.7));
+        assert_eq!(n.leaves(), vec![p(1), p(2), p(3), p(0)]);
+        // Two with whole sides, whichever goes and comes first.
+        n.put_back(p(9), &Place::at_left(0.2));
+        let before = n.clone();
+        for order in [[0, 9], [9, 0]] {
+            let gone = order.map(|id| {
+                let place = n.place_of(p(id)).unwrap();
+                n.remove(p(id));
+                (id, place)
+            });
+            for (id, place) in gone.iter().rev() {
+                n.put_back(p(*id), place);
+            }
+            assert_eq!(n, before, "{order:?}");
+        }
+        // It is still under all of the others, not under the one it was beside.
+        let place = n.place_of(p(0)).unwrap();
+        n.remove(p(0));
+        assert!(n.split(p(3), Axis::Horizontal, p(4)));
+        n.put_back(p(0), &place);
+        let mut same = n.clone();
+        same.remove(p(9));
+        assert!(same.place_of(p(0)).unwrap().whole);
+    }
+
+    #[test]
+    fn a_pane_keeps_its_size_in_a_larger_window() {
+        let mut n = three();
+        n.put_back(p(9), &Place::at_left(0.25));
+        n.keep_size(p(9), 2., 1.);
+        let Node::Split { ratio, .. } = &n else {
+            panic!()
+        };
+        assert!((ratio - 0.125).abs() < 1e-4);
+        // At the bottom, only its height counts.
+        n.keep_size(p(3), 2., 1.);
+        n.keep_size(p(3), 1., 2.);
+        let at = n.place_of(p(3)).unwrap();
+        assert!((at.ratio - 0.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn panes_are_arranged_in_reading_order_and_evenly() {
+        let area = Rect::new(0, 0, 120, 60);
+        let sizes = |how: Arrange, n: u64| {
+            let all: Vec<PaneId> = (1..=n).map(p).collect();
+            let tree = how.tree(&all).unwrap();
+            assert_eq!(tree.leaves(), all);
+            let rects = tree.rects(area);
+            rects
+                .iter()
+                .map(|(_, r)| (r.width, r.height))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(Arrange::Grid, 1), [(120, 60)]);
+        assert_eq!(sizes(Arrange::Grid, 4), [(60, 30); 4]);
+        assert_eq!(
+            sizes(Arrange::Grid, 5),
+            [(40, 30), (40, 30), (40, 30), (60, 30), (60, 30)]
+        );
+        assert_eq!(sizes(Arrange::Columns, 3), [(40, 60); 3]);
+        assert_eq!(sizes(Arrange::Rows, 3), [(120, 20); 3]);
+        assert_eq!(sizes(Arrange::Main, 3), [(72, 60), (48, 30), (48, 30)]);
+        assert_eq!(Arrange::Grid.tree(&[]), None);
+
+        // 1 | 2 | 3, after two splits of halves.
+        let mut n = Node::leaf(p(1));
+        n.split(p(1), Axis::Horizontal, p(2));
+        n.split(p(2), Axis::Horizontal, p(3));
+        n.even_out();
+        assert_eq!(n, Arrange::Columns.tree(&[p(1), p(2), p(3)]).unwrap());
+    }
+
+    #[test]
+    fn a_pane_is_put_beside_another_or_at_a_whole_side() {
+        let mut n = three();
+        assert!(n.put_beside(p(1), p(3), Dir::Left));
+        // 2 / (1 | 3)
+        assert_eq!(n.leaves(), vec![p(2), p(1), p(3)]);
+        assert!(!n.put_beside(p(1), p(1), Dir::Left));
+        assert!(!n.put_beside(p(1), p(9), Dir::Left));
+        assert_eq!(n.leaves().len(), 3);
+        assert!(n.put_at_side(p(3), Dir::Up));
+        assert_eq!(n.leaves(), vec![p(3), p(2), p(1)]);
+        // As large as each of those below it.
+        let rects = n.rects(Rect::new(0, 0, 90, 90));
+        assert!(rects.iter().all(|(_, r)| r.height == 30 && r.width == 90));
+        assert!(!Node::leaf(p(1)).put_at_side(p(1), Dir::Up));
     }
 
     #[test]

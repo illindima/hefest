@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct MacConfig {
     pub theme: MacTheme,
+    pub layout: AppLayout,
     /// Percent, for all text and the rows it is in.
     pub zoom: u16,
     /// Percent on top of that, for code and diffs alone.
@@ -21,12 +22,13 @@ impl Default for MacConfig {
     fn default() -> Self {
         Self {
             theme: MacTheme::Auto,
+            layout: AppLayout::Menu,
             zoom: 100,
             editor_zoom: 100,
-            text_size: 12,
-            explorer_size: 15,
-            editor_size: 12,
-            terminal_size: 11,
+            text_size: 13,
+            explorer_size: 14,
+            editor_size: 13,
+            terminal_size: 13,
             code_font: "Menlo".into(),
         }
     }
@@ -40,6 +42,48 @@ pub enum MacTheme {
     Auto,
     Dark,
     Light,
+}
+
+/// What is around the panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppLayout {
+    /// Only your work, beside the bar on the left.
+    #[default]
+    Menu,
+    /// Sessions on a shelf below your work.
+    Shelf,
+    /// The same, and each agent of a session in a pane of its own beside what they changed.
+    Agents,
+}
+
+impl AppLayout {
+    pub const ALL: [Self; 3] = [Self::Menu, Self::Shelf, Self::Agents];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Menu => "Simple",
+            Self::Shelf => "Shelf",
+            Self::Agents => "Agents",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Menu => "Your files, panes and agents",
+            Self::Shelf => "The same, with sessions as cards below",
+            Self::Agents => "Agents side by side on one task, with their result",
+        }
+    }
+
+    /// The next one.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Menu => Self::Shelf,
+            Self::Shelf => Self::Agents,
+            Self::Agents => Self::Menu,
+        }
+    }
 }
 
 impl MacConfig {
@@ -58,6 +102,18 @@ impl MacConfig {
             text = Self::with(&text, "zoom", zoom, |c| &mut c.zoom)?;
         }
         Some(text)
+    }
+
+    /// The same with another layout.
+    pub fn with_layout(text: &str, layout: AppLayout) -> Option<String> {
+        let value = match layout {
+            AppLayout::Menu => "menu",
+            AppLayout::Shelf => "shelf",
+            AppLayout::Agents => "agents",
+        };
+        super::edit::set(text, &["app", "mac"], "layout", value, |c| {
+            c.mac.layout = layout;
+        })
     }
 
     fn with(
@@ -88,7 +144,7 @@ mod tests {
             .filter(|(a, b)| a != b)
             .collect();
         assert_eq!(changed.len(), 1);
-        assert!(changed[0].0.starts_with("  zoom: 110            # percent"));
+        assert_eq!(changed[0].0, "  zoom: 110");
         for (text, want) in [
             ("", "app:\n  zoom: 90\n"),
             (
@@ -106,6 +162,24 @@ mod tests {
         // Not worth guessing at, and a broken file is not touched.
         assert_eq!(MacConfig::with_zooms("mac: {zoom: 120}\n", 90, 100), None);
         assert_eq!(MacConfig::with_zooms("ui: [", 90, 100), None);
+    }
+
+    #[test]
+    fn the_layout_is_changed_in_place() {
+        for text in [Config::template(), "", "mac:\n  zoom: 120 # big\n"] {
+            let mut new = text.to_string();
+            let mut layout = AppLayout::Menu;
+            for want in [AppLayout::Shelf, AppLayout::Agents] {
+                layout = layout.other();
+                new = MacConfig::with_layout(&new, layout).unwrap();
+                assert_eq!(Config::from_yaml(&new).unwrap().0.mac.layout, want);
+            }
+            let back = MacConfig::with_layout(&new, layout.other()).unwrap();
+            assert_eq!(
+                Config::from_yaml(&back).unwrap().0,
+                Config::from_yaml(text).unwrap().0
+            );
+        }
     }
 
     #[test]

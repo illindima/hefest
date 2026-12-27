@@ -1,0 +1,191 @@
+use super::*;
+
+#[gpui::test]
+fn servers_wait_for_trust_in_the_folder(cx: &mut TestAppContext) {
+    let (view, file) = edited("trust", cx);
+    let cx = &mut window(cx);
+    let dir = file.parent().unwrap().to_path_buf();
+    std::fs::write(dir.join("a.ts"), "let a = 1\n").unwrap();
+    let fake = hefest_lsp::fake::Server::start(|_, _| Vec::new());
+    let seen = fake.clone();
+    view.update_in(cx, |w, window, cx| {
+        w.be_in(&dir);
+        w.lsp.fake = Some(fake);
+        w.open_file(&dir.join("a.ts"), window, cx);
+    });
+    for _ in 0..200 {
+        if cx.has_pending_prompt() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+    assert!(cx.has_pending_prompt());
+    let answer = |w: &Workspace| w.trusts.answer(&dir);
+    assert!(view.read_with(cx, |w, _| w.lsp.held.contains(&dir) && answer(w).is_none()));
+    assert!(seen.methods().is_empty(), "nothing runs before the answer");
+    cx.simulate_prompt_answer("Don’t Trust");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |w, _| answer(w)), Some(false));
+    assert!(!cx.has_pending_prompt() && seen.methods().is_empty());
+    // Asked for again from the commands.
+    view.update_in(cx, |w, window, cx| w.ask_trust_here(window, cx));
+    cx.simulate_prompt_answer("Trust");
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if !seen.methods().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(seen.methods().contains(&"initialize".to_string()));
+}
+
+#[gpui::test]
+fn servers_format_on_save_and_know_definitions(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let (view, other) = edited("servers", cx);
+    let mut cx = window(cx);
+    let cx = &mut cx;
+    let dir = other.parent().unwrap().to_path_buf();
+    std::fs::write(dir.join("a.ts"), "let a = 'x'\nuse(a)\n").unwrap();
+    std::fs::write(dir.join("lib.ts"), "// first\nexport function use() {}\n").unwrap();
+    let place = |line, from, to| json!({"start": {"line": line, "character": from}, "end": {"line": line, "character": to}});
+    let lib = hefest_lsp::uri::from_path(&dir.join("lib.ts"));
+    let can = json!({"documentFormattingProvider": true, "definitionProvider": true});
+    let mistake = json!({"range": place(0, 4, 5), "severity": 2, "message": "never changes"});
+    let fake = hefest_lsp::fake::Server::start(move |_, _| vec![mistake.clone()]);
+    let fake = fake.answering(can, move |method, _| match method {
+        "textDocument/definition" => Some(json!({"uri": lib, "range": place(1, 16, 19)})),
+        "textDocument/formatting" => Some(json!([{"range": place(0, 8, 11), "newText": "\"x\";"}])),
+        _ => None,
+    });
+    view.update_in(cx, |w, window, cx| {
+        w.be_in(&dir);
+        w.lsp.fake = Some(fake);
+        w.trusts.say(&dir, true).unwrap();
+        w.config.editor.format_on_save = true;
+        w.open_file(&dir.join("a.ts"), window, cx);
+    });
+    let settle =
+        |what: &str, cx: &mut gpui::VisualTestContext, done: &dyn Fn(&Workspace, &App) -> bool| {
+            wait_for(&view, what, cx, done);
+        };
+    settle("the problem", cx, &|w, _| w.problem_counts() == (0, 1));
+    cx.simulate_keystrokes("down cmd-s");
+    let file = dir.join("a.ts");
+    settle("the save", cx, &|_, _| {
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .starts_with("let a = \"x\";\n")
+    });
+    let place = |w: &Workspace, cx: &App| w.editor().map(|e| e.read(cx).place());
+    settle("the cursor stays", cx, &|w, cx| {
+        place(w, cx) == Some((1, 0))
+    });
+    cx.simulate_keystrokes("f12");
+    settle("the definition", cx, &|w, cx| place(w, cx) == Some((1, 16)));
+    // One step takes the formatting back.
+    cx.simulate_keystrokes("ctrl-- cmd-z");
+    settle("the undo", cx, &|w, cx| {
+        let text = w.editor().map(|e| e.read(cx).doc().text().to_string());
+        text.is_some_and(|t| t.starts_with("let a = 'x'\n"))
+    });
+}
+
+#[gpui::test]
+fn servers_suggest_and_explain(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let (view, other) = edited("suggests", cx);
+    let mut cx = window(cx);
+    let cx = &mut cx;
+    let dir = other.parent().unwrap().to_path_buf();
+    std::fs::write(dir.join("a.ts"), "let anvil = 1\n").unwrap();
+    let can = json!({
+        "hoverProvider": true,
+        "completionProvider": {"triggerCharacters": ["."], "resolveProvider": true},
+    });
+    let import = json!({
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+        "newText": "import { forge } from './f'\n",
+    });
+    let fake = hefest_lsp::fake::Server::start(|_, _| Vec::new());
+    let fake = fake.answering(can, move |method, params| match method {
+        "textDocument/completion" => Some(json!([
+            {"label": "forge", "kind": 3}, {"label": "forget", "kind": 6}, {"label": "anvil", "kind": 6},
+        ])),
+        "completionItem/resolve" => {
+            let mut item = params.clone();
+            item["documentation"] = json!(format!("About {}.", params["label"].as_str()?));
+            if params["label"] == "forge" {
+                item["additionalTextEdits"] = json!([import]);
+            }
+            Some(item)
+        }
+        "textDocument/hover" => Some(json!({"contents": "What an anvil is"})),
+        _ => None,
+    });
+    view.update_in(cx, |w, window, cx| {
+        w.be_in(&dir);
+        w.lsp.fake = Some(fake);
+        w.trusts.say(&dir, true).unwrap();
+        w.open_file(&dir.join("a.ts"), window, cx);
+    });
+    let text = |w: &Workspace, cx: &App| w.editor().unwrap().read(cx).doc().text().to_string();
+    let labels = |w: &Workspace, cx: &App| {
+        let e = w.editor().unwrap().read(cx);
+        let list = e.assist.typing.list.as_ref();
+        list.map(|l| l.shown().map(|s| s.label.clone()).collect::<Vec<_>>())
+    };
+    wait_for(&view, "the server", cx, &|w, _| {
+        let file = dir.join("a.ts");
+        w.lsp.of(&file).any(|(_, c)| c.can_complete())
+    });
+    cx.simulate_keystrokes("down");
+    cx.simulate_input("fo");
+    wait_for(&view, "the list", cx, &|w, cx| {
+        labels(w, cx) == Some(vec!["forge".into(), "forget".into()])
+    });
+    // The selected one is explained, then the other.
+    let docs = |w: &Workspace, cx: &App| {
+        let e = w.editor().unwrap().read(cx);
+        let list = e
+            .assist
+            .typing
+            .list
+            .as_ref()
+            .and_then(|l| l.current().cloned());
+        list.map_or(0, |s| s.more.docs.len())
+    };
+    wait_for(&view, "the docs", cx, &|w, cx| docs(w, cx) == 1);
+    cx.simulate_keystrokes("down");
+    wait_for(&view, "the other docs", cx, &|w, cx| docs(w, cx) == 1);
+    assert!(cx.debug_bounds("suggestions").is_some());
+    // More letters, then one is taken, with the import it needs.
+    cx.simulate_keystrokes("up enter");
+    wait_for(&view, "the import", cx, &|w, cx| {
+        text(w, cx) == "import { forge } from './f'\nlet anvil = 1\nforge"
+    });
+    assert_eq!(view.read_with(cx, |w, cx| labels(w, cx)), None);
+    // Esc puts the list away, and typing on in the word leaves it away.
+    cx.simulate_input(" fo");
+    wait_for(&view, "the list again", cx, &|w, cx| {
+        labels(w, cx).is_some()
+    });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("r");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |w, cx| labels(w, cx)), None);
+    // By hand it comes back, for nothing typed too.
+    cx.simulate_keystrokes("ctrl-space");
+    wait_for(&view, "the list by hand", cx, &|w, cx| {
+        labels(w, cx).is_some()
+    });
+    // What a name is; any key puts it away.
+    cx.simulate_keystrokes("escape up right right right right right f1");
+    let info = |w: &Workspace, cx: &App| w.editor().unwrap().read(cx).assist.info.is_some();
+    wait_for(&view, "the popup", cx, &|w, cx| info(w, cx));
+    assert!(cx.debug_bounds("info").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |w, cx| info(w, cx)));
+}

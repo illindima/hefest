@@ -3,7 +3,7 @@
 //! appends one line per event to the file named by `HEFEST_AGENT_EVENTS`.
 //!
 //! To three events it may answer: what the agent asks to be allowed ([`crate::ask`]), a file it is
-//! about to change that another worktree changed too, and its wish to stop ([`crate::checks`]).
+//! about to change that another agent or another worktree changes too, and its wish to stop ([`crate::checks`]).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,9 +14,10 @@ use hefest_core::model::ticket::visible;
 use hefest_git::{Elsewhere, Repo};
 use serde_json::{Map, Value, json};
 
-use crate::ask::{self, Answer, Asked};
+use crate::ask::{self, Answer, Asked, Wish};
 use crate::checks::{Checks, Outcome, TRIES};
 use crate::history;
+use crate::together::{self, Beside};
 
 /// How an agent's program is told where to report, and what for.
 pub const EVENTS: &str = "HEFEST_AGENT_EVENTS";
@@ -29,7 +30,7 @@ pub const HOOK: &str = "HEFEST_AGENT_HOOK";
 pub const ASKS: &str = "HEFEST_AGENT_ASKS";
 /// Where trust and the tests to pass are kept.
 pub const DATA: &str = "HEFEST_AGENT_DATA";
-/// Say so when another worktree changed the same file.
+/// Say so when another agent or another worktree changes the same file.
 pub const WARN: &str = "HEFEST_AGENT_WARN";
 /// All of them. What an agent's work starts does not get them.
 pub const OWN: [&str; 9] = [
@@ -246,6 +247,7 @@ impl Hook {
         };
         let asked = Asked {
             agent: self.events.clone(),
+            wish: wish(self.text("tool_name")),
             what,
             whole,
             // Claude Code asks in its terminal at the same time, and takes the first answer.
@@ -276,7 +278,8 @@ impl Hook {
 
     // ---- what others are changing --------------------------------------------------------
 
-    /// Holds an edit back once, if another worktree changed that file, too. What a hook adds
+    /// Holds an edit back once, if another agent in this folder is changing that file, or another
+    /// worktree changed it, too. What a hook adds
     /// to an edit that goes through is only read after it.
     fn warn(&self) -> i32 {
         if std::env::var_os(WARN).is_none() {
@@ -294,19 +297,40 @@ impl Hook {
         };
         let files: Vec<PathBuf> = files.iter().map(|f| at.join(f)).collect();
         let told = self.events.with_file_name("told");
-        let (tx, rx) = std::sync::mpsc::channel();
+        let events = self.events.clone();
+        let (tell_here, hear_here) = std::sync::mpsc::channel();
+        let (tell_there, hear_there) = std::sync::mpsc::channel();
         let looks = std::thread::Builder::new().spawn(move || {
-            let _ = tx.send(news(&files, &told));
+            // What is near is found at once, and is not lost when the rest takes too long.
+            let _ = tell_here.send(beside(&files, &events, &told));
+            let _ = tell_there.send(news(&files, &told));
         });
-        let found = looks.ok().and_then(|_| rx.recv_timeout(LOOKS).ok());
-        let Some(found) = found.filter(|f| !f.is_empty()) else {
+        if looks.is_err() {
+            return 0;
+        }
+        let begun = std::time::Instant::now();
+        let here = hear_here.recv_timeout(LOOKS).unwrap_or_default();
+        let left = LOOKS.saturating_sub(begun.elapsed());
+        let there = hear_there.recv_timeout(left).unwrap_or_default();
+        let said = if let Some((file, others)) = here.first() {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let names: Vec<&str> = others.iter().map(|o| o.name.as_str()).collect();
+            format!("{name} is being changed by {}", names.join(", "))
+        } else if let Some((file, others)) = there.first() {
+            let names: Vec<&str> = others.iter().map(|o| o.name.as_str()).collect();
+            format!("{file} is also changed in {}", names.join(", "))
+        } else {
             return 0;
         };
-        let (file, others) = &found[0];
-        let names: Vec<&str> = others.iter().map(|o| o.name.as_str()).collect();
-        let said = format!("{file} is also changed in {}", names.join(", "));
         self.note("HefestWarned", json!({"message": cut(&said, 200)}));
-        self.refuse(&warning(&found))
+        let mut why = Vec::new();
+        if !here.is_empty() {
+            why.push(warning_here(&here));
+        }
+        if !there.is_empty() {
+            why.push(warning(&there));
+        }
+        self.refuse(&why.join("\n\n"))
     }
 
     /// Turns down what the agent is about to do, each program in its own way.
@@ -359,7 +383,7 @@ impl Hook {
             Outcome::Passed => "passed",
             Outcome::NotTrusted => "untrusted",
             Outcome::Failed(..) => "failed",
-            Outcome::Nothing | Outcome::Overtaken => return 0,
+            Outcome::Overtaken => return 0,
         };
         self.note("HefestTests", json!({"state": state}));
         0
@@ -404,6 +428,51 @@ impl Since {
     }
 }
 
+/// Notes in `told` that the agent knows this. Whether it could be noted: else it would be told
+/// every time, and never get to change anything.
+fn note_told(told: &Path, line: &str) -> bool {
+    let mut open = std::fs::OpenOptions::new();
+    let noted = open.create(true).append(true).open(told);
+    let noted = noted.and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+    noted.is_ok()
+}
+
+/// The files among `files` that other agents in this folder are changing, and that the agent was
+/// not told of yet.
+fn beside(files: &[PathBuf], events: &Path, told: &Path) -> Vec<(PathBuf, Vec<Beside>)> {
+    let known = std::fs::read_to_string(told).unwrap_or_default();
+    let mut found = Vec::new();
+    for (file, mut others) in files.iter().zip(together::changing(events, files)) {
+        let line = |b: &Beside| format!("{} {:?}", b.id, file.display().to_string());
+        others.retain(|b| !known.lines().any(|l| l == line(b)) && note_told(told, &line(b)));
+        if !others.is_empty() {
+            found.push((file.clone(), others));
+        }
+    }
+    found
+}
+
+fn warning_here(found: &[(PathBuf, Vec<Beside>)]) -> String {
+    let mut text = String::from(
+        "Not changed yet, because another agent works in this folder and is changing the same \
+         file right now:\n",
+    );
+    for (file, others) in found {
+        for o in others.iter().take(5) {
+            let name = cut(&visible(&o.name), 80);
+            let file = visible(&file.display().to_string());
+            text.push_str(&format!("- {file}: \"{name}\"\n"));
+        }
+    }
+    text.push_str(
+        "Do another part of your work first if there is one. Then read the file again, because it \
+         is not as you knew it, and keep your change small and away from theirs. Do not undo what \
+         you did not write. To go on, make the same change again: you are told only once for each \
+         file and agent.",
+    );
+    text
+}
+
 /// The files among `files` that other worktrees changed, too, and that the agent was not told
 /// of yet. They are noted in `told`.
 fn news(files: &[PathBuf], told: &Path) -> Vec<(String, Vec<Elsewhere>)> {
@@ -421,14 +490,8 @@ fn news(files: &[PathBuf], told: &Path) -> Vec<(String, Vec<Elsewhere>)> {
             continue;
         };
         let others = repo.also_changed(&rel).unwrap_or_default();
-        if !others.is_empty() {
-            let mut open = std::fs::OpenOptions::new();
-            let noted = open.create(true).append(true).open(told);
-            let noted = noted.and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
-            // It would be held back every time.
-            if noted.is_ok() {
-                found.push((rel, others));
-            }
+        if !others.is_empty() && note_told(told, &line) {
+            found.push((rel, others));
         }
     }
     found
@@ -536,6 +599,14 @@ fn content(tool: &str, input: &Map<String, Value>, path: &str) -> String {
     text
 }
 
+fn wish(tool: &str) -> Wish {
+    match tool {
+        _ if is_shell(tool) => Wish::Run,
+        _ if CHANGES.contains(&&*tool.to_lowercase()) => Wish::Change,
+        _ => Wish::Other,
+    }
+}
+
 fn is_shell(tool: &str) -> bool {
     let tools = [
         "Bash",
@@ -634,6 +705,10 @@ fn short(mut event: Map<String, Value>) -> Value {
         }
     }
     let question = question(&event);
+    // Its last words, to be read aloud in a voice chat.
+    let stops = event.get("hook_event_name").and_then(Value::as_str) == Some("Stop");
+    let answer = event.get("last_assistant_message").filter(|_| stops);
+    let answer = answer.and_then(Value::as_str).map(|a| cut(a, 3000));
     event.retain(|k, _| {
         matches!(
             k.as_str(),
@@ -668,6 +743,9 @@ fn short(mut event: Map<String, Value>) -> Value {
     }
     if let Some(question) = question {
         event.insert("question".into(), question.into());
+    }
+    if let Some(answer) = answer {
+        event.insert("answer".into(), answer.into());
     }
     if let Some((what, _)) = wants {
         event.insert("wants".into(), cut(&what, 300).into());
@@ -894,6 +972,18 @@ mod tests {
         let odd = json!({"file_path": "/w/a", "path": "/etc/b", "content": "x", "safe": false});
         let (what, _) = ask("Write", odd).unwrap();
         assert!(what.contains("path: \"/etc/b\"") && what.contains("safe: false"));
+        // The headline follows the tool, whatever it was given.
+        let all = [
+            "Bash",
+            "execute_bash",
+            "Edit",
+            "apply_patch",
+            "mcp__x__run",
+            "",
+        ]
+        .map(wish);
+        use Wish::*;
+        assert_eq!(all, [Run, Run, Change, Change, Other, Other]);
         // A question to you is answered where it is asked.
         assert_eq!(ask("AskUserQuestion", json!({})), None);
     }

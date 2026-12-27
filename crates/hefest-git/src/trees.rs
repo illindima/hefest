@@ -502,6 +502,18 @@ impl Repo {
         Ok(root.with_file_name(trees).join(folder))
     }
 
+    /// This name for a branch, with a number if there is a branch or a folder of that name.
+    pub fn free_branch(&self, name: &str) -> Result<String> {
+        let mut out = name.to_string();
+        for n in 2..100 {
+            if self.tip(&out)?.is_none() && !self.new_tree_path(&out)?.exists() {
+                return Ok(out);
+            }
+            out = format!("{name}-{n}");
+        }
+        Err(GitError::Failed(format!("There are many {name} already")))
+    }
+
     /// Makes a worktree for a branch: a new one that starts at the base, or one there is.
     pub fn add_tree(&self, branch: &str) -> Result<PathBuf> {
         let branch = branch.trim();

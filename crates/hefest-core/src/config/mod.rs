@@ -399,12 +399,15 @@ ui:
 
 app:                   # the app with its own window; a saved change shows at once
   theme: auto          # auto (follows the system) | dark | light
-  zoom: 100            # percent, 70 to 200: all text and rows; cmd or ctrl with plus, minus, 0
-  editor_zoom: 100     # percent, 50 to 400: code and diffs; the same keys there, or the wheel
-  text_size: 12        # menus, tabs, panels
-  explorer_size: 15    # the file explorer
-  editor_size: 12      # code and diffs
-  terminal_size: 11    # shells and agents
+  layout: menu         # menu (simple) | shelf (sessions below your work) | agents (side by side)
+  # percent, 70 to 200: everything, code and terminals too; cmd or ctrl with plus, minus, 0, or
+  # with the wheel
+  zoom: 100
+  editor_zoom: 100     # percent, 50 to 400, on top of that: code and diffs alone
+  text_size: 13        # menus, tabs, panels
+  explorer_size: 14    # the file explorer
+  editor_size: 13      # code and diffs
+  terminal_size: 13    # shells and agents
   code_font: Menlo     # any installed monospaced font (Menlo is Consolas on Windows)
 
 keymap:

@@ -1,15 +1,18 @@
-//! New versions from GitHub releases, for the terminal program and for the app
-//! with its own window ([`app`]): finding them, at every start, once a day or when asked, and
-//! putting them in place.
+//! New versions, for the terminal program and for the app with its own window ([`app`]):
+//! finding them, at every start, once a day or when asked, and putting them in place. They come
+//! from GitHub's releases, or from Hefest's own server ([`server`]) in builds that know one.
+//! There, [`report`] sends what somebody wants to say about a problem.
 //!
 //! Downloads go through the system's `curl` and archives through its `tar` (both ship with
 //! macOS, Linux distributions and Windows 10+), the same tools `install.sh` uses, so Hefest
 //! needs no TLS stack of its own. An archive's SHA-256 is checked before it is unpacked.
 
 pub mod app;
+pub mod report;
+pub mod server;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use hefest_sys::process::background_command;
@@ -73,9 +76,12 @@ fn curl(args: &[&str]) -> anyhow::Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// The newest released version, from where `releases/latest` redirects (no API, so no
-/// rate limit).
+/// The newest released version. On GitHub: from where `releases/latest` redirects (no API, so
+/// no rate limit).
 pub fn latest() -> anyhow::Result<String> {
+    if let Some(server) = server::ours() {
+        return Ok(server.newest()?.version);
+    }
     let url = format!("{}/latest", releases());
     let out = curl(&["-I", "--max-time", "20", "-w", "\n%{url_effective}", &url])?;
     let text = String::from_utf8_lossy(&out);
@@ -102,6 +108,9 @@ fn verify(archive: &[u8], sums: &str) -> anyhow::Result<()> {
 
 /// Whether release `version` comes with the archive `asset`.
 fn has(version: &str, asset: &str) -> anyhow::Result<bool> {
+    if let Some(server) = server::ours() {
+        return Ok(server.release(version)?.files.contains_key(asset));
+    }
     let url = format!("{}/download/v{version}/{asset}", releases());
     let out = background_command("curl")
         .args(["-sSLI", "--retry", "2", "--connect-timeout", "10"])
@@ -132,11 +141,17 @@ fn fetch(version: &str, asset: &str, beside: Option<&Path>) -> anyhow::Result<te
         None => folder.tempdir(),
     }
     .context("creating a private temporary folder")?;
-    let base = format!("{}/download/v{version}", releases());
     // Checked in memory, then written once: what is unpacked is what was checked.
-    let bytes = curl(&[&format!("{base}/{asset}")])?;
-    let sums = curl(&[&format!("{base}/{asset}.sha256")])?;
-    verify(&bytes, &String::from_utf8_lossy(&sums))?;
+    let bytes = match server::ours() {
+        Some(server) => server.file(version, asset)?,
+        None => {
+            let base = format!("{}/download/v{version}", releases());
+            let bytes = curl(&[&format!("{base}/{asset}")])?;
+            let sums = curl(&[&format!("{base}/{asset}.sha256")])?;
+            verify(&bytes, &String::from_utf8_lossy(&sums))?;
+            bytes
+        }
+    };
     let archive = tmp.path().join(asset);
     std::io::Write::write_all(
         &mut std::fs::OpenOptions::new()
@@ -188,13 +203,7 @@ struct Checked {
     latest: String,
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-/// The release newer than `current`, if any. GitHub is asked, unless the answer in `file` is
+/// The release newer than `current`, if any. The server or GitHub is asked, unless the answer in `file` is
 /// younger than `keep`; without a network the last answer counts, however old. Blocking:
 /// call it off the UI thread.
 pub fn newer_release(file: &Path, current: &str, keep: Duration) -> Option<String> {
@@ -211,7 +220,7 @@ fn newer(
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok());
     let latest = match known {
-        Some(c) if now().saturating_sub(c.at) < keep.as_secs() => c.latest,
+        Some(c) if hefest_sys::now().saturating_sub(c.at) < keep.as_secs() => c.latest,
         known => match ask() {
             Ok(latest) => {
                 remember(file, &latest);
@@ -229,7 +238,7 @@ fn newer(
 /// Keeps the answer for the next check, of the terminal program or of the app.
 fn remember(file: &Path, latest: &str) {
     let checked = Checked {
-        at: now(),
+        at: hefest_sys::now(),
         latest: latest.to_string(),
     };
     if let Some(dir) = file.parent() {
@@ -297,7 +306,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("update.json");
         let known = Checked {
-            at: now() - age,
+            at: hefest_sys::now() - age,
             latest: latest.into(),
         };
         std::fs::write(&file, serde_json::to_vec(&known).unwrap()).unwrap();

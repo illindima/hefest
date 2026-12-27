@@ -15,8 +15,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub use hefest_core::model::agent::Answer;
 use hefest_core::model::agent::Request;
+pub use hefest_core::model::agent::{Answer, Wish};
 use hefest_sys::{files, local};
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,9 @@ fn word(answer: Answer) -> &'static str {
 pub struct Asked {
     /// The file the agent reports to, which tells whose question it is.
     pub agent: PathBuf,
+    /// Agents that run since before an update do not say it.
+    #[serde(default)]
+    pub wish: Wish,
     pub what: String,
     pub whole: bool,
     pub hidden: bool,
@@ -184,6 +187,7 @@ impl Asks {
             if let Some(asked) = asked {
                 let request = Request {
                     id: id.to_string(),
+                    wish: asked.wish,
                     what: asked.what.clone(),
                     whole: asked.whole,
                     hidden: asked.hidden,
@@ -226,6 +230,7 @@ mod tests {
     fn asked(what: &str, whole: bool) -> Asked {
         Asked {
             agent: "/a/events.jsonl".into(),
+            wish: Wish::Run,
             what: what.into(),
             whole,
             hidden: false,
@@ -259,6 +264,7 @@ mod tests {
             let hook = start(&dir, asked("cargo test", true));
             let request = first(&mut asks);
             assert_eq!(request.what, "cargo test");
+            assert_eq!(request.wish, Wish::Run);
             if answer == Answer::Allow {
                 assert!(asks.answer(&request, answer).is_err(), "nobody read it yet");
                 std::thread::sleep(READ);

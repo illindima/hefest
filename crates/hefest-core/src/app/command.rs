@@ -4,7 +4,7 @@ use crate::app::action::{Action, KeepAwake, PaneCommand};
 use crate::config::AwakeWhen;
 use crate::model::agent::Answer;
 use crate::model::find::FindRequest;
-use crate::model::layout::{Axis, Dir, PaneKind};
+use crate::model::layout::{Arrange, Axis, Dir, PaneKind};
 use crate::model::task::What;
 use crate::{GitCommand, PromptKind};
 
@@ -41,6 +41,11 @@ commands! {
     "pane.split_up", "Pane: split up" => Action::SplitBefore { axis: Axis::Vertical };
     "pane.close", "Pane: close" => Action::ClosePane;
     "pane.zoom", "Pane: toggle zoom" => Action::ToggleZoom;
+    "pane.grid", "Pane: arrange all as a grid" => Action::Arrange(Arrange::Grid);
+    "pane.columns", "Pane: arrange all side by side" => Action::Arrange(Arrange::Columns);
+    "pane.rows", "Pane: arrange all one above the other" => Action::Arrange(Arrange::Rows);
+    "pane.main", "Pane: this one large, the others beside it" => Action::Arrange(Arrange::Main);
+    "pane.even", "Pane: give all the same size" => Action::EvenOut;
     "pane.focus_next", "Pane: focus next" => Action::FocusNext;
     "pane.focus_prev", "Pane: focus previous" => Action::FocusPrev;
     "pane.focus_left", "Pane: focus left" => Action::FocusDir(Dir::Left);
@@ -77,6 +82,7 @@ commands! {
     "setup.open", "Setup: open this folder's tabs (replaces the current ones)" => Action::OpenSetup;
     "setup.create", "Setup: write a .hefest.yaml for this folder" => Action::CreateSetup;
     "hefest.update", "Hefest: update to the newest release" => Action::UpdateHefest;
+    "hefest.report", "Hefest: report a problem…" => Action::ReportProblem;
     "tab.new", "Tab: new" => Action::NewTab;
     "tab.close", "Tab: close" => Action::CloseTab;
     "tab.next", "Tab: next" => Action::NextTab;

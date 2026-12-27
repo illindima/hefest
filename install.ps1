@@ -6,16 +6,24 @@
 #   HEFEST_VERSION      a release tag such as v0.2.0 (default: the latest release)
 #   HEFEST_INSTALL_DIR  where hefest.exe goes (default: %LOCALAPPDATA%\Programs\hefest)
 #   HEFEST_DOWNLOAD_URL where the archives are (default: the release on GitHub)
+#   HEFEST_LICENCE      your licence, where one is needed
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $Repo = 'illindima/hefest'
+# The copy on Hefest's own server has its address here.
+$Server = ''
 
 function Install-Hefest {
     # x64 build; Windows on Arm runs it through emulation.
     $target = 'x86_64-pc-windows-msvc'
+    $headers = @{}
     if ($env:HEFEST_DOWNLOAD_URL) {
         $base = $env:HEFEST_DOWNLOAD_URL
+    } elseif ($Server) {
+        $version = if ($env:HEFEST_VERSION) { $env:HEFEST_VERSION } else { 'latest' }
+        $base = "$Server/download/$version"
+        if ($env:HEFEST_LICENCE) { $headers['Authorization'] = "Bearer $($env:HEFEST_LICENCE)" }
     } elseif ($env:HEFEST_VERSION) {
         $base = "https://github.com/$Repo/releases/download/$($env:HEFEST_VERSION)"
     } else {
@@ -28,7 +36,7 @@ function Install-Hefest {
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
         Write-Host "hefest: downloading $archive"
-        Invoke-WebRequest -UseBasicParsing "$base/$archive" -OutFile (Join-Path $tmp $archive)
+        Invoke-WebRequest -UseBasicParsing -Headers $headers "$base/$archive" -OutFile (Join-Path $tmp $archive)
         Invoke-WebRequest -UseBasicParsing "$base/$archive.sha256" -OutFile (Join-Path $tmp "$archive.sha256")
         $expected = ((Get-Content (Join-Path $tmp "$archive.sha256") -Raw).Trim() -split '\s+')[0].ToLower()
         $actual = (Get-FileHash (Join-Path $tmp $archive) -Algorithm SHA256).Hash.ToLower()

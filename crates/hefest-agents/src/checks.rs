@@ -87,8 +87,6 @@ pub fn usual(folder: &Path) -> &'static str {
 /// What came of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// There is nothing to run, or nothing was changed.
-    Nothing,
     /// The folder is not trusted.
     NotTrusted,
     Passed,

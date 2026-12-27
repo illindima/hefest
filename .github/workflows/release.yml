@@ -22,6 +22,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Where this version looks for the next one, and the public keys of who signs it. Not set
+  # (Settings → Variables): it asks GitHub.
+  HEFEST_SERVER: ${{ vars.HEFEST_SERVER }}
+  HEFEST_SERVER_KEYS: ${{ vars.HEFEST_SERVER_KEYS }}
 
 jobs:
   build:

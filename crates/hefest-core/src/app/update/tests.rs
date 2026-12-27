@@ -881,6 +881,10 @@ fn a_new_release_is_announced_and_installed_in_a_terminal() {
         s.terminal_runs.get(&term).map(String::as_str),
         Some("/opt/hefest update")
     );
+    s.report_command = Some("/opt/hefest report".into());
+    update(&mut s, Action::ReportProblem);
+    let run = s.terminal_runs.get(&s.focused()).map(String::as_str);
+    assert_eq!(run, Some("/opt/hefest report"));
 }
 
 #[test]

@@ -1178,7 +1178,12 @@ async fn git_asks_for_trust_before_it_could_run_something() {
     a.dispatch(Action::Git(hefest_core::GitCommand::StageAll));
     pump(&mut a, "asked", asks).await;
     type_keys(&mut a, "down enter");
-    pump(&mut a, "again", |a| a.state.git.is_some()).await;
+    // It is opened anew, in the background. Until then nothing says that there is none.
+    if a.git.repo.is_none() {
+        a.dispatch(Action::Git(hefest_core::GitCommand::StageAll));
+        assert!(!screen(&mut a).contains("Not a git repository"));
+    }
+    pump(&mut a, "again", |a| a.git.repo.is_some()).await;
     a.dispatch(Action::Git(hefest_core::GitCommand::StageAll));
     pump(&mut a, "staged", |_| {
         let staged = std::process::Command::new("git")

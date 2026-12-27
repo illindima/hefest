@@ -158,6 +158,14 @@ pub struct GitService {
 }
 
 impl GitService {
+    /// Why there is no repository to do something in.
+    fn absent(&self) -> &'static str {
+        match self.discovered {
+            true => "Not a git repository",
+            false => "Still opening the repository. Try again in a moment",
+        }
+    }
+
     /// What the diff panes show.
     pub fn diffs(&self) -> Vec<(PaneId, DiffTarget)> {
         let all = self.diff_targets.iter();
@@ -437,7 +445,7 @@ impl App {
     /// Runs `job` on the git worker. `job` returns the reply to deliver.
     fn on_worker(&mut self, job: impl FnOnce(&Repo) -> GitReply + Send + 'static) {
         let Some(repo) = self.git.repo.clone() else {
-            self.set_status("Not a git repository", StatusLevel::Info);
+            self.set_status(self.git.absent(), StatusLevel::Info);
             return;
         };
         if self.git.worker.is_none() {
@@ -770,7 +778,7 @@ impl App {
         let own = own.unwrap_or_else(std::env::temp_dir);
         let writer = match Writer::find(&self.state.config.agents, &own) {
             Ok(w) if self.git.repo.is_some() => w,
-            Ok(_) => return self.not_written(pane, "Not a git repository", StatusLevel::Info),
+            Ok(_) => return self.not_written(pane, self.git.absent(), StatusLevel::Info),
             Err(e) => return self.not_written(pane, &e, StatusLevel::Error),
         };
         self.set_status(
@@ -877,7 +885,7 @@ impl App {
         + 'static,
     ) {
         let Some(repo) = self.git.repo.clone() else {
-            self.set_status("Not a git repository", StatusLevel::Info);
+            self.set_status(self.git.absent(), StatusLevel::Info);
             return;
         };
         if self.git.network {

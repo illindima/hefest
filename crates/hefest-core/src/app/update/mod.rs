@@ -14,7 +14,7 @@ use crate::app::action::{Action, Effect, KeepAwake, PaneCommand};
 use crate::app::choose::Chosen;
 use crate::app::palette::PaletteState;
 use crate::app::state::{AppState, Mode, StatusLevel, Tab};
-use crate::model::layout::{self, Axis, Node, PaneKind, VIRTUAL_AREA};
+use crate::model::layout::{self, Arrange, Axis, Node, PaneKind, VIRTUAL_AREA};
 use crate::model::task::Task;
 use crate::{GitCommand, Prompt, PromptKind, PromptOutcome};
 
@@ -157,6 +157,26 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
                 state.set_status("Only one pane: nothing to zoom", StatusLevel::Info);
             }
         }
+        Action::Arrange(how) => {
+            let focused = state.focused();
+            let tab = state.tab_mut();
+            tab.zoomed = false;
+            let mut panes = tab.root.leaves();
+            if how == Arrange::Main {
+                // The one in use is the large one.
+                panes.retain(|p| *p != focused);
+                panes.insert(0, focused);
+            }
+            match how.tree(&panes).filter(|_| panes.len() > 1) {
+                Some(tree) => tab.root = tree,
+                None => state.set_status("Only one pane: nothing to arrange", StatusLevel::Info),
+            }
+        }
+        Action::EvenOut => {
+            let tab = state.tab_mut();
+            tab.zoomed = false;
+            tab.root.even_out();
+        }
 
         Action::NewTab => {
             let id = state.alloc_pane();
@@ -241,6 +261,13 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
                 StatusLevel::Warn,
             ),
         },
+        Action::ReportProblem => {
+            if let Some(command) = state.report_command.clone()
+                && let Some(id) = new_terminal(state, None, &mut fx)
+            {
+                state.terminal_runs.insert(id, command);
+            }
+        }
         Action::ShellsDetected(names) => state.shells = names,
         Action::NewAgent { program } => new_agent(state, program, None, &mut fx),
         Action::AgentIn { program, folder } => {

@@ -159,7 +159,7 @@ fn render_request(
     let rule = ctx.glyphs.border.horizontal_top.repeat(area.width.into());
     let mut lines = vec![
         Line::styled(rule, warn),
-        Line::styled("It wants to do this:", warn),
+        Line::styled(format!("It {}:", request.wish.title()), warn),
     ];
     lines.extend(text.into_iter().map(|l| Line::styled(l, t.text())));
     if more > 0 {

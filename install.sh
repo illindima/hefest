@@ -7,9 +7,12 @@
 #   HEFEST_VERSION      a release tag such as v0.2.0 (default: the latest release)
 #   HEFEST_INSTALL_DIR  where the `hefest` binary goes (default: ~/.local/bin)
 #   HEFEST_DOWNLOAD_URL where the archives are (default: the release on GitHub)
+#   HEFEST_LICENCE      your licence, where one is needed
 set -eu
 
 REPO="illindima/hefest"
+# The copy on Hefest's own server has its address here.
+SERVER=""
 
 say() { printf 'hefest: %s\n' "$*"; }
 fail() {
@@ -40,7 +43,12 @@ target() {
 }
 
 download() {
-	if command -v curl >/dev/null 2>&1; then
+	if [ -n "$SERVER" ] && [ -n "${HEFEST_LICENCE:-}" ]; then
+		command -v curl >/dev/null 2>&1 || fail "curl is needed"
+		# By way of its input: others on this machine can see how a program was started.
+		printf 'Authorization: Bearer %s\n' "$HEFEST_LICENCE" |
+			curl -fsS --proto '=https' --retry 3 -H @- -o "$2" "$1"
+	elif command -v curl >/dev/null 2>&1; then
 		curl -fsSL --retry 3 -o "$2" "$1"
 	elif command -v wget >/dev/null 2>&1; then
 		wget -q -O "$2" "$1"
@@ -63,6 +71,9 @@ main() {
 	target=$(target)
 	if [ -n "${HEFEST_DOWNLOAD_URL:-}" ]; then
 		base=$HEFEST_DOWNLOAD_URL
+		SERVER=""
+	elif [ -n "$SERVER" ]; then
+		base="$SERVER/download/${HEFEST_VERSION:-latest}"
 	elif [ -n "${HEFEST_VERSION:-}" ]; then
 		base="https://github.com/$REPO/releases/download/$HEFEST_VERSION"
 	else

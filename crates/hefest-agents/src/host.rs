@@ -13,6 +13,7 @@ use crate::ask::Asked;
 use crate::follow::{Follow, News};
 use crate::live::Keepers;
 use crate::start::{Start, events};
+use crate::together::Did;
 use crate::{names, now};
 
 /// A terminal this quiet is drawn: what is typed arrives where it should.
@@ -234,6 +235,14 @@ impl Default for Track {
 }
 
 impl Track {
+    /// Of an agent that reports there, whoever started it.
+    pub fn of(events: PathBuf) -> Self {
+        Self {
+            follow: Some(Follow::new(events)),
+            ..Self::default()
+        }
+    }
+
     fn begun(&mut self) {
         *self = Self {
             failed: self.failed,
@@ -261,6 +270,27 @@ impl Track {
     /// The files it changed, with the lines it added and removed.
     pub fn files(&self) -> &[(String, usize, usize)] {
         self.follow.as_ref().map_or(&[], |f| &f.files)
+    }
+
+    /// How many answers it gave, and the last one.
+    pub fn answers(&self) -> (u64, &str) {
+        let all = self.follow.as_ref().map(|f| &f.answers);
+        all.map_or((0, ""), |a| (a.0, &a.1))
+    }
+
+    /// What you asked it for last, and when.
+    pub fn request(&self) -> Option<&(String, u64)> {
+        self.follow.as_ref()?.request.as_ref()
+    }
+
+    /// It has stopped, whatever its tests say.
+    pub fn over(&self) -> bool {
+        self.follow.as_ref().is_some_and(|f| f.over)
+    }
+
+    /// Its tests, and when it last changed something.
+    pub fn did(&self) -> Did {
+        self.follow.as_ref().map_or(Did::default(), |f| f.did)
     }
 
     /// A better name than the one it has: after its first request.

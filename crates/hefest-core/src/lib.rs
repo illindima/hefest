@@ -29,4 +29,4 @@ pub use model::geometry::Rect;
 pub use model::git::{DiffTarget, GitSummary};
 pub use model::input::{InputEvent, Mouse, MouseButton, MouseKind};
 pub use model::key::{Key, KeyCode, Mods};
-pub use model::layout::{Axis, Dir, Divider, LayoutSnapshot, Node, PaneId, PaneKind};
+pub use model::layout::{Arrange, Axis, Dir, Divider, LayoutSnapshot, Node, PaneId, PaneKind};

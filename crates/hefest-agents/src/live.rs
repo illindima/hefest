@@ -118,10 +118,8 @@ impl Keepers {
 
     /// Nobody holds the lock of a keeper that is gone. One that cannot be asked counts as there.
     fn dead(&self, id: &str) -> bool {
-        match File::open(self.folder(id).join(ALIVE)) {
-            Ok(f) => !matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock)),
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        }
+        let folder = self.folder(id);
+        matches!(folder.join(ALIVE).try_exists(), Ok(false)) || left(&folder)
     }
 
     /// Starts `spawn` with a keeper in the folder of `id`.
@@ -234,6 +232,19 @@ pub fn rename(terminal: &Terminal, name: &str) {
 /// folders are deleted here.
 fn known(id: &str) -> bool {
     id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// What the agent kept in this folder is called.
+pub(crate) fn name(folder: &Path) -> Option<String> {
+    Some(read(folder)?.name)
+}
+
+/// The folder had a keeper, and it is gone.
+pub(crate) fn left(folder: &Path) -> bool {
+    match File::open(folder.join(ALIVE)) {
+        Ok(f) => !matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock)),
+        Err(_) => false,
+    }
 }
 
 fn read(folder: &Path) -> Option<Record> {

@@ -14,15 +14,20 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// What a terminal runs to update this program, when releases exist for this platform.
 pub fn command() -> Option<String> {
     asset()?;
+    this("update")
+}
+
+/// This program with a word after it, as a shell takes it.
+pub fn this(word: &str) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let exe = exe.to_string_lossy();
     Some(if !exe.contains(char::is_whitespace) {
-        format!("{exe} update")
+        format!("{exe} {word}")
     } else if std::env::consts::OS == "windows" {
         // PowerShell, the usual Windows shell, runs a quoted path with `&`.
-        format!("& \"{exe}\" update")
+        format!("& \"{exe}\" {word}")
     } else {
-        format!("'{}' update", exe.replace('\'', r"'\''"))
+        format!("'{}' {word}", exe.replace('\'', r"'\''"))
     })
 }
 

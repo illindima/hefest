@@ -40,6 +40,22 @@ itself download them.
 archives are kept as workflow artifacts) without publishing anything. Do this before the
 first real release.
 
+## From an own server
+
+A version built with `HEFEST_SERVER` (`https://dl.example.com`) and `HEFEST_SERVER_KEYS` (public keys,
+separated by commas) looks for the next one there, takes only releases signed with one of those keys,
+and sends problem reports there. Without them it uses GitHub, as every version up to 0.10.0 does. In
+the workflow both come from the repository's variables (Settings → Secrets and variables → Actions
+→ Variables). A development build also reads them from the environment when it runs.
+
+`install.sh` and `install.ps1` have an empty line for the server's address. Publishing to the
+server fills it in; in the repository it stays empty.
+
+The server, its keys and the program that publishes to it are kept apart from this repository.
+
+**The Mac's part without GitHub:** `scripts/mac-release.sh <folder>` builds and packs the program and the
+app for both kinds of Mac, on your own Mac or at Codemagic (`codemagic.yaml`, not tried yet).
+
 ## Notes
 
 - Linux builds use musl (`musl-tools` on the runner) so SQLite and the tree-sitter

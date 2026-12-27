@@ -108,6 +108,20 @@ fn every_worktree_says_what_it_changed() {
 }
 
 #[test]
+fn a_name_that_is_taken_gets_a_number() {
+    let (_dir, root) = app();
+    let repo = open(&root);
+    assert_eq!(repo.free_branch("cart").unwrap(), "cart");
+    // By a branch, and by a folder that is left of one.
+    git(&root, &["branch", "cart"]);
+    assert_eq!(repo.free_branch("cart").unwrap(), "cart-2");
+    std::fs::create_dir_all(repo.new_tree_path("cart-2").unwrap()).unwrap();
+    assert_eq!(repo.free_branch("cart").unwrap(), "cart-3");
+    let made = repo.add_tree("cart-3").unwrap();
+    assert!(made.join("a.txt").is_file());
+}
+
+#[test]
 fn a_rename_stays_one_file() {
     let (_dir, root) = app();
     let path = open(&root).add_tree("move").unwrap();
@@ -403,4 +417,22 @@ fn what_others_change_in_a_file_is_known() {
 fn commit_file(dir: &Path, name: &str, text: &str) {
     std::fs::write(dir.join(name), text).unwrap();
     commit(dir, "Change it");
+}
+
+#[test]
+fn looking_leaves_the_folder_as_it_is() {
+    let (_dir, root) = app();
+    // Else the folder is seen to change with every look, and is looked at again without end.
+    let filled = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let folder = std::fs::File::open(&root);
+    if folder.and_then(|f| f.set_modified(filled)).is_err() {
+        return; // Windows opens no folder as a file.
+    }
+    for trusted in [true, false] {
+        let repo = Repo::discover_as(&root, trusted).unwrap().unwrap();
+        repo.status().unwrap();
+        repo.tree_diff().unwrap();
+        let now = std::fs::metadata(&root).unwrap().modified().unwrap();
+        assert_eq!(now, filled, "trusted: {trusted}");
+    }
 }

@@ -14,8 +14,6 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Window, point, px,
 };
 
-use crate::workspace::Workspace;
-
 /// The window the steps go to, by the order they were opened.
 static FRONT: AtomicUsize = AtomicUsize::new(0);
 
@@ -158,7 +156,22 @@ async fn step(line: &str, cx: &mut AsyncApp) -> Result<(), String> {
         "hover" => events.push(to(0, false)),
         // Held at the end, to see where it would drop.
         "hold" => events = vec![to(0, false), down(0, 1), to(2, true), to(2, true)],
-        "drag" => events = vec![to(0, false), down(0, 1), to(2, true), up(2, 1)],
+        "drag" => {
+            // In steps with pictures between them, as from a hand.
+            let steps = [0.01, 0.02, 0.3, 0.7, 1., 1.].map(|part| {
+                let position = at(0) + (at(2) - at(0)) * part;
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                })
+            });
+            let all = [to(0, false), down(0, 1)].into_iter().chain(steps);
+            for e in all.chain([up(2, 1)]) {
+                on_window(cx, |w, cx| w.dispatch_event(e, cx))?;
+                redraw(cx)?;
+            }
+        }
         "scroll" | "zoom" => events.push(PlatformInput::Scroll(ScrollEvent {
             position: at(0),
             delta: ScrollDelta::Pixels(point(px(0.), px(nums[2]))),
@@ -208,8 +221,10 @@ async fn step(line: &str, cx: &mut AsyncApp) -> Result<(), String> {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 let found = cx.update(|cx| {
-                    let w = cx.windows().get(front())?.downcast::<Workspace>()?;
-                    let screen = w.read(cx).ok()?.screen(cx);
+                    let window = cx.windows().get(front()).copied()?;
+                    let mut all = crate::work::sessions::in_window(window, cx).into_iter();
+                    let view = all.find(|v| !v.read(cx).behind)?;
+                    let screen = view.read(cx).screen(cx);
                     Some(screen.contains(rest))
                 });
                 if found == Some(true) {

@@ -130,11 +130,6 @@ impl Selection {
         Self::new(ranges, primary)
     }
 
-    /// Keeps only the primary range.
-    pub fn collapse_to_primary(&self) -> Self {
-        Self::single(self.primary())
-    }
-
     fn normalize(&mut self) {
         if self.ranges.is_empty() {
             self.ranges.push(Range::point(0));

@@ -95,18 +95,18 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 
 | Crate | Modules |
 |---|---|
-| `hefest-sys` | `paths` (config/data/state dirs, overrides), `terminal` (raw mode, restore, panic hook, notifications), `caps` (what the terminal supports), `input` (crossterm → `Key`), `shells` (installed shells), `process` (process trees), `files` (temporary files for safe saving), `awake` (keeps the computer from going to sleep) |
+| `hefest-sys` | `paths` (config/data/state dirs, overrides), `terminal` (raw mode, restore, panic hook, notifications), `caps` (what the terminal supports), `input` (crossterm → `Key`), `shells` (installed shells), `process` (process trees), `files` (temporary files for safe saving), `awake` (keeps the computer from going to sleep), `speak` (reads a text aloud with the system's voice) |
 | `hefest-fs` | `index` (`scan`, `scan_dir`, ignore rules), `watcher` (debounced, filtered batches), `search` (ripgrep's searcher, streaming hits), `ops` (create, delete, move, copy inside the workspace; returns the index changes) |
 | `hefest-git` | `status`, `log`, `refs` (parsers of git's porcelain output), `ops` (`Repo`: reads through gix, writes through the git CLI), `cli` (running git non-interactively) |
 | `hefest-term` | `terminal` (`Terminal::spawn`, the reader and waiter threads, the grid), `input` (keys, paste and mouse to bytes) |
 | `hefest-store` | `Store`: `latest_for(folder)`, `save_state`, `load_state` |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
 | `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `fake` (an in-process server for tests) |
-| `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `watch`, `history`, `names` |
+| `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `together` (several agents in one folder: who changed what, which tests count), `voice` (the voice modes the programs have themselves: which keys, and what their screens say), `chat` (a conversation made of Claude Code's dictation: what comes next, and an answer as one would say it), `watch`, `history`, `names` |
 | `hefest-tracker` | `lib` (the trait `Tracker`: list, open, create, set, say), one module for each service, `own` (files), `http` (requests through curl), `html` (HTML to Markdown), `tokens`, `desk` (which sources there are; connecting one) |
 | `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
-| `hefest-update` | `lib` (the newest release, asked at every start, once a day while the app stays open, and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening) |
+| `hefest-update` | `lib` (the newest release, asked at every start, once a day while the app stays open, and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening), `server` (releases from an own server: signatures, the licence), `report` (a problem report: what it holds, cleaning, sending, what is left after a crash) |
 
 ### hefest-ui
 
@@ -121,6 +121,25 @@ finder.rs find.rs  the go-to-file and Find in Files overlays
 theme.rs         colours and glyph sets
 ```
 
+### The app (`app/`, a workspace of its own)
+
+```
+main.rs          the program: start, windows, quitting
+base/            colors, sizes, icons, buttons and fields, shortcuts, files; knows nothing of windows
+views/           what shows one thing: editor, diff, log, terminal, preview, Markdown, the agents'
+                 result. A view tells what happens to it as events
+work/            Workspace (one session: a folder with all that is open in it), its panes, sessions in
+                 a window, saving and restoring, settings, commands, the popup, the welcome screen
+frame/           what is around the panes: the bar on the left, the title bar, and the three modes
+agents/          agents in panes, their questions, the voice, those in the background, the result
+code/            git, language servers, searching
+panels/          the side panel and what it shows: files, brain, worktrees, tasks
+```
+
+`base` uses only itself and `views` only `base`; a test in `main.rs` checks that. The other folders are
+about one `Workspace`, and each adds its part to it. The tests of the whole window are in `work/tests/`.
+All tests run once in each mode: plainly, with `HEFEST_TEST_SHELF=1` and with `HEFEST_TEST_SHELF=agents`.
+
 ### hefest (the binary)
 
 ```
@@ -131,6 +150,7 @@ keys.rs          `hefest keys`: prints each input event as Hefest reads it
 update.rs        `hefest update` and `hefest ui`, on top of hefest-update
 plugins.rs       `hefest plugin`, on top of hefest-plugins
 agents.rs        `hefest agents`, on top of hefest-agents
+report.rs        `hefest report`, on top of hefest-update
 services.rs      AppMsg (results of background work), DocStore, file load/save, clipboard
 app/
   mod.rs         App: state + panes + services; dispatch()
@@ -280,13 +300,26 @@ A worked example, `ctrl+] v`:
   `HEAD`, refs and operation files into one signal per batch, and ignores lock files and
   objects), by terminal focus and after operations. Network operations run on the blocking
   pool, one at a time, streaming progress lines into `GitSummary.busy`.
-- **Worktrees** (`hefest_git::Trees`, shown by `hefest/src/app/trees.rs` and `app/src/board.rs`):
+- **Worktrees** (`hefest_git::Trees`, shown by `hefest/src/app/trees.rs` and `app/src/panels/board.rs`):
   the repositories are listed in `<data>/repos.json` (`hefest_sys::repos`). While the view is
   seen, each is looked at every 2.5 s in a job of its own that is skipped while the last one still
   runs; what follows from two commits is remembered. Looking uses only the git commands allowed
   in untrusted folders, except `git merge-tree`, which says whether a merge would conflict and may run a
   merge program that the repository names: it is asked in trusted ones only. An agent belongs to the innermost worktree around its folder
   (`home_of`); `AgentInfo::folder` is set when that is not the folder that is open.
+- **Sessions** (`app/src/work/sessions.rs`, the app's Shelf and Agents modes): a window has a `Host` that holds
+  one `Workspace` for each session and draws the one in front. The others are `behind`: not drawn and
+  without the keyboard, but their agents, shells and git go on. A folder is open once: what asks for one that is
+  open goes to its session. Which sessions belong to a window's first folder, and their names, are in
+  `<data>/mac/sessions.json`; what is open in each is kept as for any folder. Trust is asked for each folder.
+- **Several agents in one folder** (`hefest_agents::together`, shown by `app/src/agents/result.rs`): what
+  changed comes from git (`Repo::tree_diff`), who changed it from the edits the agents report, and
+  whether tests count from both: only if nobody changed a file after they began. `hefest hook` finds the
+  agents beside its own by their event files and holds an edit back once if one of them changed the
+  same file in the turn it is in.
+- **Reading a repository writes nothing to it.** gix would try out symbolic links in the work tree of an
+  untrusted one at every status; the watcher sees that, and the status is read again without end.
+  `core.symlinks` is therefore given.
 - **Panes stay I/O-free.** The Source Control, Diff and History panes return
   `Request::Git(GitRequest)`; results come back as `PaneMsg`s (`GitStatus`, `GitRefs`,
   `Diff`, `LogPage`, `Marks`, `Blame`). The reducer only decides where panes go

@@ -495,6 +495,24 @@ impl Terminal {
         }
     }
 
+    /// The row of the cursor on the screen, and the text before and after it. What is only
+    /// faint, such as a hint, is left out.
+    pub fn around_cursor(&self) -> (usize, String, String) {
+        use alacritty_terminal::index::Column;
+        use alacritty_terminal::term::cell::Flags;
+        let term = self.term.lock();
+        let grid = term.grid();
+        let at = grid.cursor.point;
+        let row = &grid[at.line];
+        let text = |from: usize, to: usize| -> String {
+            let cells = (from..to).map(|c| &row[Column(c)]);
+            let solid = cells.filter(|c| !c.flags.contains(Flags::DIM));
+            solid.map(|c| c.c).collect()
+        };
+        let (col, all) = (at.column.0, grid.columns());
+        (at.line.0.max(0) as usize, text(0, col), text(col, all))
+    }
+
     /// The visible screen as plain text, one line per row (trailing blanks trimmed).
     pub fn screen_text(&self) -> String {
         let term = self.term.lock();

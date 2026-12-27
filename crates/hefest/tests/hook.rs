@@ -21,7 +21,7 @@ impl Agent {
     fn new(program: &'static str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let agent = Self { dir, program };
-        for d in ["repo", "data", "state"] {
+        for d in ["repo", "data", "state", "run", "run/1"] {
             std::fs::create_dir(agent.at(d)).unwrap();
         }
         std::fs::write(agent.at("repo/a.txt"), "one\n").unwrap();
@@ -50,7 +50,7 @@ impl Agent {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hefest"))
             .arg("hook")
             .current_dir(self.at("repo"))
-            .env("HEFEST_AGENT_EVENTS", self.at("events.jsonl"))
+            .env("HEFEST_AGENT_EVENTS", self.at("run/1/events.jsonl"))
             .env("HEFEST_AGENT_PROGRAM", self.program)
             .env("HEFEST_AGENT_FOLDER", self.at("repo"))
             .env("HEFEST_AGENT_ASKS", ask::dir(&self.at("state")))
@@ -77,7 +77,7 @@ impl Agent {
     }
 
     fn reports(&self) -> Vec<String> {
-        let text = std::fs::read_to_string(self.at("events.jsonl")).unwrap_or_default();
+        let text = std::fs::read_to_string(self.at("run/1/events.jsonl")).unwrap_or_default();
         let name = |l: &str| {
             let e: Value = serde_json::from_str(l).unwrap();
             let state = e["state"].as_str().map(|s| format!(" {s}"));
@@ -171,6 +171,42 @@ fn an_agent_is_told_once_that_others_change_a_file() {
     let out = edit(&agent, "a.txt");
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("login"));
+}
+
+#[test]
+fn an_agent_is_told_who_else_is_changing_a_file_in_its_folder() {
+    let agent = Agent::new("claude");
+    let path = agent.at("repo/b.txt");
+    std::fs::write(&path, "one\n").unwrap();
+    let edit = || {
+        agent.hook(json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_input": {"file_path": path, "old_string": "one", "new_string": "two"},
+        }))
+    };
+    let events = agent.at("run/2/events.jsonl");
+    std::fs::create_dir(events.parent().unwrap()).unwrap();
+    let says = |all: &[Value]| {
+        let text: String = all.iter().map(|e| format!("{e}\n")).collect();
+        std::fs::write(&events, text).unwrap();
+    };
+    let asked = json!({"hook_event_name": "UserPromptSubmit", "prompt": "Take a gift card"});
+    let edited = json!({"hook_event_name": "PostToolUse", "edits": [[path, 1, 1]]});
+    // It is done: what it wrote is there to be read.
+    says(&[
+        asked.clone(),
+        edited.clone(),
+        json!({"hook_event_name": "Stop"}),
+    ]);
+    assert!(edit().stdout.is_empty());
+    says(&[asked, edited]);
+    let out = said(&edit());
+    let why = &out["hookSpecificOutput"]["permissionDecisionReason"];
+    let why = why.as_str().unwrap();
+    assert!(why.contains("b.txt: \"Take a gift card\""), "{why}");
+    // Once is enough.
+    assert!(edit().stdout.is_empty());
 }
 
 fn trust(folder: &Path, data: &Path) {

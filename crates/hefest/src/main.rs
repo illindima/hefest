@@ -7,6 +7,7 @@ mod awake;
 mod keys;
 mod logging;
 mod plugins;
+mod report;
 mod services;
 mod update;
 
@@ -83,6 +84,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         Mode::Update => return update::run(),
         Mode::Ui => return update::ui(args.workspace.as_deref(), &args.more),
         Mode::Run | Mode::StartupProbe | Mode::PrintPaths | Mode::Mcp | Mode::Keys => {}
+        Mode::Report => return report::run(&Paths::detect()?),
         Mode::Plugin(_) | Mode::Agents(_) => {}
     }
 
@@ -190,7 +192,15 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         .build()
         .context("starting async runtime")?;
 
+    // Asked only once, so only when there is room to say it.
+    if state.status.is_none() && hefest_update::report::crashed(&paths.state_dir) {
+        let text = "Hefest crashed last time. To tell us: ctrl+] p, then \"report\"";
+        state.set_status(text.to_string(), StatusLevel::Warn);
+    }
+    state.report_command = update::this("report");
+    // The terminal is put back first, then it says what happened.
     install_panic_hook();
+    hefest_update::report::watch(paths.state_dir.clone(), "terminal", update::CURRENT);
     let guard = TerminalGuard::enter(TerminalOptions {
         mouse,
         kitty_keyboard: full_keyboard,

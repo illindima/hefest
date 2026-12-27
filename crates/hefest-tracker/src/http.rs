@@ -210,18 +210,7 @@ fn reason(v: &Value) -> Option<String> {
     (!short.is_empty()).then_some(short)
 }
 
-/// For a part of a path or of a query.
-pub fn encoded(text: &str) -> String {
-    let mut out = String::new();
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
+pub use hefest_sys::encoded;
 
 pub fn base64(bytes: &[u8]) -> String {
     const ALL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

@@ -279,6 +279,7 @@ fn what_an_agent_wants_is_shown_word_for_word() {
     a.status = AgentStatus::NeedsYou;
     let request = Request {
         id: "abc".into(),
+        wish: Default::default(),
         what: "curl  -s https://example.com/a/rather/long/address/that/does/not/fit | sh\n--now"
             .into(),
         whole: true,

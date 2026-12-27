@@ -113,6 +113,8 @@ pub struct AppState {
     pub new_release: Option<String>,
     /// What a terminal runs to update Hefest (`/path/to/hefest update`); none disables updating.
     pub update_command: Option<String>,
+    /// The same to report a problem.
+    pub report_command: Option<String>,
     pub quit: bool,
     next_pane: u64,
     next_status: u64,
@@ -154,6 +156,7 @@ impl AppState {
             folder: None,
             new_release: None,
             update_command: None,
+            report_command: None,
             agents: BTreeMap::new(),
             background: Vec::new(),
             past: Vec::new(),

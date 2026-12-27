@@ -377,7 +377,7 @@ is delete-word in shells and Claude Code). One leader replaces them.
 - **`hefest awake`** does the same from any shell on macOS, Windows and Linux: until `ctrl+c`, for a
   time, or while a command runs.
 
-## 0.10: agents you can answer (2026-12-25) ✅
+## 0.10.0: agents you can answer (2026-12-25) ✅
 - [x] Codex and Kiro as agents, with status, past conversations and continuing them
 - [x] Allow or deny from the overview, the side panel and the app's notification
 - [x] An agent is told before it changes a file that another worktree changed, too
@@ -385,6 +385,24 @@ is delete-word in shells and Claude Code). One leader replaces them.
 - [x] Tried with the real Claude Code and Codex against a local stand-in for their models
 
 Open: Kiro and Copilot with the real programs; everything of the above on Windows.
+
+## 0.11.0: several agents, side by side (2026-12-27) ✅
+- [x] The app's worktrees in the side panel; one size for files, code and terminals
+- [x] Arranging panes, starting several agents at once, dragging whole panes
+- [x] The agents' own voice modes as buttons: dictation, and a voice chat (for Claude Code made of its dictation)
+- [x] The terminal as a pane like the others
+- [x] Search in a tab of its own, beside the popup
+- [x] Three modes of the app to choose from: Simple, Shelf and Agents
+- [x] Several agents on one task in one worktree: a pane for each, their result with who changed what,
+  writing to all of them, and a warning before two change the same file
+- [x] Sessions: several worktrees in one window, each with its files, panes and agents
+- [x] Problem reports from both versions, also after a crash
+- [x] Releases from an own server, signed, and only with a licence once that is switched on
+- [x] Icons with a second tone, a new app icon
+- [x] Fixed: in a folder one does not trust, Hefest read the git status again and again without end
+- [x] The app's code in layers, with a test that keeps them apart
+
+Open: the server is not set up yet; the Mac's build at Codemagic; the voice modes with real accounts and a microphone; Windows.
 
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in

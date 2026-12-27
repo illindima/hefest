@@ -11,7 +11,7 @@ window. Fast, keyboard-first, written in Rust, for Windows, macOS and Linux.
 
 **In its own window** (`hefest ui`, macOS and Windows):
 
-![Hefest in its own window: the list of agents and past conversations, an editor, and an agent that waits for permission](docs/images/app.png)
+![Hefest in its own window: three agents at work on one task, each in a pane, beside them what they made together, and below them the other sessions](docs/images/app.png)
 
 *Hefest* (Гефест) is Hephaestus, the Greek god of the forge, as he is spelled in Ukrainian.
 In the *Iliad* he works with golden helpers who think, speak and know their craft, and
@@ -56,8 +56,8 @@ mistake. Hefest is built for that, not for writing code by vibes:
 |---|---|
 | ![A diff in the window: the old file beside the new one, folds between the changes, and buttons to stage or discard a hunk](docs/images/app-diff.png) | ![The same diff in the terminal](docs/images/tui-review.png) |
 | Review what changed, and stage it by hunk or line | The same review in the terminal |
-| ![Suggestions after a dot, with the documentation of the selected one](docs/images/app-suggest.png) | ![Search over every file, with the file around the selected line](docs/images/app-search.png) |
-| Suggestions with their documentation, from the language server | Search in every file as you type |
+| ![The Simple mode in light colors: agents and past conversations beside the agent in front](docs/images/app-simple.png) | ![Search over every file, with the file around the selected line](docs/images/app-search.png) |
+| Simple mode, in light colors: your agents and past conversations | Search in every file as you type |
 
 The project in these pictures is a demo, and its agents are scripted stand-ins: a real Claude Code
 or Copilot CLI shows its own full interface in the same place.
@@ -110,10 +110,14 @@ of the same release: `Hefest.app` to `~/Applications` (one in `/Applications` is
 there), `Hefest.exe` to `%LOCALAPPDATA%\Programs\hefest\app`. `hefest update` updates both, and so does **Check for Updates…** in the app. Releases
 up to 0.3.0 have no app yet; [build it](app/README.md) instead.
 
-In the app, `cmd` (on Windows `ctrl`) with the mouse wheel, or with `+` and `-`, zooms code and
-diffs, and `cmd+0` puts them back. With the focus outside the code, the same keys zoom the whole
-window. Both are kept in `config.yaml` (`app.editor_zoom`, `app.zoom`). In a terminal, the text
-size belongs to the terminal.
+In the app, `cmd` (on Windows `ctrl`) with the mouse wheel, or with `+` and `-`, makes everything
+larger or smaller together: files, code, terminals and agents. `cmd+0` puts it back. It is kept in
+`config.yaml` (`app.zoom`; `app.editor_zoom` is for code alone, on top of it). In a terminal, the text size belongs to
+the terminal.
+
+**Something does not work?** "Report a problem…" in the palette and the app's menu, or `hefest report`. It
+shows all that would be sent, without your name, paths and passwords as far as Hefest can tell, and sends
+nothing before you say so.
 
 **Uninstall:** delete the `hefest` binary and the app; settings are in the folders `hefest --print-paths`
 lists, and the global brain in `~/.hefest`.
@@ -513,7 +517,8 @@ see at a glance which one is working, which is done and which is waiting for you
   question back to them.
 - **A file that others change.** Before an agent changes a file that another worktree of the
   repository changed as well, committed or not, the edit is held back once and the agent is told
-  where the other version is. It reads that and goes on. `agents.warn: false` turns it off.
+  where the other version is. It reads that and goes on. The same happens when another agent in the
+  same folder is changing that file right now. `agents.warn: false` turns it off.
 - **Tests before "done".** "Agents: tests they have to pass…" keeps a command for a repository,
   such as `cargo test`. When an agent that changed something wants to stop, Hefest runs it and
   sends the agent back with the end of the output if it fails, three times at most. It runs by
@@ -550,6 +555,40 @@ see at a glance which one is working, which is done and which is waiting for you
 - Settings under `agents:`: `claude` / `copilot` / `codex` / `kiro` (program paths), `model`,
   `permission_mode`, `notify`, `warn`, and `custom.<name>` (`command`, `args`) for any other
   interactive CLI.
+
+#### Several at once
+
+In the app, `⌥⌘P` or the button with four squares arranges what is open in columns, rows, a grid, or one large
+pane with the rest beside it. It also starts 1 to 6 agents, each in a pane of its own. Drag a tab, or a pane by the
+dots before its tabs: a light shows where it will land. Drag the edges between panes to size them, and
+click one twice to even them out. The terminal is a pane like the others: put it on any side. The side panel (files,
+changes, worktrees, tasks, agents, notes) is always on the left. `⌘J` and `⌘B` hide them and bring them back. In the terminal version the palette has the same: "Pane: arrange all…".
+
+#### Talking to them
+
+The agents can listen by themselves, and the app puts that on two buttons under the agent's terminal:
+
+| Agent | Dictate, `⌥⌘V` | Voice chat, `⌥⌘B` |
+|---|---|---|
+| Claude Code | what you say goes into its prompt | a spoken conversation, made of its dictation |
+| Codex | | a spoken conversation (its `F8`), where your version has it |
+| Copilot CLI | what you say goes into its prompt | |
+| Kiro CLI | what you say goes into its prompt | |
+
+Click "Dictate", talk, click "Done", then "Send". Or hold the mouse button down while you talk. While the agent
+listens the bar is orange and says for how long. The first time, Hefest turns on Claude Code's voice mode
+for you with `/voice hold`; one you set to tap stays that way. While an agent asks you something its question
+is there instead of the buttons, so nothing you say can answer it by accident.
+
+A voice chat with Claude Code needs no hands: talk, and a pause of about two seconds sends it. The end of its work
+is read aloud, without code and marks, and it listens again. "Skip" stops the reading, "End" the chat, and so does typing while it listens;
+it also ends when nobody speaks for 45 seconds. If it asks for permission you are told so, and answer on the
+screen. The voice that reads is your computer's own (`say` on macOS, System.Speech on Windows).
+
+The agent does the listening, with your account and under its terms; Hefest neither hears nor keeps
+anything. Claude Code needs a Claude subscription and sends the sound to Anthropic. macOS asks for the microphone
+in Hefest's name, since the agent runs in it. In the terminal version use the agent's own keys, such as a held
+`Space` in Claude Code.
 
 ### Staying awake
 
@@ -595,7 +634,21 @@ date:
 - **Repositories** you open join the list by themselves; **Add repository** (`+`) adds others. One
   you have not trusted is only looked at: to change it, open it and trust it first.
 
-The app shows the agents of all its windows, the terminal version those of its own window. Agents
+In the app's Shelf and Agents modes each worktree can be a session: a card below your work, and a click switches the
+window to its files, panes, terminals and agents while the others go on. **New session** (`⌥⌘K`) asks what
+it is for and makes the worktree. In Simple mode a worktree opens in a window of its own.
+
+Several agents can also work on one task in one worktree. The app's **Agents** mode is made for that: each has its
+terminal in a pane of its own, and beside them is their result, with what you asked, the tests, and which agent
+changed which file ([more](app/README.md#the-window)).
+
+The app also lists them in the side panel, beside your work. A click opens one: its last
+commit, what would conflict, and its files; a click on a file shows what changed in it. The
+panel's button with the four squares shows all of them as cards.
+
+![The worktrees in the side panel, one of them open with its conflict and its files, beside its changes compared with main](docs/images/app-panel.png)
+
+The app shows the agents of all its windows and sessions, the terminal version those of its own window. Agents
 come back to their worktree when you open the folder again.
 
 ### Tasks
