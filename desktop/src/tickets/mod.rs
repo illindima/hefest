@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Window,
+    div, prelude::*, px,
 };
 use hefest_core::TicketAt;
 use hefest_core::config::{Connection, Listed, Service, Source};
-use hefest_core::model::ticket::{Detail, Move, Stage, Ticket, on_the_web, one_line};
+use hefest_core::model::ticket::{Detail, Draft, Move, Stage, Ticket, on_the_web, one_line};
 use hefest_git::GitError;
 use hefest_preview::markdown::shown;
 use hefest_sys::{Paths, trust};
@@ -27,6 +27,7 @@ use hefest_tracker::Tracker;
 use hefest_tracker::desk::{self, Desk};
 use hefest_tracker::own::Own;
 
+use crate::base::actions::Save;
 use crate::base::input::{Input, InputEvent, field};
 use crate::base::sizes::{EDGE, INSET, ROUND};
 use crate::base::theme::Theme;
@@ -163,7 +164,7 @@ fn flip(all: &mut Vec<Source>, one: &Source) {
 }
 
 impl Workspace {
-    fn ticket_views(&self) -> Vec<Entity<TicketView>> {
+    pub fn ticket_views(&self) -> Vec<Entity<TicketView>> {
         let ours = self.items().filter_map(|i| match i {
             Item::Ticket(v) => Some(v.clone()),
             _ => None,
@@ -345,7 +346,7 @@ impl Workspace {
         self.with_source(
             at.source,
             move |tracker| tracker.open(&at.ticket),
-            move |_, detail, _, cx| view.update(cx, |v, cx| v.show(detail, cx)),
+            move |_, detail, window, cx| view.update(cx, |v, cx| v.show(detail, window, cx)),
             cx,
         );
     }

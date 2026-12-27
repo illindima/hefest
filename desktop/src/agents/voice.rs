@@ -732,7 +732,7 @@ impl Workspace {
     }
 }
 
-fn asks(a: &Agent) -> bool {
+pub(super) fn asks(a: &Agent) -> bool {
     // One whose tests fail needs you, too, but its screen asks nothing.
     a.info.status == AgentStatus::NeedsYou && !a.over() || a.info.request.is_some()
 }

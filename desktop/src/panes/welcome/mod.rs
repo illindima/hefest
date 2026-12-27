@@ -228,8 +228,9 @@ impl Workspace {
 
     /// What else there is, with the first sentence about it.
     fn more(&self, window: &Window) -> impl Iterator<Item = Start> {
-        const MORE: [&str; 9] = [
+        const MORE: [&str; 10] = [
             "NewSession",
+            "NewSpec",
             "ShowAgents",
             "ShowResult",
             "SwitchLayout",

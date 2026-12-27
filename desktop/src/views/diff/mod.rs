@@ -80,6 +80,27 @@ pub enum Land {
     Last,
 }
 
+/// The part of many files that is about one thing.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct About {
+    pub title: String,
+    /// Paths from the top folder.
+    pub files: Vec<String>,
+    pub remarks: Vec<Remark>,
+}
+
+/// What somebody says about a line.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Remark {
+    pub path: String,
+    /// Counted from 1.
+    pub line: usize,
+    pub text: String,
+}
+
+/// A remark is broken into rows of so many letters: all rows of the list are as high.
+const REMARK: usize = 72;
+
 type Colors = Vec<(Range<usize>, Hl)>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,6 +109,8 @@ enum Row {
     File(usize),
     /// A row of file `.0`.
     Code(usize, ReviewRow),
+    /// A row of a remark, and whether it is its first one.
+    Remark(usize, bool),
     Text(usize),
     Choose(usize),
     /// A line of conflict `.0`: `.1` is ours (0), the common ancestor (1) or theirs (2).
@@ -109,6 +132,9 @@ pub struct DiffView {
     /// Which one it is of all the changes, and how many there are.
     pub place: Option<(usize, usize)>,
     files: Vec<ReviewFile>,
+    about: Option<About>,
+    /// The rows of its remarks.
+    said: Vec<String>,
     message: Vec<String>,
     segments: Vec<Segment>,
     choices: Vec<Resolution>,
@@ -164,6 +190,8 @@ impl DiffView {
             repo: 0,
             place: None,
             files: Vec::new(),
+            about: None,
+            said: Vec::new(),
             message: Vec::new(),
             segments: Vec::new(),
             choices: Vec::new(),
@@ -302,7 +330,42 @@ impl DiffView {
         }
     }
 
+    /// Shows only what is about one thing. None: everything.
+    pub fn only(&mut self, about: Option<About>, cx: &mut Context<Self>) {
+        if self.about == about {
+            return;
+        }
+        self.about = about;
+        self.picked = None;
+        self.lay_out();
+        self.scroll_to(0, 0.);
+        cx.notify();
+    }
+
+    /// Whether a file is about that. If none is, all of them are shown.
+    fn wants(&self, file: &ReviewFile) -> bool {
+        let Some(about) = &self.about else {
+            return true;
+        };
+        about.files.contains(&file.path) || !self.finds()
+    }
+
+    #[cfg(test)]
+    pub fn shown_files(&self) -> Vec<String> {
+        let shown = self.files.iter().filter(|f| self.wants(f));
+        shown.map(|f| f.path.clone()).collect()
+    }
+
+    fn finds(&self) -> bool {
+        let mut files = self.files.iter();
+        let about = self.about.as_ref();
+        about.is_some_and(|a| files.any(|f| a.files.contains(&f.path)))
+    }
+
     pub fn title(&self) -> String {
+        if self.about.is_some() {
+            return "Changes".into();
+        }
         let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
         match &self.target {
             DiffTarget::File { path, staged: true } => format!("{} (staged)", name(path)),

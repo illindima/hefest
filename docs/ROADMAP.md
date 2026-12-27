@@ -413,6 +413,18 @@ Open: the server is not set up yet; the Mac's build at Codemagic; the voice mode
 - [x] Fixed: on a narrow card of the shelf, the number of agents pushed its menu out of sight
 - [x] Fixed: the hints on the shelf were cut off in a window of common size
 
+## 0.13.0: specs, several at once, and tasks one can edit (2026-12-27) ✅
+- [x] Specs in the app: one page written by an agent, its questions answered with a click, comments on marked words,
+  and afterwards what each point's test says and which changes were made for it
+- [x] Several specs at the same time: a tab with its state and an agent for each, tests one after the other, accepting
+  only what belongs to one, and a worktree of its own for those that need it
+- [x] A task's title and description can be changed in both versions, for a project's own and for the five trackers;
+  its comments are no longer shown
+- [x] Fixed: files with an unknown ending had no icon in the app
+
+Open: specs have been tried with a stand-in agent, not yet with the real ones; changing a task has been tried
+against servers that answer as the trackers' documentation says, not against real accounts.
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

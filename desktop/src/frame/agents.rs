@@ -199,7 +199,8 @@ impl Workspace {
     /// How high the line with the result is: there while the result itself is not.
     pub fn result_line(&self) -> f32 {
         let any = self.together.facts.agents > 0;
-        match self.lays_agents() && any && !self.result_shown() {
+        // A spec says itself how far its work is.
+        match self.lays_agents() && any && !self.result_shown() && !self.spec_shown() {
             true => self.theme.size.head,
             false => 0.,
         }
@@ -279,6 +280,12 @@ impl Workspace {
                         .child(div().min_w_0().truncate().child(about)),
                 )
                 .child(div().flex_1())
+                .child(
+                    icon_label("new-spec", "file-text", "New spec", t)
+                        .debug_selector(|| "new-spec".into())
+                        .tooltip(tip("Have one page written before anything is built", "", t))
+                        .on_click(cx.listener(|this, _, window, cx| this.new_spec(window, cx))),
+                )
                 .when(n > 1, |d| {
                     d.child(
                         icon_label("write-all", "edit", label, t)

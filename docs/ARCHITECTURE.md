@@ -105,7 +105,7 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | `hefest-term` | `terminal` (`Terminal::spawn`, the reader and waiter threads, the grid), `input` (keys, paste and mouse to bytes) |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
 | `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `answers` (problems, places and rewrites in Hefest's own terms), `fake` (an in-process server for tests) |
-| `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `together` (several agents in one folder: who changed what, which tests count), `voice` (the voice modes the programs have themselves: which keys, and what their screens say), `chat` (a conversation made of Claude Code's dictation: what comes next, and an answer as one would say it), `watch`, `history`, `names` |
+| `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `together` (several agents in one folder: who changed what, which tests count), `specs` (the files of specs, what the user said about them, and running their tests), `voice` (the voice modes the programs have themselves: which keys, and what their screens say), `chat` (a conversation made of Claude Code's dictation: what comes next, and an answer as one would say it), `watch`, `history`, `names` |
 | `hefest-tracker` | `lib` (the trait `Tracker`: list, open, create, set, say), one module for each service, `own` (files), `http` (requests through curl), `html` (HTML to Markdown), `tokens`, `desk` (which sources there are; connecting one) |
 | `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
@@ -182,7 +182,7 @@ panes/           the split area and its tabs, arranging them by hand, previews, 
                  (`welcome/`) and its tour (`tour/`)
 frame/           what is around the panes: the bar on the left, the side panel, the title bar, the
                  shelf, and the three modes
-agents/          agents in panes, their questions, the voice, those in the background, the result
+agents/          agents in panes, their questions, the voice, those in the background, the result, the spec
 worktrees/       every worktree of every repository: the board, the panel, making and merging
 tickets/         tasks: the panel, the page of one, the trackers
 git/             changes, commits, branches, remotes, history, marks in editors
@@ -467,7 +467,30 @@ and its opposite know the folders. Names are unique, and folders inside each oth
   restoring starts each agent again with `--resume`. A restart that exits within 10 s
   drops the conversation id so the next start is fresh.
 
-## 5e. Tickets
+## 5e. Specs
+
+One page of Markdown in `.hefest/specs`, written by an agent and read by people.
+
+- **The form** is in `hefest_core::model::spec`: points with their `Ask:`, `Test:`, `Code:` and `Remark:` lines. What
+  cannot be read as one of these is shown as text, so nothing on the page is hidden. What agents are told is made
+  there, too.
+- **Files and tests** are in `hefest_agents::specs`. A link that leads out of the folder is not followed. What the user
+  said and has not sent is in Hefest's own data folder, never in the project.
+- **Tests are commands an agent wrote.** They run after the user saw each one in full and said yes, at most eight at a
+  time. The yes is for that text in that folder; a changed command is asked about again.
+- **A point is proven** if its test passed and nothing changed after it began, as for the tests of an agent
+  (`checks.rs` runs both).
+- **Nothing answers a question of the agent CLI itself.** While one waits, a message from the spec is not sent.
+- **Several at once.** Hefest names the file of a new spec itself (`spec::file_for`) and tells the agent, so it knows
+  whose spec it is with every agent CLI (`Specs::by`). It is kept with the session. Agents that write another spec
+  make a spec's results old only if they changed one of its files (`Workspace::around`); once all are quiet, its tests
+  run again. Tests run one at a time in a session, as two builds in one folder would wait for each other.
+- **Accepting one of several** stages what its agent changed and what its points name, after a list of it was shown.
+- In the app `views/spec.rs` draws the page and tells what was clicked; `agents/spec/` does it: `mod.rs` asks for specs
+  and finds them, `runs.rs` has the tests and what is known, `point.rs` the changes for a point and accepting. The diff
+  shows one point through `About` (its files and remarks).
+
+## 5f. Tickets
 
 People see "tasks". In the code they are tickets, because a task there is a command that runs or
 tests a project.

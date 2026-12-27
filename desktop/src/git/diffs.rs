@@ -88,7 +88,7 @@ impl Workspace {
         view
     }
 
-    pub(super) fn load_diff(&mut self, view: &Entity<DiffView>, cx: &mut Context<Self>) {
+    pub fn load_diff(&mut self, view: &Entity<DiffView>, cx: &mut Context<Self>) {
         let (target, view) = (view.read(cx).target.clone(), view.clone());
         if let DiffTarget::Tree(folder) = target {
             return self.load_tree_diff(folder, view, cx);

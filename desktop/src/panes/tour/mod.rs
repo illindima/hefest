@@ -32,7 +32,7 @@ pub struct Feature {
     sketch: Sketch,
 }
 
-pub const FEATURES: [Feature; 15] = [
+pub const FEATURES: [Feature; 16] = [
     Feature {
         icon: "panes",
         name: "Agents side by side",
@@ -65,6 +65,17 @@ pub const FEATURES: [Feature; 15] = [
         folder: false,
         by: &["ShowAgents", "NextAgent", "AllowAgent", "DenyAgent"],
         sketch: sketch::asks,
+    },
+    Feature {
+        icon: "file-text",
+        name: "Agree on it first",
+        about: "Say what you want, and an agent writes one page about it, with its questions. \
+                Comment on any line, then have it built. Each point shows whether its test passes.",
+        go: "New spec…",
+        action: || Box::new(NewSpec),
+        folder: true,
+        by: &["NewSpec", "OpenSpec", "GoOnWithSpec"],
+        sketch: sketch::spec,
     },
     Feature {
         icon: "done",

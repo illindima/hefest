@@ -14,5 +14,6 @@ pub mod key;
 pub mod layout;
 pub mod note;
 pub mod preview;
+pub mod spec;
 pub mod task;
 pub mod ticket;

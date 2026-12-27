@@ -35,6 +35,8 @@ mistake. Hefest is built for that, not for writing code by vibes:
   changed, too, is told first.
 - **Done means tested.** Give a project a command, and an agent that changed something is sent
   back while it fails.
+- **Agree on it first.** An agent writes one page about what will work when it is done. You answer
+  its questions, comment on a line, and afterwards see on the same page which points a test proves.
 - **Review in place.** Diffs side by side, staging by hunk or line, history with its graph,
   blame, conflicts resolved with a key: the git you need to check an agent's work.
 - **Tasks at hand.** The project's own tasks and those of Jira, Azure DevOps, GitHub, GitLab or
@@ -566,6 +568,39 @@ dots before its tabs: a light shows where it will land. Drag the edges between p
 click one twice to even them out. The terminal is a pane like the others: put it on any side. The side panel (files,
 changes, worktrees, tasks, agents, notes) is always on the left. `⌘J` and `⌘B` hide them and bring them back. In the terminal version the palette has the same: "Pane: arrange all…".
 
+#### Specs
+
+For work you want to agree on before anything is built. In the app, **New spec** (a button in the Agents mode, "Specs:
+New…" in the palette in all three) asks what it is about. An agent reads your code and writes one page: what is done when,
+what is left out, and what it has to ask you. The page opens beside its terminal.
+
+![Two specs and their two agents: one is built, and one of its points fails; the other has a question](docs/images/app-spec.png)
+
+- **Answer** a question with a click, or with **Say it…** in your own words. The green answer is the one the agent
+  suggests, and what it takes if you say nothing.
+- **Comment:** mark words, and write or dictate. `⌥⌘M` does it for the point you chose with a click or `↑` `↓`, else for the
+  whole page. **Ask Claude now** sends one at
+  once; comments wait until you send them together. What changed since you read it has a green bar beside it.
+- **Build it** (`⌥⌘↩`, always the green button at the bottom). Each point then names the test that shows it and the files
+  it changed. A click on a point shows only the changes for it.
+- **Its tests** are commands an agent wrote, so Hefest shows them and asks before it runs them. Once allowed, the same
+  commands run again by themselves after the agent changed something; a new one is asked about again. A point without a
+  test says so, and you can tick that you saw it work.
+- **Send back** gives the agent what failed, with the output, and your comments. The button with the eye has a
+  second agent review it: what it finds stands at the point and at the line. **Accept** stages all of it and takes you to
+  the message.
+
+**Several at once:** start the next one while the first is being built. Each spec is a tab and has an agent of its own. The
+sign on its tab says how far it is: at work, a question for you, a point that fails, everything shown to work. Going to a
+spec brings its agent to the front, and going to an agent brings its spec. Answers, comments and test results stay with the
+spec they belong to, tests run one after the other, and **Accept** lists the files of that spec before it stages them.
+Before the second one begins, Hefest asks where: beside the others in the same files, or in a worktree of its own, where
+nothing the others do can break it.
+
+A spec is a Markdown file in `.hefest/specs/` and goes through git like the code. `template.md` beside them says how they are
+written: change it, and agents write yours that way. From a task, **Start an agent on it**, then **Write a spec first**. The
+terminal version shows specs as the Markdown they are.
+
 #### Talking to them
 
 The agents can listen by themselves, and the app puts that on two buttons under the agent's terminal:
@@ -658,7 +693,7 @@ come back to their worktree when you open the folder again.
 **Tasks** (`⌥⌘T` in the app, `ctrl+] u` in the terminal version) lists what there is to do: the
 tasks of each open folder, then those of the trackers you connected.
 
-![The tasks of a project and of a Jira project in one list, and one of them open with its description and comments](docs/images/app-tasks.png)
+![The tasks of a project and of a Jira project in one list, and one of them open with its description](docs/images/app-tasks.png)
 
 - **The project's own** are Markdown files in `.hefest/tasks/`, one for each task, with its status
   on top (`status: todo`, `doing` or `done`; `type`, `labels`, `assignee` if you like). They go
@@ -667,8 +702,10 @@ tasks of each open folder, then those of the trackers you connected.
 - **Trackers:** Jira (cloud and your own server), Azure DevOps, GitHub Issues, GitLab and Linear.
   "Tasks: Connect a tracker" asks for the address of a project, as copied from the browser, and
   then for a token. Hefest asks the tracker once with it, and keeps it only if that works.
-- **A task's page** has its description and comments. From there you change the status (only to
-  what the tracker allows now), add a comment, or open it in the tracker.
+- **A task's page** has its title and description, and both can be changed there: **Edit** in the app, `e` in the
+  terminal version. For a tracker's task they are changed in the tracker, unless somebody else changed it
+  meanwhile: then Hefest says so and keeps your text. From there you also change the status (only to what the tracker
+  allows now) or open it in the tracker. Comments stay in the tracker.
 - **Start an agent on it** (`w`): in a worktree named after the task, or in the folder as it is.
   The task is typed into the agent's prompt and **not sent**: others may have written it, so read
   it, add to it, then press `enter`. It gets what the task's page shows,

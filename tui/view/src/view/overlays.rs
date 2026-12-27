@@ -69,10 +69,6 @@ pub(super) fn render_prompt(
             shells = format!("in {} ({})", source.name(), source.kind());
             shells.as_str()
         }
-        hefest_tui_state::PromptKind::TicketSay(at) => {
-            shells = format!("on {} {}", at.ticket.key, at.ticket.title);
-            shells.as_str()
-        }
         hefest_tui_state::PromptKind::ConnectTracker => {
             "Of Jira, Azure DevOps, GitHub, GitLab or Linear, as copied from the browser"
         }

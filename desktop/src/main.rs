@@ -101,7 +101,7 @@ pub fn restart(cx: &mut App) {
 fn ask_and_end(again: Option<Vec<OsString>>, cx: &mut App) {
     for handle in cx.windows() {
         let all = sessions::in_window(handle, cx);
-        if all.iter().all(|v| v.read(cx).unsaved(cx).is_empty()) {
+        if all.iter().all(|v| v.read(cx).unsettled(cx).is_empty()) {
             continue;
         }
         let again = again.clone();

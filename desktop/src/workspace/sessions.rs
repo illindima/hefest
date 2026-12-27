@@ -214,7 +214,7 @@ pub fn settle(views: Vec<Entity<Workspace>>, window: &mut Window, cx: &mut App) 
     window.spawn(cx, async move |cx| {
         for view in views {
             let asked = cx.update(|window, cx| {
-                let unsaved = view.read(cx).unsaved(cx);
+                let unsaved = view.read(cx).unsettled(cx);
                 if unsaved.is_empty() {
                     return Task::ready(true);
                 }
@@ -237,7 +237,7 @@ pub fn may_close(window: &mut Window, cx: &mut App) -> bool {
     for view in &all {
         view.update(cx, |w, cx| w.save_session(cx));
     }
-    if all.iter().all(|v| v.read(cx).unsaved(cx).is_empty()) {
+    if all.iter().all(|v| v.read(cx).unsettled(cx).is_empty()) {
         return true;
     }
     let settled = settle(all, window, cx);
@@ -590,6 +590,27 @@ impl Workspace {
     }
 
     fn make_session(&mut self, text: String, agent: Option<String>, cx: &mut Context<Self>) {
+        let named = branch_of(&text) != text.trim();
+        self.session_for(
+            text,
+            move |w, text, window, cx| {
+                if let Some(agent) = agent {
+                    // It reads what it is for; the user sends it.
+                    w.agents.program.clone_from(&agent);
+                    w.start_new_agent(&agent, named.then_some(text), window, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// A branch, a worktree and a session that are called after a text; `then` is done in it.
+    pub fn session_for(
+        &mut self,
+        text: String,
+        then: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let branch = branch_of(&text);
         if branch.is_empty() {
             return self.warn("Say in a word or two what it is for".into(), cx);
@@ -606,12 +627,7 @@ impl Workspace {
                     if named {
                         w.call_session(text.clone(), cx);
                     }
-                    if let Some(agent) = agent {
-                        // It reads what it is for; the user sends it.
-                        let ask = named.then_some(text);
-                        w.agents.program.clone_from(&agent);
-                        w.start_new_agent(&agent, ask, window, cx);
-                    }
+                    then(w, text, window, cx);
                 };
                 open(path, begin, window, cx);
             },

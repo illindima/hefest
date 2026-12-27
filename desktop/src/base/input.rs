@@ -6,7 +6,7 @@ use std::ops::Range;
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, TextAlign, TextRun,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle, SharedString, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, WrappedLine, canvas, div, fill, font, point,
     prelude::*, px, size,
 };
@@ -44,6 +44,12 @@ pub struct Input {
     pub secret: bool,
     /// Points larger than other text.
     pub larger: f32,
+    /// Return ends it, as in a field of one line. With shift it begins a new line.
+    pub sends: bool,
+    /// As high as its text, in something that scrolls to where the caret is.
+    within: Option<ScrollHandle>,
+    /// Where the caret was when that was looked after.
+    followed: Option<usize>,
 }
 
 impl EventEmitter<InputEvent> for Input {}
@@ -78,11 +84,20 @@ impl Input {
             theme,
             secret: false,
             larger: 0.,
+            sends: false,
+            within: None,
+            followed: None,
         }
     }
 
     pub fn larger(mut self, by: f32) -> Self {
         self.larger = by;
+        self
+    }
+
+    /// Grows with its text instead of cutting it off.
+    pub fn within(mut self, scroll: ScrollHandle) -> Self {
+        self.within = Some(scroll);
         self
     }
 
@@ -270,7 +285,9 @@ impl Input {
                 };
                 self.replace(at.start..to, "", cx);
             }
-            "enter" if self.many && !m.secondary(cx) => self.replace(at, "\n", cx),
+            "enter" if self.many && !m.secondary(cx) && (m.shift || !self.sends) => {
+                self.replace(at, "\n", cx)
+            }
             "enter" => cx.emit(InputEvent::Enter),
             "escape" => cx.emit(InputEvent::Escape),
             _ => return,
@@ -381,6 +398,7 @@ impl Input {
             self.rows = rows;
             cx.notify();
         }
+        self.follow_caret(cx);
         // Keep the caret in view.
         let x = self.place(self.head).map_or(px(0.), |p| p.x);
         let width = bounds.size.width;
@@ -390,6 +408,33 @@ impl Input {
             self.scroll = x;
         } else if x > self.scroll + width - px(2.) {
             self.scroll = x - width + px(2.);
+        }
+    }
+
+    /// Scrolls what is around the field, if the caret moved out of sight.
+    fn follow_caret(&mut self, cx: &mut Context<Self>) {
+        let Some(scroll) = &self.within else { return };
+        if self.followed == Some(self.head) {
+            return;
+        }
+        let Some(at) = self.place(self.head) else {
+            return;
+        };
+        let line = px(self.theme.size.line);
+        let (top, room) = (self.bounds.top() + at.y, scroll.bounds());
+        let by = if top - line < room.top() {
+            room.top() - top + line
+        } else if top + line * 2. > room.bottom() {
+            room.bottom() - top - line * 2.
+        } else {
+            px(0.)
+        };
+        self.followed = Some(self.head);
+        if by != px(0.) {
+            let mut to = scroll.offset();
+            to.y = (to.y + by).min(px(0.));
+            scroll.set_offset(to);
+            cx.notify();
         }
     }
 
@@ -590,7 +635,12 @@ impl Render for Input {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (this, that) = (cx.entity(), cx.entity());
         let rows = if self.many {
-            self.rows.clamp(2, MAX_ROWS)
+            let most = if self.within.is_some() {
+                self.rows.max(2)
+            } else {
+                MAX_ROWS
+            };
+            self.rows.clamp(2, most)
         } else {
             1
         };

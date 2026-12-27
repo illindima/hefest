@@ -90,9 +90,18 @@ impl DiffView {
     }
 
     pub fn lay_out(&mut self) {
-        let mut rows: Vec<Row> = (0..self.message.len()).map(Row::Message).collect();
+        let message = if self.about.is_some() {
+            0
+        } else {
+            self.message.len()
+        };
+        let mut rows: Vec<Row> = (0..message).map(Row::Message).collect();
+        let mut said = Vec::new();
         let commit = self.many();
         for (f, file) in self.files.iter().enumerate() {
+            if !self.wants(file) {
+                continue;
+            }
             if commit {
                 rows.push(Row::File(f));
             }
@@ -100,9 +109,13 @@ impl DiffView {
                 // A new file has nothing beside it: it gets all the room, unless asked for.
                 let alone = self.style.view == DiffLayout::Auto && file.review.is_one_sided();
                 let code = file.review.rows(self.split && !alone).into_iter();
-                rows.extend(code.map(|row| Row::Code(f, row)));
+                for row in code {
+                    rows.push(Row::Code(f, row));
+                    self.remarks_below(file, row, &mut said, &mut rows);
+                }
             }
         }
+        self.said = said;
         self.texts.clear();
         let mut n = 0;
         for s in &self.segments {
@@ -134,6 +147,38 @@ impl DiffView {
         let longest = texts.map(|t| t.chars().count() + 3 * t.matches('\t').count());
         self.longest = longest.max().unwrap_or(0) as f32 * self.char();
         self.mark_changes();
+    }
+
+    fn remarks_below(
+        &self,
+        file: &ReviewFile,
+        row: ReviewRow,
+        said: &mut Vec<String>,
+        rows: &mut Vec<Row>,
+    ) {
+        let Some(about) = &self.about else { return };
+        let line = match row {
+            ReviewRow::Pair(_, Some(i)) | ReviewRow::Line(i) => file.review.lines[i].new,
+            _ => None,
+        };
+        let here = |r: &&Remark| r.path == file.path && Some(r.line as u32) == line;
+        for remark in about.remarks.iter().filter(here) {
+            let mut parts = vec![String::new()];
+            for word in remark.text.split_whitespace() {
+                let long = |p: &String| p.chars().count() + word.chars().count() >= REMARK;
+                if parts.last().is_some_and(|p| !p.is_empty() && long(p)) {
+                    parts.push(String::new());
+                }
+                if let Some(part) = parts.last_mut() {
+                    part.push_str(if part.is_empty() { "" } else { " " });
+                    part.push_str(word);
+                }
+            }
+            for (i, part) in parts.into_iter().enumerate() {
+                rows.push(Row::Remark(said.len(), i == 0));
+                said.push(part);
+            }
+        }
     }
 
     /// Where the changes are, for the strip on the right.

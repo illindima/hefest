@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
 use hefest_core::config::{Connection, Service};
-use hefest_core::model::ticket::{Stage, Ticket};
+use hefest_core::model::ticket::{Draft, Markup, Stage, Ticket};
 use hefest_tracker::{Tracker, connect};
 use serde_json::{Value, json};
 
@@ -110,13 +110,8 @@ fn jira() {
         }})
     };
     let mut whole = issue("SHOP-1", "indeterminate", "In Review");
-    whole["fields"]["comment"] = json!({ "comments": [
-        { "author": { "displayName": "Ivan" }, "created": "2026-12-25T01:00:00.000+0000",
-          "body": "*Same*" }] });
-    whole["renderedFields"] = json!({
-        "description": "<p>It is <b>empty</b></p>",
-        "comment": { "comments": [{ "body": "<b>Same</b> here" }] },
-    });
+    whole["fields"]["description"] = json!("It is *empty*\r\n");
+    whole["renderedFields"] = json!({ "description": "<p>It is <b>empty</b></p>" });
     let fake = serve(vec![
         (
             &["GET /rest/api/2/search?jql="],
@@ -129,10 +124,7 @@ fn jira() {
                 "to": { "name": "Shipped", "statusCategory": { "key": "done" } } }] }),
         ),
         (&["POST /rest/api/2/issue/SHOP-1/transitions"], Value::Null),
-        (
-            &["POST /rest/api/2/issue/SHOP-1/comment"],
-            json!({ "id": "1" }),
-        ),
+        (&["PUT /rest/api/2/issue/SHOP-1 "], Value::Null),
         (&["GET /rest/api/2/issue/SHOP-1?"], whole),
         (
             &["GET /rest/api/2/project/SHOP"],
@@ -166,16 +158,27 @@ fn jira() {
 
     let detail = jira.open(&all[0]).unwrap();
     assert_eq!(detail.ticket.body, "It is **empty**");
-    assert_eq!(detail.remarks[0].text, "**Same** here");
-    assert_eq!(detail.remarks[0].date, "2026-12-25");
+    let old = detail.draft.clone().unwrap();
+    assert_eq!(
+        (old.body.as_str(), old.markup),
+        ("It is *empty*", Markup::Jira)
+    );
     assert_eq!(
         (detail.moves[0].name.as_str(), detail.moves[0].stage),
         ("Shipped", Stage::Done)
     );
     jira.set(&all[0], &detail.moves[0]).unwrap();
     assert_eq!(fake.last().body, json!({ "transition": { "id": "31" } }));
-    jira.say(&all[0], "Say \"hi\"\n\\ and ü").unwrap();
-    assert_eq!(fake.last().body, json!({ "body": "Say \"hi\"\n\\ and ü" }));
+    let new = Draft::written("Cart", "Say \"hi\"\n\\ and ü", Markup::Jira);
+    jira.change(&all[0], &old, &new).unwrap();
+    assert_eq!(
+        fake.last().body,
+        json!({ "fields": { "summary": "Cart", "description": "Say \"hi\"\n\\ and ü" } })
+    );
+    // Somebody else was faster.
+    let before = Draft::written("Cart forgets", "Older", Markup::Jira);
+    assert!(jira.change(&all[0], &before, &new).is_err());
+    assert!(fake.last().line.starts_with("GET"));
     assert_eq!(jira.create("New", "Text").unwrap().key, "SHOP-9");
     let asked = fake.asked.lock().unwrap().clone();
     let made = asked
@@ -221,16 +224,6 @@ fn azure() {
                               state("Closed", "Completed"), state("Removed", "Removed")] }),
         ),
         (
-            &["GET /My%20Shop/_apis/wit/workitems/12/comments"],
-            json!({ "comments": [
-                { "text": "Second", "createdBy": { "displayName": "Ivan" }, "createdDate": "2026-12-25T1" },
-                { "text": "<p>First</p>", "createdBy": { "displayName": "Olha" }, "createdDate": "2026-12-24T1" }] }),
-        ),
-        (
-            &["POST /My%20Shop/_apis/wit/workitems/12/comments"],
-            json!({ "id": 1 }),
-        ),
-        (
             &["GET /My%20Shop/_apis/wit/workitems/12?"],
             item(12, "Active"),
         ),
@@ -261,8 +254,6 @@ fn azure() {
         detail.ticket.body,
         "It is empty\n\n## Steps to reproduce\n\n1. Sign in"
     );
-    let said: Vec<_> = detail.remarks.iter().map(|r| r.text.as_str()).collect();
-    assert_eq!(said, ["First", "Second"]);
     let names: Vec<_> = detail.moves.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(names, ["New", "Closed"]);
     azure.set(&all[0], &detail.moves[1]).unwrap();
@@ -273,8 +264,15 @@ fn azure() {
             .contains("Content-Type: application/json-patch+json")
     );
     assert_eq!(asked.body[0]["value"], "Closed");
-    azure.say(&all[0], "a < b\nc").unwrap();
-    assert_eq!(fake.last().body, json!({ "text": "a &lt; b<br>c" }));
+    let old = detail.draft.unwrap();
+    assert_eq!(
+        (old.body.as_str(), old.markup),
+        ("It is empty", Markup::Plain)
+    );
+    let new = Draft::written(&old.title, "a < b\nc", old.markup);
+    azure.change(&all[0], &old, &new).unwrap();
+    assert_eq!(fake.last().body[0]["value"], "Cart forgets");
+    assert_eq!(fake.last().body[1]["value"], "a &lt; b<br>c");
     assert_eq!(azure.create("New", "").unwrap().key, "#13");
 }
 
@@ -302,18 +300,10 @@ fn github() {
             &["GET /repos/acme/shop/issues?state=closed"],
             json!([issue(4, "closed", &[])]),
         ),
-        (
-            &["GET /repos/acme/shop/issues/1/comments"],
-            json!([{ "user": { "login": "ivan" }, "created_at": "2026-12-25T1", "body": "Same" }]),
-        ),
         (&["GET /repos/acme/shop/issues/1"], issue(1, "open", &[])),
         (
             &["PATCH /repos/acme/shop/issues/1"],
             issue(1, "closed", &[]),
-        ),
-        (
-            &["POST /repos/acme/shop/issues/1/comments"],
-            json!({ "id": 1 }),
         ),
         (&["POST /repos/acme/shop/issues"], issue(5, "open", &[])),
     ]);
@@ -328,16 +318,19 @@ fn github() {
         ]
     );
     let detail = github.open(&all[0]).unwrap();
-    assert_eq!(
-        (detail.ticket.body.as_str(), detail.remarks.len()),
-        ("It is empty", 1)
-    );
+    let old = detail.draft.clone().unwrap();
+    assert_eq!(old.body, "It is empty");
     github.set(&all[0], &detail.moves[0]).unwrap();
     assert_eq!(
         fake.last().body,
         json!({ "state": "closed", "state_reason": "completed" })
     );
-    github.say(&all[0], "Done").unwrap();
+    let new = Draft::written("Cart", "- [ ] Look", Markup::Markdown);
+    github.change(&all[0], &old, &new).unwrap();
+    assert_eq!(
+        fake.last().body,
+        json!({ "title": "Cart", "body": "- [ ] Look" })
+    );
     assert_eq!(github.create("New", "").unwrap().key, "#5");
 }
 
@@ -358,21 +351,12 @@ fn gitlab() {
             json!([issue(2, "closed")]),
         ),
         (
-            &["GET /api/v4/projects/acme%2Fshop/issues/1/notes"],
-            json!([{ "body": "closed", "system": true, "author": { "name": "x" }, "created_at": "2026-12-25T1" },
-                   { "body": "Same", "system": false, "author": { "name": "Ivan" }, "created_at": "2026-12-25T1" }]),
-        ),
-        (
             &["GET /api/v4/projects/acme%2Fshop/issues/1"],
             issue(1, "opened"),
         ),
         (
             &["PUT /api/v4/projects/acme%2Fshop/issues/1"],
             issue(1, "closed"),
-        ),
-        (
-            &["POST /api/v4/projects/acme%2Fshop/issues/1/notes"],
-            json!({ "id": 1 }),
         ),
         (
             &["POST /api/v4/projects/acme%2Fshop/issues"],
@@ -387,10 +371,15 @@ fn gitlab() {
     );
     assert!(fake.last().head.contains("PRIVATE-TOKEN: secret"));
     let detail = gitlab.open(&all[0]).unwrap();
-    assert_eq!(detail.remarks.len(), 1);
+    let old = detail.draft.clone().unwrap();
     gitlab.set(&all[0], &detail.moves[0]).unwrap();
     assert_eq!(fake.last().body, json!({ "state_event": "close" }));
-    gitlab.say(&all[0], "Done").unwrap();
+    let new = Draft::written("Cart", "Full", Markup::Markdown);
+    gitlab.change(&all[0], &old, &new).unwrap();
+    assert_eq!(
+        fake.last().body,
+        json!({ "title": "Cart", "description": "Full" })
+    );
     assert_eq!(gitlab.create("New", "").unwrap().key, "#3");
 }
 
@@ -407,9 +396,6 @@ fn linear() {
     whole["team"] = json!({ "states": { "nodes": [state("c", "Done", "completed", 3.),
         state("b", "Doing", "started", 2.), state("r", "Review", "started", 5.),
         state("a", "Backlog", "backlog", 0.)] } });
-    whole["comments"] = json!({ "nodes": [
-        { "body": "Two", "createdAt": "2026-12-25T2", "user": { "displayName": "Ivan" } },
-        { "body": "One", "createdAt": "2026-12-25T1", "user": null }] });
     let fake = serve(vec![
         (
             &["open: issues"],
@@ -422,12 +408,12 @@ fn linear() {
             json!({ "data": { "issue": whole } }),
         ),
         (
-            &["issueUpdate"],
-            json!({ "errors": [{ "message": "Not allowed" }], "data": null }),
+            &["issueUpdate", "description"],
+            json!({ "data": { "issueUpdate": { "success": true } } }),
         ),
         (
-            &["commentCreate"],
-            json!({ "data": { "commentCreate": { "success": true } } }),
+            &["issueUpdate"],
+            json!({ "errors": [{ "message": "Not allowed" }], "data": null }),
         ),
         (
             &["teams(first: 1"],
@@ -452,11 +438,17 @@ fn linear() {
     let detail = linear.open(&all[0]).unwrap();
     let names: Vec<_> = detail.moves.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(names, ["Backlog", "Review", "Done"]);
-    let said: Vec<_> = detail.remarks.iter().map(|r| r.text.as_str()).collect();
-    assert_eq!(said, ["One", "Two"]);
     let error = linear.set(&all[0], &detail.moves[0]).unwrap_err();
     assert_eq!(error, "Linear: Not allowed");
-    linear.say(&all[0], "Done").unwrap();
+    let new = Draft::written("Cart", "Full", Markup::Markdown);
+    linear
+        .change(&all[0], &detail.draft.unwrap(), &new)
+        .unwrap();
+    let asked = fake.last().body["variables"].clone();
+    assert_eq!(
+        asked["to"],
+        json!({ "title": "Cart", "description": "Full" })
+    );
     assert_eq!(linear.create("New", "").unwrap().key, "ENG-3");
 }
 

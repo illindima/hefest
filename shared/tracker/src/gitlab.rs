@@ -1,12 +1,12 @@
 //! Issues of a GitLab project, on gitlab.com and on a server of one's own.
 
 use hefest_core::config::Connection;
-use hefest_core::model::ticket::{Detail, Move, Stage, Ticket};
+use hefest_core::model::ticket::{Detail, Draft, Move, Stage, Ticket};
 use serde_json::{Value, json};
 
 use crate::github::stage;
 use crate::http::{Method, Server, encoded};
-use crate::{DONE, LISTED, Tracker, day, list, remark, some, text};
+use crate::{DONE, LISTED, Tracker, day, list, some, text};
 
 #[derive(Debug)]
 pub struct Gitlab {
@@ -63,18 +63,13 @@ impl Tracker for Gitlab {
     fn open(&self, ticket: &Ticket) -> Result<Detail, String> {
         let path = format!("{}/{}", self.issues, encoded(&ticket.id));
         let ticket = Gitlab::ticket(&self.server.get(&path)?);
-        let ask = format!("{path}/notes?sort=asc&activity_filter=only_comments&per_page=100");
-        let said = self.server.get(&ask)?;
         let (id, name, stage) = match ticket.stage {
             Stage::Done => ("reopen", "Open", Stage::Todo),
             _ => ("close", "Closed", Stage::Done),
         };
         Ok(Detail {
+            draft: Some(Draft::of(&ticket)),
             ticket,
-            remarks: list(&said)
-                .filter(|n| n["system"] != json!(true))
-                .map(|n| remark(&n["author"]["name"], &n["created_at"], text(&n["body"])))
-                .collect(),
             moves: vec![Move {
                 id: id.into(),
                 name: name.into(),
@@ -95,9 +90,9 @@ impl Tracker for Gitlab {
         self.server.send(Method::Put, &path, &body).map(drop)
     }
 
-    fn say(&self, ticket: &Ticket, said: &str) -> Result<(), String> {
-        let path = format!("{}/{}/notes", self.issues, encoded(&ticket.id));
-        let body = json!({ "body": said });
-        self.server.send(Method::Post, &path, &body).map(drop)
+    fn write(&self, ticket: &Ticket, new: &Draft) -> Result<(), String> {
+        let path = format!("{}/{}", self.issues, encoded(&ticket.id));
+        let body = json!({ "title": new.title, "description": new.body });
+        self.server.send(Method::Put, &path, &body).map(drop)
     }
 }

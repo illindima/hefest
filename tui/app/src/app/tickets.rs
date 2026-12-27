@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hefest_core::config::{Connection, Listed, Source};
-use hefest_core::model::ticket::{Detail, Ticket, on_the_web, one_line};
+use hefest_core::model::ticket::{Detail, Draft, Ticket, on_the_web, one_line};
 use hefest_core::{PaneId, PaneKind, TicketAt};
 use hefest_git::{GitError, Repo};
 use hefest_preview::markdown::shown;
+use hefest_sys::files;
 use hefest_tracker::Tracker;
 use hefest_tracker::desk::{self, Desk};
 use hefest_tracker::own::Own;
@@ -45,6 +46,10 @@ pub enum TicketsReply {
         folder: PathBuf,
         ask: Result<String, String>,
     },
+    /// A file with its title and description, to be changed in the editor.
+    Draft(TicketAt, Result<(PathBuf, Draft), String>),
+    /// What was in that file is in the tracker now.
+    Sent(PathBuf, Draft),
     /// Something was changed there.
     Done(Option<Source>, Result<String, String>),
 }
@@ -58,6 +63,8 @@ pub struct TicketsState {
     /// When each tracker was asked last.
     asked: Vec<(Source, Instant)>,
     wrong: Option<String>,
+    /// The descriptions of trackers that are open in the editor, and what the trackers have.
+    drafts: Vec<(PathBuf, TicketAt, Draft)>,
     pub next_look: Option<Instant>,
 }
 
@@ -236,6 +243,33 @@ impl App {
                 }
                 true
             }
+            TicketsReply::Draft(at, draft) => {
+                match draft {
+                    Ok((path, draft)) => {
+                        let Source::Tracker(to) = &at.source else {
+                            return false;
+                        };
+                        let said = format!(
+                            "Saving sends it to {}. Below the title: {}",
+                            to.service.label(),
+                            draft.markup.hint()
+                        );
+                        self.tickets.drafts.retain(|(p, _, _)| *p != path);
+                        self.tickets.drafts.push((path.clone(), at, draft));
+                        self.dispatch(Action::OpenFile { path, line: None });
+                        self.set_status(said, StatusLevel::Info);
+                    }
+                    Err(e) => self.set_status(e, StatusLevel::Warn),
+                }
+                true
+            }
+            TicketsReply::Sent(path, sent) => {
+                let mut drafts = self.tickets.drafts.iter_mut();
+                if let Some((_, _, there)) = drafts.find(|(p, _, _)| *p == path) {
+                    *there = sent;
+                }
+                false
+            }
             TicketsReply::Done(source, result) => {
                 match source {
                     Some(source) => self.tickets.asked.retain(|(s, _)| *s != source),
@@ -269,6 +303,56 @@ impl App {
                 }
                 Err(e) => TicketsReply::Done(source, Err(e)),
             }
+        });
+    }
+
+    /// Opens the title and the description in the editor: the project's own file, or one that
+    /// stands for what the tracker has.
+    fn edit_ticket(&mut self, at: TicketAt) {
+        if matches!(at.source, Source::Own(_)) {
+            return self.ticket_command(TicketCommand::Show(at));
+        }
+        let same = |t: &TicketAt| t.source == at.source && t.ticket.id == at.ticket.id;
+        let open = self.tickets.drafts.iter().find(|(_, t, _)| same(t));
+        if let Some(path) = open.map(|(path, _, _)| path.clone())
+            && self.docs.get(&path).is_some()
+        {
+            return self.dispatch(Action::OpenFile { path, line: None });
+        }
+        let Some(desk) = self.tickets.desk.clone() else {
+            return;
+        };
+        self.with_source(at.source.clone(), move |tracker| {
+            let draft = tracker.and_then(|t| t.open(&at.ticket)).and_then(|d| {
+                let lost = "Its formatting would be lost here: press o to change it on its page";
+                let draft = d.draft.ok_or(lost)?;
+                let path = desk.write_draft(&at, &draft)?;
+                Ok((path, draft))
+            });
+            TicketsReply::Draft(at, draft)
+        });
+    }
+
+    /// A file was saved. If it stands for a ticket, that gets what is in it.
+    pub(super) fn send_draft(&mut self, path: &Path) {
+        let desk = self.tickets.desk.as_ref();
+        if !desk.is_some_and(|d| path.starts_with(d.drafts())) {
+            return;
+        }
+        let mut drafts = self.tickets.drafts.iter();
+        let Some((path, at, old)) = drafts.find(|(p, _, _)| p == path).cloned() else {
+            let text = "This was not sent: press e on its task to change it there";
+            return self.set_status(text, StatusLevel::Warn);
+        };
+        let said = format!("{} is changed", at.ticket.key);
+        let (tx, ticket) = (self.msg_tx.clone(), at.ticket.clone());
+        self.change(at, said, move |t| {
+            let text = files::read_text(&path, files::SMALL).map_err(|e| e.to_string())?;
+            let new = Draft::from_file(&text, old.markup);
+            let new = new.ok_or("Not sent: the first line has to be # and the title")?;
+            t.change(&ticket, &old, &new)?;
+            let _ = tx.send(AppMsg::Tickets(TicketsReply::Sent(path, new)));
+            Ok(())
         });
     }
 
@@ -308,6 +392,7 @@ impl App {
                 }
                 _ => self.set_status("It has no page of its own", StatusLevel::Info),
             },
+            TicketCommand::Edit(at) => self.edit_ticket(at),
             TicketCommand::AskRemove(at) => match &at.source {
                 Source::Own(_) => self.confirm(
                     format!("Remove the task “{}”?", at.ticket.title),
@@ -460,14 +545,10 @@ impl App {
             PromptKind::NewTicket(source) => {
                 self.with_source(source.clone(), move |tracker| {
                     let made = tracker.and_then(|t| t.create(&text, ""));
-                    let said = made.map(|t| format!("New task: {} {}", t.key, t.title));
+                    let said =
+                        made.map(|t| format!("New task: {}. Press e to describe it", t.title));
                     TicketsReply::Done(Some(source), said)
                 });
-            }
-            PromptKind::TicketSay(at) => {
-                let said = format!("Commented on {}", at.ticket.key);
-                let ticket = at.ticket.clone();
-                self.change(at, said, move |t| t.say(&ticket, &text));
             }
             PromptKind::ConnectTracker => match Connection::from_address(&text) {
                 Ok(to) if to.wants_user() => self.dispatch(Action::OpenPrompt {

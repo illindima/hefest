@@ -13,6 +13,7 @@
 //! - [`Host`] starts an agent or finds it running; [`Track`] follows one that is shown.
 //! - [`Watch`]: looks at those now and then, for the windows of Hefest.
 //! - [`history`]: the conversations there have been.
+//! - [`specs`]: files that say what is to be built, and the tests that show whether it is.
 //! - [`names`]: what to call one.
 //! - [`voice`]: the voice modes the programs have themselves.
 //! - [`chat`]: a conversation by voice, made of Claude Code's dictation and an answer read aloud.
@@ -27,6 +28,7 @@ mod host;
 pub mod kiro;
 pub mod live;
 pub mod names;
+pub mod specs;
 pub mod start;
 pub mod together;
 pub mod voice;

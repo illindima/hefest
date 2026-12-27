@@ -297,6 +297,27 @@ fn entities(text: &str) -> String {
     out
 }
 
+/// The text of a field that is HTML, if it is nothing but lines: then it can be changed and written
+/// again with `from_text`, and nothing is lost.
+pub fn plain(html: &str) -> Option<String> {
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        let tag = &rest[at..];
+        let end = tag.find('>')?;
+        let name = tag[1..end].trim_matches(['/', ' ']).to_ascii_lowercase();
+        if !["p", "div", "br", "span"].contains(&name.as_str()) {
+            return None;
+        }
+        rest = &tag[end + 1..];
+    }
+    // Without a tag it may as well be Markdown, whose signs would be taken for letters.
+    let signs = |c: char| "*#`[_|>".contains(c) || c == '\n';
+    if !html.contains('<') && html.contains(signs) {
+        return None;
+    }
+    Some(to_markdown(html))
+}
+
 /// What the user typed, for a field that is HTML.
 pub fn from_text(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -322,6 +343,24 @@ mod tests {
             2. Look\n\n```\nlet a = 1 < 2;\n  b\n```\n\n\
             See [the log](https://a.example/x?a=1&b=2)\nbad [Screen]\n\na | b";
         assert_eq!(to_markdown(html), expected);
+    }
+
+    #[test]
+    fn only_what_is_nothing_but_lines_can_be_changed() {
+        let html = "<div>It is empty &amp; sad.<br>Since 5 &lt; 6</div>";
+        let text = plain(html).unwrap_or_default();
+        assert_eq!(text, "It is empty & sad.\nSince 5 < 6");
+        assert_eq!(plain(&from_text(&text)).as_ref(), Some(&text));
+        assert_eq!(plain("").as_deref(), Some(""));
+        for lost in [
+            "<div><b>bold</b></div>",
+            "<span style=\"color:red\">x</span>",
+            "<ol><li>a</li></ol>",
+            "# A title\n",
+            "a <",
+        ] {
+            assert_eq!(plain(lost), None, "{lost}");
+        }
     }
 
     #[test]

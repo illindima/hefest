@@ -149,6 +149,7 @@ pub struct Workspace {
 
     pub shelf: crate::frame::shelf::Shelf,
     pub together: crate::agents::result::Together,
+    pub specs: crate::agents::spec::Specs,
     pub section: Section,
     /// Where the panel was, while it is hidden.
     pub side_place: Option<Place>,
@@ -309,6 +310,14 @@ impl Workspace {
         let mut config = config.unwrap_or_default();
         let (plugins, wrong) = read_plugins(paths.as_ref(), &mut config);
         let problem = problem.or(wrong);
+        // No test may start a real agent, in no session it opens.
+        #[cfg(test)]
+        {
+            let a = &mut config.agents;
+            for command in [&mut a.claude, &mut a.copilot, &mut a.codex, &mut a.kiro] {
+                *command = "/no/such/agent".into();
+            }
+        }
         // Every test runs in all frames: once with this set, and once with `agents`.
         #[cfg(test)]
         if let Some(which) = std::env::var_os("HEFEST_TEST_SHELF") {
@@ -370,6 +379,7 @@ impl Workspace {
             board: None,
             moving: false,
             together: Default::default(),
+            specs: Default::default(),
             shelf: Default::default(),
             section: Section::Files,
             side_place: None,

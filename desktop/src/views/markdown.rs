@@ -4,12 +4,14 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, FontStyle, FontWeight, HighlightStyle,
-    InteractiveText, SharedString, StrikethroughStyle, StyledText, UnderlineStyle, div, img,
-    prelude::*, px, relative,
+    AnyElement, ClipboardItem, Context, CursorStyle, Div, Entity, FontStyle, FontWeight,
+    HighlightStyle, InteractiveText, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    SharedString, StrikethroughStyle, StyledText, TextLayout, UnderlineStyle, combine_highlights,
+    div, img, prelude::*, px, relative,
 };
 use hefest_editor::Hl;
 use hefest_preview::markdown::{self, Align, Block, Text};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::base::theme::Theme;
 use crate::base::ui::{icon_button, tip};
@@ -68,6 +70,37 @@ pub trait Reads: Sized + 'static {
     fn picture(&mut self, file: &str, width: Option<u32>, cx: &mut Context<Self>) -> Beside;
     /// A link was clicked.
     fn follow(&mut self, to: &str, cx: &mut Context<Self>);
+    /// Whether words can be marked with the mouse here, and which are.
+    fn marking(&self) -> Marks {
+        Marks::Never
+    }
+    fn mark(&mut self, _: Marking, _: &mut Context<Self>) {}
+}
+
+/// Words of one text that are marked with the mouse.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Marking {
+    /// The text's name in its view.
+    pub of: SharedString,
+    /// Bytes of it: where it began, and where the mouse is.
+    pub from: usize,
+    pub to: usize,
+    pub words: String,
+    /// Where on the screen that is.
+    pub at: Point<Pixels>,
+}
+
+impl Marking {
+    pub fn range(&self) -> Range<usize> {
+        self.from.min(self.to)..self.from.max(self.to)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Marks {
+    Never,
+    None,
+    Words(Marking),
 }
 
 /// All of a text, as part of another view. `name` tells it from the others there.
@@ -78,10 +111,23 @@ pub fn draw_all<V: Reads>(
     t: Theme,
     cx: &mut Context<V>,
 ) -> Div {
+    draw_sized(view, doc, name, t.size.text, t, cx)
+}
+
+/// The same with letters of another size.
+pub fn draw_sized<V: Reads>(
+    view: &mut V,
+    doc: &Doc,
+    name: usize,
+    text: f32,
+    t: Theme,
+    cx: &mut Context<V>,
+) -> Div {
     let mut pen = Pen {
         t,
-        text: t.size.text,
+        text,
         tight: true,
+        marks: view.marking(),
         doc,
         view: cx.entity(),
         item: name,
@@ -94,7 +140,7 @@ pub fn draw_all<V: Reads>(
         .flex_col()
         .gap(px(8.))
         .min_w_0()
-        .text_size(px(t.size.text))
+        .text_size(px(text))
         .line_height(relative(1.5))
         .children(blocks)
 }
@@ -111,6 +157,7 @@ pub fn draw(view: &mut PreviewView, i: usize, cx: &mut Context<PreviewView>) -> 
         t,
         text: t.size.code + 1.,
         tight: false,
+        marks: Marks::Never,
         doc: &doc,
         view: cx.entity(),
         item: i,
@@ -147,6 +194,7 @@ struct Pen<'a, V> {
     text: f32,
     /// Among other things, where headings are not to be larger than those.
     tight: bool,
+    marks: Marks,
     doc: &'a Doc,
     view: Entity<V>,
     item: usize,
@@ -331,6 +379,22 @@ impl<V: Reads> Pen<'_, V> {
             };
             (s.at.clone(), look)
         });
+        let name = self.id("words");
+        let marked = match &self.marks {
+            Marks::Words(m) if m.of == name => m.range(),
+            _ => 0..0,
+        };
+        // Its text may have changed since.
+        let whole = text.text.get(marked.clone()).is_some();
+        let marked = Some(marked).filter(|r| whole && !r.is_empty());
+        let marked = marked.map(|r| {
+            let back = HighlightStyle {
+                background_color: Some(t.selection),
+                ..HighlightStyle::default()
+            };
+            (r, back)
+        });
+        let looks = combine_highlights(looks, marked);
         let code = text.spans.iter().filter(|s| s.style.code);
         let mono = code.map(|s| (s.at.clone(), SharedString::from(t.size.mono)));
         let styled = StyledText::new(text.text.clone())
@@ -341,12 +405,13 @@ impl<V: Reads> Pen<'_, V> {
             .iter()
             .filter_map(|s| Some((s.at.clone(), s.link.clone()?)))
             .collect();
+        let layout = styled.layout().clone();
         if links.is_empty() {
-            return styled.into_any_element();
+            return self.markable(name, &text.text, layout, styled.into_any_element());
         }
         let (ranges, targets): (Vec<_>, Vec<_>) = links.iter().cloned().unzip();
         let view = self.view.clone();
-        InteractiveText::new(self.id("words"), styled)
+        let linked = InteractiveText::new(self.id("links"), styled)
             .on_click(ranges, move |i, _, cx| {
                 if let Some(to) = targets.get(i) {
                     view.update(cx, |v, cx| v.follow(to, cx));
@@ -356,6 +421,61 @@ impl<V: Reads> Pen<'_, V> {
             .tooltip(move |at, window, cx| {
                 let (_, to) = links.iter().find(|(r, _)| r.contains(&at))?;
                 Some(tip(to.clone(), "", t)(window, cx))
+            })
+            .into_any_element();
+        self.markable(name, &text.text, layout, linked)
+    }
+
+    /// The same, for the mouse to mark words in, where the view takes them.
+    fn markable(
+        &self,
+        of: SharedString,
+        text: &str,
+        layout: TextLayout,
+        drawn: AnyElement,
+    ) -> AnyElement {
+        if self.marks == Marks::Never {
+            return drawn;
+        }
+        let text = SharedString::from(text.to_string());
+        let begun = (layout.clone(), text.clone(), of.clone(), self.view.clone());
+        let view = self.view.clone();
+        let place = |layout: &TextLayout, at| match layout.index_for_position(at) {
+            Ok(i) | Err(i) => i,
+        };
+        let marking = |of: &SharedString, text: &str, from: usize, to: usize, at| Marking {
+            words: text
+                .get(from.min(to)..from.max(to))
+                .unwrap_or_default()
+                .into(),
+            of: of.clone(),
+            from,
+            to,
+            at,
+        };
+        div()
+            .cursor(CursorStyle::IBeam)
+            .child(drawn)
+            .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+                let (layout, text, of, view) = &begun;
+                let i = place(layout, e.position);
+                // Twice: the word that is there.
+                let mut words = text.split_word_bound_indices();
+                let word =
+                    words.find(|(at, w)| e.click_count == 2 && (*at..at + w.len()).contains(&i));
+                let (from, to) = word.map_or((i, i), |(at, w)| (at, at + w.len()));
+                let marked = marking(of, text, from, to, e.position);
+                view.update(cx, |v, cx| v.mark(marked, cx));
+            })
+            .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
+                let Marks::Words(m) = view.read(cx).marking() else {
+                    return;
+                };
+                let to = place(&layout, e.position);
+                if e.dragging() && m.of == of && m.to != to {
+                    let marked = marking(&of, &text, m.from, to, e.position);
+                    view.update(cx, |v, cx| v.mark(marked, cx));
+                }
             })
             .into_any_element()
     }

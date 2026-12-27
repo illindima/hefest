@@ -30,6 +30,7 @@ use crate::views::editor::EditorView;
 use crate::views::log::LogView;
 use crate::views::preview::PreviewView;
 use crate::views::result::ResultView;
+use crate::views::spec::SpecView;
 use crate::views::terminal::TerminalView;
 use crate::workspace::Workspace;
 use crate::workspace::picker::Choice;
@@ -69,6 +70,7 @@ pub enum Item {
     Ticket(Entity<TicketView>),
     Search(Entity<SearchTab>),
     Result(Entity<ResultView>),
+    Spec(Entity<SpecView>),
 }
 
 impl Item {
@@ -83,6 +85,7 @@ impl Item {
             Item::Ticket(v) => v.focus_handle(cx),
             Item::Search(v) => v.focus_handle(cx),
             Item::Result(v) => v.focus_handle(cx),
+            Item::Spec(v) => v.focus_handle(cx),
         }
     }
 
@@ -97,6 +100,7 @@ impl Item {
             Item::Ticket(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Search(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Result(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
+            Item::Spec(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
         }
     }
 
@@ -111,6 +115,7 @@ impl Item {
             Item::Ticket(v) => v.clone().into_any_element(),
             Item::Search(v) => v.clone().into_any_element(),
             Item::Result(v) => v.clone().into_any_element(),
+            Item::Spec(v) => v.clone().into_any_element(),
         }
     }
 }
@@ -352,6 +357,7 @@ impl Workspace {
         if pane == DOCK {
             self.show_dock();
         }
+        self.bring_pair(item, cx);
         self.focus_pane(pane, window, cx);
     }
 

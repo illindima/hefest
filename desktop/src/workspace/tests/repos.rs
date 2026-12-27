@@ -81,6 +81,9 @@ fn a_task_from_its_title_to_its_worktree(cx: &mut TestAppContext) {
     view.read_with(cx, |w, _| {
         assert!(matches!(w.current(), Some(Item::Ticket(_))))
     });
+    // What it is about can be written at once.
+    assert!(cx.debug_bounds("ticket-save").is_some());
+    click("ticket-cancel", cx);
     // Its page and its row change the same file.
     let pick = |title: &str, cx: &mut gpui::VisualTestContext| {
         view.update_in(cx, |w, window, cx| {
@@ -98,19 +101,42 @@ fn a_task_from_its_title_to_its_worktree(cx: &mut TestAppContext) {
     click("stage-cart-forgets-items", cx);
     pick("To do", cx);
     assert!(text().contains("status: todo"));
-    // A comment is written below. Nothing is not a comment.
-    click("ticket-say", cx);
-    assert!(!text().contains("**"));
-    view.update_in(cx, |w, window, cx| {
-        let Some(Item::Ticket(v)) = w.current() else {
-            panic!("the page is gone")
-        };
-        window.focus(&v.read(cx).comment_focus(cx), cx);
-    });
+    // Its title and its description can be changed as often as one likes.
+    let writes = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("ticket-save").is_some();
+    let unsaved =
+        |cx: &mut gpui::VisualTestContext| view.read_with(cx, |w, cx| !w.unsettled(cx).is_empty());
+    click("ticket-edit", cx);
     cx.simulate_input("Only in Safari");
+    assert!(unsaved(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(writes(cx), "escape drops nothing");
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
-    assert!(text().contains("Only in Safari"));
+    assert!(text().contains("# Cart forgets items\n\nOnly in Safari\n"));
+    assert!(!writes(cx) && !unsaved(cx));
+    click("ticket-title", cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("The cart forgets");
+    cx.simulate_keystrokes("enter cmd-a");
+    cx.simulate_input("In every browser");
+    // What somebody else writes meanwhile is not written over.
+    let mine = text();
+    std::fs::write(&file, mine.replace("Only", "Not only")).unwrap();
+    click("ticket-save", cx);
+    assert!(writes(cx) && text().contains("Not only in Safari"));
+    std::fs::write(&file, mine).unwrap();
+    // Closing it asks.
+    cx.simulate_keystrokes("cmd-w");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(unsaved(cx));
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert!(text().contains("# The cart forgets\n\nIn every browser\n"));
+    click("ticket-edit", cx);
+    cx.simulate_input("!");
+    click("ticket-cancel", cx);
+    assert!(!text().contains('!') && !writes(cx));
     // Somebody works on it: the branch has its name.
     click("ticket-start", cx);
     pick("Only make a worktree", cx);

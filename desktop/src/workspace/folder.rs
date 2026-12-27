@@ -294,6 +294,7 @@ impl Workspace {
         let mut changes = match batch {
             FsBatch::Rescan => {
                 self.scan(cx);
+                self.look_at_spec(None, cx);
                 self.refresh_git(cx);
                 return;
             }
@@ -319,10 +320,12 @@ impl Workspace {
                     notes |= of_notes(&rel);
                     self.reload(&self.index.abs(&rel), cx);
                     self.preview_changes(&self.index.abs(&rel), cx);
+                    self.look_at_spec(Some(self.index.abs(&rel)), cx);
                     self.index.insert(rel);
                 }
                 FsChange::Removed(rel) => {
                     notes |= of_notes(&rel);
+                    self.look_at_spec(Some(self.index.abs(&rel)), cx);
                     self.index.remove(&rel);
                 }
                 FsChange::Dir(_) => self.scan(cx),

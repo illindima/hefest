@@ -1738,14 +1738,26 @@ async fn a_task_is_written_down_handed_to_an_agent_and_done() {
     type_keys(&mut a, "enter");
     until_shown(&mut a, "○ Cart forgets items").await;
     let file = root.join(".hefest/tasks/cart-forgets-items.md");
-    let text = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, text + "\nSlow.\n").unwrap();
+    // It is described afterwards, in the editor.
+    type_keys(&mut a, "e");
+    pump(&mut a, "the editor", |a| {
+        a.state.kind_of(a.state.focused()) == Some(PaneKind::Editor)
+    })
+    .await;
+    until_shown(&mut a, "# Cart forgets items").await;
+    type_keys(&mut a, "ctrl+end");
+    a.on_input(InputEvent::Paste("\nSlow.\n".into()));
+    type_keys(&mut a, "ctrl+s");
+    until_shown(&mut a, "Saved cart-forgets-items.md").await;
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Slow."));
+    type_keys(&mut a, "ctrl+] u");
 
     // The first choice is Claude Code in a worktree. What to do is typed, not sent.
     type_keys(&mut a, "w");
     until_shown(&mut a, "Who works on cart-forgets-items?").await;
     type_keys(&mut a, "enter");
-    until_shown(&mut a, "Slow.").await;
+    until_shown(&mut a, "Work on the task").await;
+    assert!(screen(&mut a).contains("Slow."));
     let agent = a.state.focused();
     assert_eq!(a.state.kind_of(agent), Some(PaneKind::Agent));
     let folder = a.state.agents[&agent].folder.clone().unwrap();

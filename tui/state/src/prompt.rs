@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use hefest_core::TicketAt;
 use hefest_core::config::{Connection, Source};
 use hefest_core::model::key::{Key, KeyCode};
 
@@ -26,8 +25,6 @@ pub enum PromptKind {
     AddRepo,
     /// The title of a new ticket.
     NewTicket(Source),
-    /// What to say about a ticket.
-    TicketSay(TicketAt),
     /// The address of a tracker's project, then whose account it is, then the token.
     ConnectTracker,
     TrackerUser(Box<Connection>),
@@ -68,7 +65,6 @@ impl PromptKind {
             PromptKind::NewTree { .. } => "Branch for the new worktree",
             PromptKind::AddRepo => "Add repository: folder",
             PromptKind::NewTicket(_) => "New task",
-            PromptKind::TicketSay(_) => "Comment",
             PromptKind::ConnectTracker => "Connect a tracker: address of the project",
             PromptKind::TrackerUser(_) => "Your account there (email address)",
             PromptKind::TrackerToken(_) => "Token",

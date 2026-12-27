@@ -30,7 +30,7 @@ macro_rules! icons {
 
 icons!(
     "agent" "asking" "brain" "branch" "bug" "changes" "check" "close" "codex" "command" "comment" "commit" "copilot" "copy" "cup"
-    "doing" "done" "down" "edit" "error" "eye" "file-code" "file-image" "file-text" "files"
+    "doing" "done" "down" "edit" "error" "eye" "file" "file-code" "file-image" "file-text" "files"
     "fold" "folder" "globe" "grip" "history" "keyboard" "keys" "kiro" "layout" "left" "mic" "minus" "more" "note"
     "panes" "pin" "play" "plug" "plus" "pull" "refresh" "right" "search" "shelf" "sidebar" "simple" "sliders" "split" "split-down" "stop" "tasks"
     "terminal" "theme" "todo" "trash" "trees" "undo" "unfold" "up" "user" "voice" "warning" "working" "zoom"
@@ -60,6 +60,17 @@ mod tests {
                         name.len() > 6 && name.bytes().all(|b| b == b'-' || b.is_ascii_lowercase());
                     assert!(!plain || drawing(name).is_some(), "{name}");
                     seen += 1;
+                }
+                for call in [
+                    "icon(\"",
+                    "Choice::new(\"",
+                    "Choice::new(\n                \"",
+                ] {
+                    let names = text.split(call).skip(1).filter_map(|c| c.split('"').next());
+                    for name in names {
+                        assert!(drawing(name).is_some(), "{name}");
+                        seen += 1;
+                    }
                 }
             }
         }

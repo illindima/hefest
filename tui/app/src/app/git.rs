@@ -1342,7 +1342,6 @@ impl App {
             PromptKind::NewTree { root } => self.new_tree(root, text),
             PromptKind::AddRepo => self.add_repo(&text),
             kind @ (PromptKind::NewTicket(_)
-            | PromptKind::TicketSay(_)
             | PromptKind::ConnectTracker
             | PromptKind::TrackerUser(_)
             | PromptKind::TrackerToken(_)) => self.ticket_answer(kind, text),

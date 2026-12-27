@@ -33,7 +33,7 @@ pub struct TicketPage {
 impl TicketPage {
     /// Takes a while: not for the thread that draws.
     pub fn new(detail: Detail) -> Result<TicketPage, String> {
-        let doc = Doc::new(&detail.page())?;
+        let doc = Doc::new(&detail.ticket.body)?;
         Ok(TicketPage { detail, doc })
     }
 }
@@ -165,8 +165,8 @@ impl TicketsPane {
             return vec![
                 line(&[
                     ("w", "start work"),
+                    ("e", "edit"),
                     ("s", "status"),
-                    ("c", "comment"),
                     ("o", "open its page"),
                     ("esc", "back"),
                 ]),
@@ -182,7 +182,7 @@ impl TicketsPane {
                 ("/", "filter"),
             ]),
             line(&[
-                ("c", "comment"),
+                ("e", "edit"),
                 ("o", "open its page"),
                 ("tab", "next source"),
                 ("+", "connect a tracker"),
@@ -418,7 +418,11 @@ impl TicketsPane {
                     o.stale = false;
                 }
                 if o.laid.rows.is_empty() {
-                    Line::styled("Nothing is written about it.", t.dimmed()).render(below, buf);
+                    Line::styled(
+                        "Nothing is written about it. Press e to describe it.",
+                        t.dimmed(),
+                    )
+                    .render(below, buf);
                 }
                 let last = o.laid.rows.len().saturating_sub(usize::from(below.height));
                 o.top = o.top.min(last);
@@ -489,7 +493,7 @@ impl Pane for TicketsPane {
                 KeyCode::PageUp => o.top = o.top.saturating_sub(page),
                 KeyCode::PageDown | KeyCode::Char(' ') => o.top += page,
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Left => self.opened = None,
-                KeyCode::Char('w' | 's' | 'c' | 'o' | 'x') => return self.act(key.code),
+                KeyCode::Char('w' | 's' | 'e' | 'o' | 'x') => return self.act(key.code),
                 _ => return PaneOutcome::Ignored,
             }
             return PaneOutcome::Consumed;
@@ -536,7 +540,7 @@ impl Pane for TicketsPane {
                     return self.open(at);
                 }
             }
-            KeyCode::Char('w' | 's' | 'c' | 'o' | 'x') => return self.act(key.code),
+            KeyCode::Char('w' | 's' | 'e' | 'o' | 'x') => return self.act(key.code),
             _ => return PaneOutcome::Ignored,
         }
         PaneOutcome::Consumed
@@ -618,12 +622,7 @@ impl TicketsPane {
             KeyCode::Char('w') => TicketCommand::AskStart(at),
             KeyCode::Char('s') => TicketCommand::AskMove(at),
             KeyCode::Char('x') => TicketCommand::AskRemove(at),
-            KeyCode::Char('c') => {
-                return PaneOutcome::Action(Action::OpenPrompt {
-                    kind: PromptKind::TicketSay(at),
-                    text: String::new(),
-                });
-            }
+            KeyCode::Char('e') => TicketCommand::Edit(at),
             _ => TicketCommand::Show(at),
         };
         PaneOutcome::Action(Action::Ticket(command))

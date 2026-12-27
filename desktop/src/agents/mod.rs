@@ -11,6 +11,7 @@ pub mod others;
 mod panel;
 pub mod result;
 mod send;
+pub mod spec;
 mod starting;
 mod status;
 pub mod voice;
@@ -64,6 +65,8 @@ pub struct Agent {
     pub asked_id: std::cell::RefCell<String>,
     /// Typed into its prompt once it is ready.
     pending: Option<String>,
+    /// And sent, as the user pressed return for it already.
+    sends: bool,
     /// Its files are listed.
     open: bool,
 }
@@ -98,6 +101,11 @@ impl Agent {
     pub fn rests(&self) -> bool {
         let idle = matches!(self.info.status, AgentStatus::Idle | AgentStatus::Done);
         idle && self.info.request.is_none() && self.reports()
+    }
+
+    /// Its program has ended.
+    pub fn gone(&self) -> bool {
+        self.info.status == AgentStatus::Exited
     }
 
     /// It has stopped, whatever its tests say.
@@ -196,6 +204,13 @@ impl Agents {
         self.host.state_dir.clone()
     }
 
+    /// What waits for it to start is sent then, too.
+    pub fn sends_first(&mut self, id: u64) {
+        if let Some(a) = self.get_mut(id) {
+            a.sends = true;
+        }
+    }
+
     /// What it had to show was looked at.
     pub fn saw(&mut self, id: u64) {
         if let Some(a) = self.get_mut(id) {
@@ -245,6 +260,12 @@ impl Agents {
         }
     }
 
+    /// What waits for it to start.
+    pub fn unsent(&mut self, id: u64) -> String {
+        let a = self.get_mut(id);
+        a.and_then(|a| a.pending.take()).unwrap_or_default()
+    }
+
     /// An agent that is only said to run in this terminal.
     pub fn pretend(&mut self, name: &str, status: AgentStatus, view: Entity<TerminalView>) {
         let mut info = AgentInfo::new("claude", name.to_string());
@@ -257,6 +278,7 @@ impl Agents {
             asked: gpui::ScrollHandle::new(),
             asked_id: Default::default(),
             pending: None,
+            sends: false,
             open: false,
         });
     }

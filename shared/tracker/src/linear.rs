@@ -1,11 +1,11 @@
 //! Issues of a team in Linear, which is asked in GraphQL.
 
 use hefest_core::config::Connection;
-use hefest_core::model::ticket::{Detail, Move, Stage, Ticket};
+use hefest_core::model::ticket::{Detail, Draft, Move, Stage, Ticket};
 use serde_json::{Value, json};
 
 use crate::http::{Method, Server};
-use crate::{DONE, LISTED, Tracker, day, list, remark, some, text};
+use crate::{DONE, LISTED, Tracker, day, list, some, text};
 
 const FIELDS: &str = "id identifier title url updatedAt state { name type } \
                       assignee { displayName } labels(first: 10) { nodes { name } }";
@@ -41,6 +41,13 @@ impl Linear {
             return Err(format!("Linear: {e}"));
         }
         Ok(said["data"].take())
+    }
+
+    fn update(&self, ticket: &Ticket, to: Value) -> Result<(), String> {
+        let query = "mutation($id: String!, $to: IssueUpdateInput!) \
+                     { issueUpdate(id: $id, input: $to) { success } }";
+        let with = json!({ "id": ticket.id, "to": to });
+        self.ask(query, with).map(drop)
     }
 
     fn ticket(issue: &Value) -> Ticket {
@@ -90,8 +97,7 @@ impl Tracker for Linear {
     fn open(&self, ticket: &Ticket) -> Result<Detail, String> {
         let query = format!(
             "query($id: String!) {{ issue(id: $id) {{ {FIELDS} description \
-             team {{ states {{ nodes {{ id name type position }} }} }} \
-             comments(first: 100) {{ nodes {{ body createdAt user {{ displayName }} }} }} }} }}"
+             team {{ states {{ nodes {{ id name type position }} }} }} }} }}"
         );
         let found = self.ask(&query, json!({ "id": ticket.id }))?;
         let issue = &found["issue"];
@@ -102,8 +108,6 @@ impl Tracker for Linear {
             let order = |s| Stage::ALL.iter().position(|x| *x == stage(s));
             order(a).cmp(&order(b)).then(place(a).total_cmp(&place(b)))
         });
-        let mut said: Vec<&Value> = list(&issue["comments"]["nodes"]).collect();
-        said.sort_by_key(|c| text(&c["createdAt"]));
         Ok(Detail {
             moves: states
                 .into_iter()
@@ -114,10 +118,7 @@ impl Tracker for Linear {
                     stage: stage(s),
                 })
                 .collect(),
-            remarks: said
-                .into_iter()
-                .map(|c| remark(&c["user"]["displayName"], &c["createdAt"], text(&c["body"])))
-                .collect(),
+            draft: Some(Draft::of(&ticket)),
             ticket,
         })
     }
@@ -141,16 +142,13 @@ impl Tracker for Linear {
     }
 
     fn set(&self, ticket: &Ticket, to: &Move) -> Result<(), String> {
-        let query = "mutation($id: String!, $to: IssueUpdateInput!) \
-                     { issueUpdate(id: $id, input: $to) { success } }";
-        let with = json!({ "id": ticket.id, "to": { "stateId": to.id } });
-        self.ask(query, with).map(drop)
+        self.update(ticket, json!({ "stateId": to.id }))
     }
 
-    fn say(&self, ticket: &Ticket, said: &str) -> Result<(), String> {
-        let query = "mutation($new: CommentCreateInput!) \
-                     { commentCreate(input: $new) { success } }";
-        let with = json!({ "new": { "issueId": ticket.id, "body": said } });
-        self.ask(query, with).map(drop)
+    fn write(&self, ticket: &Ticket, new: &Draft) -> Result<(), String> {
+        self.update(
+            ticket,
+            json!({ "title": new.title, "description": new.body }),
+        )
     }
 }

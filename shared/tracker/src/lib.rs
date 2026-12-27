@@ -16,7 +16,7 @@ pub mod own;
 pub mod tokens;
 
 use hefest_core::config::{Connection, Service};
-use hefest_core::model::ticket::{Detail, Move, Ticket, one_line, visible};
+use hefest_core::model::ticket::{Detail, Draft, Move, Ticket};
 use serde_json::Value;
 
 /// Days for which something done is still listed, where the tracker can tell.
@@ -32,7 +32,25 @@ pub trait Tracker: std::fmt::Debug + Send + Sync {
     fn open(&self, ticket: &Ticket) -> Result<Detail, String>;
     fn create(&self, title: &str, body: &str) -> Result<Ticket, String>;
     fn set(&self, ticket: &Ticket, to: &Move) -> Result<(), String>;
-    fn say(&self, ticket: &Ticket, text: &str) -> Result<(), String>;
+    /// Writes its title and description, whatever is there.
+    fn write(&self, ticket: &Ticket, new: &Draft) -> Result<(), String>;
+
+    /// Gives it another title and description, unless they are not `old` any more: what somebody
+    /// else wrote meanwhile is not written over.
+    fn change(&self, ticket: &Ticket, old: &Draft, new: &Draft) -> Result<(), String> {
+        if new.title.trim().is_empty() {
+            return Err("A task needs a title".into());
+        }
+        let now = self.open(ticket)?.draft;
+        let now = now.ok_or("It has a form that would be lost here")?;
+        if now.says_the_same(new) {
+            return Ok(());
+        }
+        if !now.says_the_same(old) || now.markup != old.markup {
+            return Err("Somebody else has changed it meanwhile. It is not saved.".into());
+        }
+        self.write(ticket, new)
+    }
 }
 
 /// `token` belongs to the server of this connection.
@@ -77,12 +95,4 @@ fn day(v: &Value) -> Option<String> {
 
 fn list(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
-}
-
-fn remark(author: &Value, date: &Value, said: String) -> hefest_core::model::ticket::Remark {
-    hefest_core::model::ticket::Remark {
-        author: one_line(author.as_str().unwrap_or("Somebody")),
-        date: day(date).unwrap_or_default(),
-        text: visible(&said).trim().to_string(),
-    }
 }

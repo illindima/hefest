@@ -31,12 +31,18 @@ impl Workspace {
             Item::Board(_) => (mark("trees"), "Worktrees".into(), false),
             Item::Search(v) => (mark("search"), v.read(cx).name(cx), false),
             Item::Result(_) => (mark("check"), "Result".into(), false),
+            Item::Spec(v) => {
+                let v = v.read(cx);
+                let (image, color) = v.sign();
+                (icon(image, color).into_any_element(), v.name(), false)
+            }
             Item::Ticket(v) => {
-                let ticket = &v.read(cx).at.ticket;
+                let v = v.read(cx);
+                let ticket = &v.at.ticket;
                 (
                     mark(crate::tickets::sign(ticket.stage)),
                     crate::tickets::tab(ticket),
-                    false,
+                    v.is_unsaved(cx),
                 )
             }
             Item::Preview(p) => {
@@ -280,6 +286,9 @@ impl Workspace {
                             this.set_focused(pane);
                             this.seen(cx);
                             cx.notify();
+                        }
+                        if let Some(item) = this.current().cloned() {
+                            this.bring_pair(&item, cx);
                         }
                     }))
                     .child(

@@ -345,7 +345,7 @@ impl Workspace {
     }
 
     /// Runs `work` after the git work already waiting, then `done` in this window.
-    fn git_job<T: Send + 'static>(
+    pub fn git_job<T: Send + 'static>(
         &mut self,
         work: impl FnOnce(&Repo) -> T + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
@@ -399,7 +399,7 @@ impl Workspace {
     }
 
     /// Changes the repository, says how it went, and looks at it again.
-    fn git_op(
+    pub fn git_op(
         &mut self,
         said: String,
         op: impl FnOnce(&Repo) -> Result<(), GitError> + Send + 'static,
@@ -497,6 +497,7 @@ impl Workspace {
             l.update(cx, |l, cx| l.reload(cx));
         }
         self.look_at_changes(cx);
+        self.reload_point(cx);
         cx.notify();
     }
 

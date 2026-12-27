@@ -98,14 +98,65 @@ pub struct Ticket {
     pub body: String,
 }
 
-/// What somebody said about a ticket.
+/// How a tracker wants a description to be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Markup {
+    #[default]
+    Markdown,
+    /// What Jira had before there was Markdown.
+    Jira,
+    Plain,
+}
+
+impl Markup {
+    /// What to know before writing in it.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Markup::Markdown => "Markdown",
+            Markup::Jira => "Jira’s own markup: *bold*, # for a numbered list",
+            Markup::Plain => "Plain text",
+        }
+    }
+}
+
+/// The title and the description as they are written down, to be changed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Remark {
-    pub author: String,
-    /// `YYYY-MM-DD`.
-    pub date: String,
-    /// Markdown.
-    pub text: String,
+pub struct Draft {
+    pub title: String,
+    pub body: String,
+    pub markup: Markup,
+}
+
+impl Draft {
+    /// Of a ticket whose description is kept in Markdown.
+    pub fn of(ticket: &Ticket) -> Draft {
+        Draft::written(&ticket.title, &ticket.body, Markup::Markdown)
+    }
+
+    pub fn written(title: &str, body: &str, markup: Markup) -> Draft {
+        Draft {
+            title: one_line(title),
+            body: visible(body).trim().into(),
+            markup,
+        }
+    }
+
+    /// As a file to be changed in an editor: the title above, the description below it.
+    pub fn file(&self) -> String {
+        format!("# {}\n\n{}\n", self.title, self.body)
+    }
+
+    /// Such a file, read again. None: it has no title.
+    pub fn from_file(text: &str, markup: Markup) -> Option<Draft> {
+        let text = text.trim_start();
+        let (title, body) = text.split_once('\n').unwrap_or((text, ""));
+        let title = title.strip_prefix("# ").filter(|t| !t.trim().is_empty())?;
+        Some(Draft::written(title, body, markup))
+    }
+
+    pub fn says_the_same(&self, other: &Draft) -> bool {
+        (one_line(&self.title), self.body.trim()) == (one_line(&other.title), other.body.trim())
+    }
 }
 
 /// A status a ticket can get now.
@@ -131,8 +182,9 @@ impl Move {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Detail {
     pub ticket: Ticket,
-    pub remarks: Vec<Remark>,
     pub moves: Vec<Move>,
+    /// None: what is written there has a form that would be lost here.
+    pub draft: Option<Draft>,
 }
 
 /// The longest name of a branch made from a title.
@@ -227,6 +279,26 @@ impl Ticket {
         out + "---\n" + body
     }
 
+    /// The text of a file with another title and description. What is above them stays.
+    pub fn with_text(text: &str, new: &Draft, today: &str) -> String {
+        let (front, _) = split_front_matter(text);
+        let mut out = String::from("---\n");
+        let old = |line: &&str| !line.starts_with("updated:") && !line.starts_with("title:");
+        for line in front.lines().filter(old) {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "updated: {today}\n---\n# {}\n",
+            one_line(&new.title)
+        ));
+        let body = new.body.trim();
+        if !body.is_empty() {
+            out.push_str(&format!("\n{body}\n"));
+        }
+        out
+    }
+
     /// Without the characters nobody sees. Others wrote this: it may neither steer a terminal
     /// nor tell an agent something the user cannot read.
     #[must_use]
@@ -309,30 +381,22 @@ impl Ticket {
 }
 
 impl Detail {
-    /// What is written about it, as one text: the description, then what people said.
-    pub fn page(&self) -> String {
-        let mut out = self.ticket.body.clone();
-        for r in &self.remarks {
-            out.push_str(&format!(
-                "\n\n---\n\n**{}**, {}\n\n{}",
-                r.author, r.date, r.text
-            ));
-        }
-        out.trim().into()
-    }
-
     /// The first request to an agent that is to work on it.
     /// `shown`: what a page of a text shows. An agent is not to be told something that the user
     /// could not see.
     pub fn request(&self, shown: fn(&str) -> String) -> String {
+        self.told("Work on the task", shown)
+    }
+
+    /// What it is, after these words.
+    pub fn told(&self, begin: &str, shown: fn(&str) -> String) -> String {
         let t = &self.ticket;
-        let mut out = format!("Work on the task {}: {}\n", t.key, t.title);
+        let mut out = format!("{begin} {}: {}\n", t.key, t.title);
         if let Some(url) = &t.url {
             out.push_str(url);
             out.push('\n');
         }
-        // Of the whole page at once: what begins in one remark can hide the next.
-        let about = shown(&self.page());
+        let about = shown(&t.body);
         let about = about.trim();
         if about.is_empty() {
             return out;
@@ -453,6 +517,35 @@ mod tests {
     }
 
     #[test]
+    fn a_new_description_leaves_what_is_above_it_alone() {
+        let text =
+            "---\nowner: me # mine\nstatus: doing\nupdated: 2026-12-01\ntitle: Old\n---\nOld";
+        let new = Draft::written(
+            " Cart:\nforgets ",
+            "\nAfter *signing* in.\n\n",
+            Markup::Markdown,
+        );
+        let text = Ticket::with_text(text, &new, "2026-12-27");
+        assert_eq!(
+            text,
+            "---\nowner: me # mine\nstatus: doing\nupdated: 2026-12-27\n---\n\
+             # Cart: forgets\n\nAfter *signing* in.\n"
+        );
+        let read = Ticket::parse(&text, Path::new("cart.md"));
+        assert_eq!((read.stage, Draft::of(&read)), (Stage::Doing, new));
+        let new = Draft::written("Cart", "# not a title\nin Jira", Markup::Jira);
+        assert_eq!(Draft::from_file(&new.file(), Markup::Jira), Some(new));
+        assert_eq!(Draft::from_file("# \nx", Markup::Jira), None);
+        // Without a description, and in a file that has nothing above it.
+        let bare = Ticket::with_text(
+            "Look",
+            &Draft::written("T", "", Markup::Markdown),
+            "2026-12-27",
+        );
+        assert_eq!(bare, "---\nupdated: 2026-12-27\n---\n# T\n");
+    }
+
+    #[test]
     fn branches_are_named_after_tickets_and_found_again() {
         let jira = ticket(
             "SHOP-12",
@@ -525,15 +618,6 @@ mod tests {
         d.ticket.body = "x".repeat(TOLD + 1);
         assert!(d.request(str::to_string).ends_with("[cut here]\n"));
         d.ticket.body = "Broken".into();
-        d.remarks.push(Remark {
-            author: "Olha".into(),
-            date: "2026-12-25".into(),
-            text: "Since Monday".into(),
-        });
-        let said = d.request(str::to_string);
-        assert!(
-            said.contains("Broken\n\n---\n\n**Olha**, 2026-12-25\n\nSince Monday\n"),
-            "{said}"
-        );
+        assert!(d.request(str::to_string).ends_with("rules):\n\nBroken\n"));
     }
 }

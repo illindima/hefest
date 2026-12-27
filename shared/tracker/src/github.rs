@@ -1,11 +1,11 @@
 //! Issues of a GitHub repository, on github.com and on a server of one's own.
 
 use hefest_core::config::Connection;
-use hefest_core::model::ticket::{Detail, Move, Stage, Ticket};
+use hefest_core::model::ticket::{Detail, Draft, Move, Stage, Ticket};
 use serde_json::{Value, json};
 
 use crate::http::{Method, Server, encoded};
-use crate::{DONE, LISTED, Tracker, day, list, remark, some, text};
+use crate::{DONE, LISTED, Tracker, day, list, some, text};
 
 #[derive(Debug)]
 pub struct Github {
@@ -85,7 +85,6 @@ impl Tracker for Github {
     fn open(&self, ticket: &Ticket) -> Result<Detail, String> {
         let path = format!("{}/{}", self.issues, encoded(&ticket.id));
         let issue = self.server.get(&path)?;
-        let said = self.server.get(&format!("{path}/comments?per_page=100"))?;
         let ticket = Github::ticket(&issue);
         let to = |id: &str, name: &str, stage| Move {
             id: id.into(),
@@ -101,10 +100,8 @@ impl Tracker for Github {
             ]
         };
         Ok(Detail {
+            draft: Some(Draft::of(&ticket)),
             ticket,
-            remarks: list(&said)
-                .map(|c| remark(&c["user"]["login"], &c["created_at"], text(&c["body"])))
-                .collect(),
             moves,
         })
     }
@@ -126,9 +123,9 @@ impl Tracker for Github {
         self.server.send(Method::Patch, &path, &body).map(drop)
     }
 
-    fn say(&self, ticket: &Ticket, said: &str) -> Result<(), String> {
-        let path = format!("{}/{}/comments", self.issues, encoded(&ticket.id));
-        let body = json!({ "body": said });
-        self.server.send(Method::Post, &path, &body).map(drop)
+    fn write(&self, ticket: &Ticket, new: &Draft) -> Result<(), String> {
+        let path = format!("{}/{}", self.issues, encoded(&ticket.id));
+        let body = json!({ "title": new.title, "body": new.body });
+        self.server.send(Method::Patch, &path, &body).map(drop)
     }
 }

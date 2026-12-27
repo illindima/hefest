@@ -52,6 +52,14 @@ pub fn all() -> Vec<Command> {
             "Goes to the agent that has waited longest, in any window or in the background.";
         "edit" "Agents: Write to all of them here…" WriteToAll
             "The same words into the prompt of every agent of this session.";
+        "file-text" "Specs: New…" NewSpec
+            "Say what is to be built. An agent writes one page about it, for you to read first.";
+        "file-text" "Specs: Open…" OpenSpec
+            "The specs of this folder, the one changed last on top.";
+        "comment" "Specs: Comment…" CommentOnSpec
+            "About the words you marked, or the point you chose. Sent when you say so.";
+        "play" "Specs: Go on" GoOnWithSpec
+            "The green button of the spec: build it, send your comments, or accept it.";
         "check" "Agents: Show their result" ShowResult
             "What you asked, whether the tests pass, and who changed which file.";
         "play" "Agents: Run the tests they have to pass" TestResult

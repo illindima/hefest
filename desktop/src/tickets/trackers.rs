@@ -125,6 +125,14 @@ impl Workspace {
             },
         ));
         if matches!(at.source, Source::Own(_)) {
+            let shown = at.clone();
+            menu.push(Choice::new(
+                "file",
+                "Open its file",
+                move |w, window, cx| {
+                    w.show_source(&shown, window, cx);
+                },
+            ));
             let at = at.clone();
             menu.push(Choice::new("trash", "Delete…", move |w, window, cx| {
                 w.remove_ticket(&at, window, cx);
@@ -135,14 +143,16 @@ impl Workspace {
 
     pub fn ticket_menu(&self, at: &TicketAt) -> Vec<Choice> {
         let mut menu = self.start_choices(at);
-        let shown = at.clone();
-        let (image, title) = match &at.source {
-            Source::Own(_) => ("edit", "Edit the file".to_string()),
-            Source::Tracker(c) => ("globe", format!("Open in {}", c.service.label())),
-        };
-        menu.push(Choice::new(image, title, move |w, window, cx| {
-            w.show_source(&shown, window, cx);
+        let edited = at.clone();
+        menu.push(Choice::new("edit", "Edit", move |w, window, cx| {
+            w.edit_ticket(edited.clone(), window, cx);
         }));
+        if let Source::Tracker(c) = &at.source {
+            let (shown, title) = (at.clone(), format!("Open in {}", c.service.label()));
+            menu.push(Choice::new("globe", title, move |w, window, cx| {
+                w.show_source(&shown, window, cx);
+            }));
+        }
         menu.extend(self.more_choices(at));
         menu
     }

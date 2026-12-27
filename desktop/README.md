@@ -52,6 +52,10 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
   - **Accept** stages all of it and takes you to the message. Nothing is committed by itself.
   - From the fourth agent on, or in a narrow window, the result is one line below them. "Show the result" opens it.
     In the other modes the command "Agents: Show their result" does.
+- **Specs:** one page about what will work when it is done, written by an agent, before anything is built. "New spec" is
+  above the agents; the palette has it in every mode. You answer its questions with a click, mark words to comment on
+  them, and after it is built see at each point whether its test passes and which changes were made for it.
+  Several can go on at once, each with a tab and an agent of its own ([more](../README.md#specs)).
 - **Sessions** (Shelf and Agents): several things at once in one window. Each session is a folder, mostly a worktree, with its
   own files, tabs, panes, terminals, changes and agents. A click on its card, or `⌥⌘1` to `⌥⌘9`, switches
   the window to it; the others go on.
@@ -134,6 +138,7 @@ There is no menu bar; `Ctrl+Shift+P` has every command.
 | `⌥⌘K`, `⌥⌘1` to `⌥⌘9` | New session, go to a session |
 | `⌥⌘V`, `⌥⌘B` | Dictate to an agent, a voice chat with it |
 | `⌘L`, `⌥⌘L` | Send the selection to an agent, comment on it |
+| `⌥⌘M`, `⌥⌘↩` | In a spec: comment on the chosen point or the page, go on (build, send, run its tests) |
 | `⌥⌘N` | New brain note |
 | `⌘J`, `⌘T` | Show the terminal, open another |
 | `⌘\`, `⇧⌘\`, `⇧⌘↩` | Split right, split down, zoom a pane |

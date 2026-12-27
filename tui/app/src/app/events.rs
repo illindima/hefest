@@ -188,6 +188,7 @@ impl App {
                         }
                         self.lsp_saved(&path);
                         self.set_status(format!("Saved {name} ({bytes} bytes)"), StatusLevel::Info);
+                        self.send_draft(&path);
                     }
                     Err(e) => {
                         self.set_status(format!("Could not save {name}: {e}"), StatusLevel::Error)

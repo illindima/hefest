@@ -1,6 +1,20 @@
 //! Files in editors: opening, following what is typed in them, and not losing unsaved work.
 
 use super::*;
+use crate::tickets::TicketView;
+
+/// What would be lost if it was closed.
+pub struct Unsaved {
+    /// Each by one of its views.
+    files: Vec<Entity<EditorView>>,
+    tasks: Vec<Entity<TicketView>>,
+}
+
+impl Unsaved {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.tasks.is_empty()
+    }
+}
 
 impl Workspace {
     /// The window's title follows what is in front, and so does the repository that is shown.
@@ -19,7 +33,7 @@ impl Workspace {
         let title = title.join(" — ");
         window.set_window_title(if title.is_empty() { "Hefest" } else { &title });
         window.set_document_path(shown.as_deref());
-        window.set_window_edited(!self.unsaved(cx).is_empty());
+        window.set_window_edited(!self.unsettled(cx).is_empty());
     }
 
     /// Opens a file as what it is: a picture as a picture, all else as text.
@@ -170,18 +184,32 @@ impl Workspace {
             .collect()
     }
 
-    /// Asks about unsaved files. The task ends with whether to go on: they were saved, or
+    /// All that is written and not saved.
+    pub fn unsettled(&self, cx: &App) -> Unsaved {
+        let mut tasks = self.ticket_views();
+        tasks.retain(|v| v.read(cx).is_unsaved(cx));
+        Unsaved {
+            files: self.unsaved(cx),
+            tasks,
+        }
+    }
+
+    /// Asks about unsaved work. The task ends with whether to go on: they were saved, or
     /// the user gave them up.
     pub fn settle(
         &mut self,
-        editors: Vec<Entity<EditorView>>,
+        unsaved: Unsaved,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
-        let question = match editors.as_slice() {
-            [] => return Task::ready(true),
-            [one] => format!("Save changes to {}?", one.read(cx).doc().display_name()),
-            many => format!("Save changes to {} files?", many.len()),
+        let Unsaved { files, tasks } = unsaved;
+        let question = match (files.as_slice(), tasks.as_slice()) {
+            ([], []) => return Task::ready(true),
+            ([one], []) => format!("Save changes to {}?", one.read(cx).doc().display_name()),
+            ([], [one]) => format!("Save changes to “{}”?", one.read(cx).at.ticket.title),
+            (files, []) => format!("Save changes to {} files?", files.len()),
+            ([], tasks) => format!("Save changes to {} tasks?", tasks.len()),
+            _ => "Save changes to files and tasks?".into(),
         };
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -190,11 +218,20 @@ impl Workspace {
             &["Save", "Don't Save", "Cancel"],
             cx,
         );
-        let docs = editors.iter().map(|e| e.read(cx).doc().id).collect();
+        let docs = files.iter().map(|e| e.read(cx).doc().id).collect();
         cx.spawn(async move |this, cx| match answer.await {
             Ok(0) => {
-                for e in editors {
+                for e in files {
                     let save = this.update(cx, |this, cx| this.save(&e, cx));
+                    let Ok(save) = save else {
+                        return false;
+                    };
+                    if !save.await {
+                        return false;
+                    }
+                }
+                for v in tasks {
+                    let save = this.update(cx, |this, cx| this.save_ticket(&v, cx));
                     let Ok(save) = save else {
                         return false;
                     };
@@ -266,8 +303,10 @@ impl Workspace {
             let views = self.views(e.read(cx).doc().id, cx);
             views.into_iter().all(|v| items.contains(&Item::Editor(v)))
         };
-        let mut unsaved = self.unsaved(cx);
-        unsaved.retain(goes);
+        let mut unsaved = self.unsettled(cx);
+        unsaved.files.retain(goes);
+        let goes = |v: &Entity<TicketView>| items.contains(&Item::Ticket(v.clone()));
+        unsaved.tasks.retain(goes);
         let settled = self.settle(unsaved, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             if settled.await {
@@ -306,6 +345,7 @@ impl Workspace {
             Item::Diff(_) | Item::Log(_) | Item::Board(_) | Item::Preview(_) => {}
             // Closed by hand: it does not come back by itself.
             Item::Result(_) => self.together.wish = Some(false),
+            Item::Spec(v) => self.forget_spec(v, cx),
             Item::Ticket(_) => {}
             Item::Search(v) => v.update(cx, |v, _| v.search.stop()),
         }

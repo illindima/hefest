@@ -29,7 +29,7 @@ pub fn file(data_dir: &Path) -> PathBuf {
 }
 
 /// What a command is kept for: the main worktree, so it counts for all of them.
-fn key(folder: &Path) -> Option<String> {
+pub(crate) fn key(folder: &Path) -> Option<String> {
     let main = match Repo::discover_as(folder, false) {
         Ok(Some(repo)) => repo.main_tree().ok(),
         _ => None,
@@ -118,13 +118,10 @@ impl Checks {
     /// `own`: a folder for this agent's files. `None`: no command is set.
     pub fn of(data_dir: &Path, folder: &Path, own: &Path) -> Option<Self> {
         let command = command(&file(data_dir), folder)?;
-        let repo = Repo::discover_as(folder, false).ok().flatten();
-        let top = repo.map_or(folder.to_path_buf(), |r| r.workdir().to_path_buf());
-        let trusts = trust::file(data_dir);
-        let trusted = [folder, &top].map(|f| trust::answer(&trusts, f));
+        let (top, trusted) = top_of(data_dir, folder);
         Some(Self {
             command,
-            trusted: trusted.contains(&Some(true)) && !trusted.contains(&Some(false)),
+            trusted,
             folder: top,
             memory: own.join("tests.json"),
         })
@@ -167,7 +164,9 @@ impl Checks {
             return Outcome::NotTrusted;
         }
         let before = self.now();
-        let (ok, said) = match self.execute(patience, &mut over) {
+        let log = self.memory.with_file_name("tests.log");
+        let ran = execute(&self.command, &self.folder, &log, patience, &mut over);
+        let (ok, said) = match ran {
             Ok(Some(done)) => done,
             Ok(None) => return Outcome::Overtaken,
             Err(e) => (false, format!("It could not be run: {e}")),
@@ -185,61 +184,77 @@ impl Checks {
         }
     }
 
-    fn execute(
-        &self,
-        patience: Duration,
-        over: &mut impl FnMut() -> bool,
-    ) -> io::Result<Option<(bool, String)>> {
-        let path = self.memory.with_file_name("tests.log");
-        let log = std::fs::File::create(&path)?;
-        let mut cmd = shell_command(&self.command);
-        cmd.current_dir(&self.folder)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log);
-        for name in crate::hooks::OWN {
-            cmd.env_remove(name);
-        }
-        let (mut child, mut tree) = ProcessTree::spawn(&mut cmd)?;
-        let start = Instant::now();
-        let ended = loop {
-            if let Some(status) = child.try_wait()? {
-                break Some(status);
-            }
-            let late = start.elapsed() > patience;
-            if late || over() {
-                tree.kill();
-                let _ = child.wait();
-                if late {
-                    break None;
-                }
-                return Ok(None);
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        let mut said = tail(&path)?;
-        if ended.is_none() {
-            let minutes = patience.as_secs() / 60;
-            said.push_str(&format!("\nIt was stopped after {minutes} minutes."));
-        }
-        Ok(Some((ended.is_some_and(|s| s.success()), said)))
-    }
-
-    /// The state of the files, as a number. `None`: that cannot be said.
     fn now(&self) -> Option<u64> {
-        let repo = Repo::discover_as(&self.folder, self.trusted).ok()??;
-        let status = repo.status().ok()?;
-        let mut hash = DefaultHasher::new();
-        repo.head_commit().hash(&mut hash);
-        for entry in &status.entries {
-            entry.path.hash(&mut hash);
-            let about = repo.abs(&entry.path).symlink_metadata().ok();
-            let time = about.as_ref().and_then(|m| m.modified().ok());
-            let time = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-            (about.map(|m| m.len()), time).hash(&mut hash);
-        }
-        Some(hash.finish())
+        state(&self.folder, self.trusted)
     }
+}
+
+/// The worktree a folder is in, and whether it is trusted.
+pub(crate) fn top_of(data_dir: &Path, folder: &Path) -> (PathBuf, bool) {
+    let repo = Repo::discover_as(folder, false).ok().flatten();
+    let top = repo.map_or(folder.to_path_buf(), |r| r.workdir().to_path_buf());
+    let trusts = trust::file(data_dir);
+    let said = [folder, &top].map(|f| trust::answer(&trusts, f));
+    let trusted = said.contains(&Some(true)) && !said.contains(&Some(false));
+    (top, trusted)
+}
+
+/// The state of the files, as a number. `None`: that cannot be said.
+fn state(folder: &Path, trusted: bool) -> Option<u64> {
+    let repo = Repo::discover_as(folder, trusted).ok()??;
+    let status = repo.status().ok()?;
+    let mut hash = DefaultHasher::new();
+    repo.head_commit().hash(&mut hash);
+    for entry in &status.entries {
+        entry.path.hash(&mut hash);
+        let about = repo.abs(&entry.path).symlink_metadata().ok();
+        let time = about.as_ref().and_then(|m| m.modified().ok());
+        let time = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        (about.map(|m| m.len()), time).hash(&mut hash);
+    }
+    Some(hash.finish())
+}
+
+/// Runs a command, whose output goes to a file. `None`: it was given up.
+pub(crate) fn execute(
+    command: &str,
+    folder: &Path,
+    log_file: &Path,
+    patience: Duration,
+    over: &mut impl FnMut() -> bool,
+) -> io::Result<Option<(bool, String)>> {
+    let log = std::fs::File::create(log_file)?;
+    let mut cmd = shell_command(command);
+    cmd.current_dir(folder)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    for name in crate::hooks::OWN {
+        cmd.env_remove(name);
+    }
+    let (mut child, mut tree) = ProcessTree::spawn(&mut cmd)?;
+    let start = Instant::now();
+    let ended = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        let late = start.elapsed() > patience;
+        if late || over() {
+            tree.kill();
+            let _ = child.wait();
+            if late {
+                break None;
+            }
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut said = tail(log_file)?;
+    if ended.is_none() {
+        let minutes = patience.as_secs() / 60;
+        said.push_str(&format!("\nIt was stopped after {minutes} minutes."));
+    }
+    Ok(Some((ended.is_some_and(|s| s.success()), said)))
 }
 
 /// The last part of a file, which may be large.
@@ -254,7 +269,7 @@ fn tail(path: &Path) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn end(text: &str) -> String {
+pub(crate) fn end(text: &str) -> String {
     let lines: Vec<&str> = text.trim_end().lines().collect();
     let text = lines[lines.len().saturating_sub(LINES)..].join("\n");
     let skip = text.chars().count().saturating_sub(CHARS);

@@ -1,11 +1,11 @@
 //! Jira Cloud and Jira Data Center, version 2 of the REST API: it takes text as text.
 
 use hefest_core::config::Connection;
-use hefest_core::model::ticket::{Detail, Move, Stage, Ticket};
+use hefest_core::model::ticket::{Detail, Draft, Markup, Move, Stage, Ticket};
 use serde_json::{Value, json};
 
 use crate::http::{Method, Server, base64, encoded};
-use crate::{LISTED, RECENT, Tracker, day, html, list, remark, some, text};
+use crate::{LISTED, RECENT, Tracker, day, html, list, some, text};
 
 const FIELDS: &str = "summary,status,issuetype,labels,assignee,updated";
 
@@ -94,7 +94,7 @@ impl Tracker for Jira {
 
     fn open(&self, ticket: &Ticket) -> Result<Detail, String> {
         let path = Jira::issue(ticket);
-        let ask = format!("{path}?fields={FIELDS},description,comment&expand=renderedFields");
+        let ask = format!("{path}?fields={FIELDS},description&expand=renderedFields");
         // Both at once: each takes a moment.
         let (issue, moves) = std::thread::scope(|s| {
             let moves = s.spawn(|| self.server.get(&format!("{path}/transitions")));
@@ -103,25 +103,15 @@ impl Tracker for Jira {
         });
         let (issue, moves) = (issue?, moves?);
         let shown = &issue["renderedFields"];
-        // Jira's own markup is only written by Jira: as HTML it can be read.
-        let or = |html: &Value, plain: &Value| match html.as_str().filter(|h| !h.is_empty()) {
-            Some(html) => html::to_markdown(html),
-            None => text(plain),
-        };
+        // Jira's own markup is hard to read: as HTML it can be shown.
         let mut found = self.ticket(&issue);
-        found.body = or(&shown["description"], &issue["fields"]["description"]);
-        let html: Vec<&Value> = list(&shown["comment"]["comments"]).collect();
-        let said = list(&issue["fields"]["comment"]["comments"]).enumerate();
-        let remarks = said.map(|(i, c)| {
-            let html = html.get(i).map_or(&Value::Null, |h| &h["body"]);
-            remark(
-                &c["author"]["displayName"],
-                &c["created"],
-                or(html, &c["body"]),
-            )
-        });
+        let written = &issue["fields"]["description"];
+        found.body = match shown["description"].as_str().filter(|h| !h.is_empty()) {
+            Some(html) => html::to_markdown(html),
+            None => text(written),
+        };
         Ok(Detail {
-            remarks: remarks.collect(),
+            draft: Some(Draft::written(&found.title, &text(written), Markup::Jira)),
             moves: list(&moves["transitions"])
                 .map(|t| Move {
                     id: text(&t["id"]),
@@ -160,9 +150,9 @@ impl Tracker for Jira {
         self.server.send(Method::Post, &path, &body).map(drop)
     }
 
-    fn say(&self, ticket: &Ticket, said: &str) -> Result<(), String> {
-        let path = format!("{}/comment", Jira::issue(ticket));
-        let body = json!({ "body": said });
-        self.server.send(Method::Post, &path, &body).map(drop)
+    fn write(&self, ticket: &Ticket, new: &Draft) -> Result<(), String> {
+        let body = json!({ "fields": { "summary": new.title, "description": new.body } });
+        let path = Jira::issue(ticket);
+        self.server.send(Method::Put, &path, &body).map(drop)
     }
 }

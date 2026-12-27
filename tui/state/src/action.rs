@@ -474,6 +474,8 @@ pub enum TicketCommand {
     },
     /// Shows its page in the browser, or its file.
     Show(TicketAt),
+    /// Its title and description, in the editor.
+    Edit(TicketAt),
     AskRemove(TicketAt),
     Remove(TicketAt),
     /// Takes a tracker off, with its token.

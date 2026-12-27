@@ -4,17 +4,18 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use hefest_core::config::Connection;
-use hefest_core::model::ticket::{Detail, Move, Stage, Ticket};
+use hefest_core::model::ticket::{Detail, Draft, Markup, Move, Stage, Ticket};
 use serde_json::{Value, json};
 
 use crate::http::{Method, Server, base64, encoded};
-use crate::{LISTED, RECENT, Tracker, day, html, list, remark, some, text};
+use crate::{LISTED, RECENT, Tracker, day, html, list, some, text};
 
 const API: &str = "api-version=7.1";
-const COMMENTS: &str = "api-version=7.1-preview.4";
 const PATCH: &str = "application/json-patch+json";
 const FIELDS: &str = "System.Title,System.State,System.WorkItemType,System.Tags,\
                       System.AssignedTo,System.ChangedDate";
+
+const DESCRIPTION: &str = "System.Description";
 
 #[derive(Debug)]
 pub struct Azure {
@@ -120,6 +121,10 @@ impl Azure {
     }
 }
 
+fn add(field: &str, value: &str) -> Value {
+    json!({ "op": "add", "path": format!("/fields/{field}"), "value": value })
+}
+
 impl Tracker for Azure {
     fn list(&self) -> Result<Vec<Ticket>, String> {
         let path = format!("{}/_apis/wit/wiql?$top={LISTED}&{API}", self.project);
@@ -147,16 +152,10 @@ impl Tracker for Azure {
 
     fn open(&self, ticket: &Ticket) -> Result<Detail, String> {
         let path = self.item(ticket);
-        let (item, said) = std::thread::scope(|s| {
-            let said = format!("{path}/comments?$top=50&{COMMENTS}");
-            let said = s.spawn(move || self.server.get(&said));
-            let item = self.server.get(&format!("{path}?{API}"));
-            (item, said.join().unwrap_or(Ok(Value::Null)))
-        });
-        let (item, said) = (item?, said?);
+        let item = self.server.get(&format!("{path}?{API}"))?;
         let mut found = self.ticket(&item)?;
         let parts = [
-            ("", "System.Description"),
+            ("", DESCRIPTION),
             ("Steps to reproduce", "Microsoft.VSTS.TCM.ReproSteps"),
             (
                 "Acceptance criteria",
@@ -176,30 +175,27 @@ impl Tracker for Azure {
             }
             found.body.push_str(&part);
         }
-        let mut remarks: Vec<_> = list(&said["comments"])
-            .map(|c| {
-                let said = html::to_markdown(c["text"].as_str().unwrap_or_default());
-                remark(&c["createdBy"]["displayName"], &c["createdDate"], said)
-            })
-            .collect();
-        // The last one comes first.
-        remarks.reverse();
+        let written = item["fields"][DESCRIPTION].as_str().unwrap_or_default();
+        let format = item["multilineFieldsFormat"][DESCRIPTION].as_str();
+        let draft = match format.is_some_and(|f| f.eq_ignore_ascii_case("markdown")) {
+            true => Some(Draft::written(&found.title, written, Markup::Markdown)),
+            false => html::plain(written).map(|t| Draft::written(&found.title, &t, Markup::Plain)),
+        };
         let moves = self.states(&found.kind)?;
         Ok(Detail {
             moves: moves
                 .into_iter()
                 .filter(|m| m.name != found.status)
                 .collect(),
-            remarks,
+            draft,
             ticket: found.cleaned(),
         })
     }
 
     fn create(&self, title: &str, body: &str) -> Result<Ticket, String> {
-        let add = |field: &str, value: &str| json!({ "op": "add", "path": format!("/fields/{field}"), "value": value });
         let mut new = vec![add("System.Title", title)];
         if !body.is_empty() {
-            new.push(add("System.Description", &html::from_text(body)));
+            new.push(add(DESCRIPTION, &html::from_text(body)));
         }
         let path = format!("{}/_apis/wit/workitems/$Task?{API}", self.project);
         let made = self
@@ -209,15 +205,20 @@ impl Tracker for Azure {
     }
 
     fn set(&self, ticket: &Ticket, to: &Move) -> Result<(), String> {
-        let change = json!([{ "op": "add", "path": "/fields/System.State", "value": to.id }]);
+        let change = json!([add("System.State", &to.id)]);
         let path = format!("{}?{API}", self.item(ticket));
         let done = self.server.ask(Method::Patch, &path, Some(&change), PATCH);
         done.map(drop)
     }
 
-    fn say(&self, ticket: &Ticket, said: &str) -> Result<(), String> {
-        let path = format!("{}/comments?{COMMENTS}", self.item(ticket));
-        let body = json!({ "text": html::from_text(said) });
-        self.server.send(Method::Post, &path, &body).map(drop)
+    fn write(&self, ticket: &Ticket, new: &Draft) -> Result<(), String> {
+        let body = match new.markup {
+            Markup::Markdown => new.body.clone(),
+            _ => html::from_text(&new.body),
+        };
+        let change = json!([add("System.Title", &new.title), add(DESCRIPTION, &body)]);
+        let path = format!("{}?{API}", self.item(ticket));
+        let done = self.server.ask(Method::Patch, &path, Some(&change), PATCH);
+        done.map(drop)
     }
 }

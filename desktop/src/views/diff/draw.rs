@@ -162,6 +162,18 @@ impl DiffView {
                 .when(i == 0, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                 .child(self.message[i].clone())
                 .into_any_element(),
+            Row::Remark(i, first) => ui(line)
+                .pl(px(self.numbers * 2.))
+                .pr_4()
+                .gap_2()
+                .bg(t.ask)
+                .text_color(t.ask_text)
+                .child(match first {
+                    true => icon("comment", t.ask_text).into_any_element(),
+                    false => div().flex_none().w(px(18.)).into_any_element(),
+                })
+                .child(div().min_w_0().truncate().child(self.said[i].clone()))
+                .into_any_element(),
             Row::File(f) => {
                 let file = &self.files[f];
                 let note = match file.status {
@@ -489,12 +501,17 @@ impl Render for DiffView {
         let conflicts = !self.choices.is_empty();
         let commit = self.many();
         let place = match self.place {
-            _ if commit => Some(match self.files.len() {
+            _ if commit => Some(match self.files.iter().filter(|f| self.wants(f)).count() {
                 1 => "1 file".to_string(),
                 n => format!("{n} files"),
             }),
             Some((n, of)) => Some(format!("{n} of {of}")),
             None => None,
+        };
+        let name = match &self.about {
+            Some(about) if self.finds() || self.files.is_empty() => about.title.clone(),
+            Some(_) => "Everything: this point names no file that was changed".into(),
+            None => name,
         };
         // Words where there is room for them.
         let roomy = self.width > 56. * t.size.text;
@@ -539,7 +556,9 @@ impl Render for DiffView {
                     .border_b_1()
                     .border_color(t.line)
                     .child(div().min_w_0().truncate().child(SharedString::from(name)))
-                    .when(!label.is_empty(), |d| d.child(chip(label, t.steel, t)))
+                    .when(!label.is_empty() && self.about.is_none(), |d| {
+                        d.child(chip(label, t.steel, t))
+                    })
                     .when(matches!(self.target, DiffTarget::File { .. }), |d| {
                         d.children(self.files.first().map(|f| self.counts(&f.review)))
                     })
@@ -553,6 +572,14 @@ impl Render for DiffView {
                         d.child(
                             button("save", label, left == 0, t)
                                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        )
+                    })
+                    .when(self.about.is_some() && self.finds(), |d| {
+                        d.child(
+                            button("everything", "Everything", false, t)
+                                .debug_selector(|| "diff-everything".into())
+                                .tooltip(tip("Show all changes again", "", t))
+                                .on_click(cx.listener(|this, _, _, cx| this.only(None, cx))),
                         )
                     })
                     .when(!conflicts && roomy, |d| {

@@ -366,6 +366,10 @@ impl Render for Workspace {
             ShowResult => |this, w, cx| this.open_result(w, cx);
             TestResult => |this, w, cx| this.test_result(w, cx);
             WriteToAll => |this, w, cx| this.write_to_all(w, cx);
+            NewSpec => |this, w, cx| this.new_spec(w, cx);
+            OpenSpec => |this, _w, cx| this.pick_spec(cx);
+            CommentOnSpec => |this, w, cx| this.comment_on_spec(w, cx);
+            GoOnWithSpec => |this, w, cx| this.go_on_with_spec(w, cx);
             PastConversations => |this, w, cx| this.pick_past(w, cx);
             ShowTasks => |this, w, cx| this.show_section(Section::Tasks, w, cx);
             NewTask => |this, w, cx| this.new_ticket(None, w, cx);

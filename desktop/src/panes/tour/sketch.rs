@@ -209,6 +209,37 @@ pub fn asks(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
         .into_any_element()
 }
 
+pub fn spec(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
+    let strong = |text| div().font_weight(gpui::FontWeight::SEMIBOLD).child(text);
+    let answer = div()
+        .flex()
+        .gap(px(6.))
+        .children([press("The team", true, t), press("Everybody", false, t)]);
+    row()
+        .child(
+            plate(t)
+                .gap(px(8.))
+                .p(px(12.))
+                .child(strong("Urgent orders"))
+                .child(line("done", t.added, "An order can be marked as urgent"))
+                .child(line("done", t.added, "It is packed before all others"))
+                .child(line("todo", t.dim, "The customer is told when it leaves"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .p(px(10.))
+                        .rounded(px(8.))
+                        .bg(t.ask)
+                        .text_color(t.ask_text)
+                        .child(line("asking", t.ask_text, "Who may mark one?"))
+                        .child(answer),
+                ),
+        )
+        .into_any_element()
+}
+
 pub fn result(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
     let file = |name, added, by| {
         line("file-code", t.dim, name)

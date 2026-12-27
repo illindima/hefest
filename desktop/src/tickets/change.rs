@@ -1,21 +1,71 @@
 //! Opening tasks, changing them, and starting an agent on one.
 
+use futures::channel::oneshot;
+use gpui::Task;
+
 use super::*;
 
 impl Workspace {
     pub fn open_ticket(&mut self, at: TicketAt, window: &mut Window, cx: &mut Context<Self>) {
+        self.ticket_page(at, window, cx);
+    }
+
+    /// Its page, with the cursor in the description.
+    pub fn edit_ticket(&mut self, at: TicketAt, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.ticket_page(at, window, cx);
+        view.update(cx, |v, cx| v.edit(window, cx));
+    }
+
+    fn ticket_page(
+        &mut self,
+        at: TicketAt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TicketView> {
         let views = self.ticket_views();
         if let Some(open) = views.into_iter().find(|v| same(&v.read(cx).at, &at)) {
-            return self.show(&Item::Ticket(open), window, cx);
+            self.show(&Item::Ticket(open.clone()), window, cx);
+            return open;
         }
         let theme = self.theme;
-        let view = cx.new(|cx| TicketView::new(at, theme, cx));
+        let view = cx.new(|cx| TicketView::new(at, theme, window, cx));
         let events = cx.subscribe_in(&view, window, Self::on_ticket);
         self.subscriptions.push(events);
         let pane = self.main_pane();
         self.add(Item::Ticket(view.clone()), pane, window, cx);
         self.read_ticket(&view, cx);
         self.watch_tickets(cx);
+        view
+    }
+
+    /// Writes what was changed on its page. The task ends with whether it is there.
+    pub fn save_ticket(&mut self, view: &Entity<TicketView>, cx: &mut Context<Self>) -> Task<bool> {
+        let Some((old, new)) = view.update(cx, |v, cx| v.begin_save(cx)) else {
+            return Task::ready(true);
+        };
+        let (done, wait) = oneshot::channel();
+        let at = view.read(cx).at.clone();
+        let (view, ticket) = (view.clone(), at.ticket);
+        let source = at.source.clone();
+        self.with_source(
+            at.source,
+            move |tracker| tracker.change(&ticket, &old, &new),
+            move |this, saved, window, cx| {
+                view.update(cx, |v, cx| v.saved(saved.is_ok(), window, cx));
+                let _ = done.send(saved.is_ok());
+                match saved {
+                    Ok(()) => {
+                        this.read_ticket(&view, cx);
+                        this.ask_again(Some(&source), cx);
+                    }
+                    // What was written stays in the fields.
+                    Err(e) => this.warn(e, cx),
+                }
+            },
+            cx,
+        );
+        cx.background_executor()
+            .spawn(async move { wait.await.unwrap_or(false) })
     }
 
     /// The first one the filter finds.
@@ -61,33 +111,8 @@ impl Workspace {
             TicketEvent::Again => self.read_ticket(view, cx),
             TicketEvent::Web(url) => cx.open_url(url),
             TicketEvent::Open(path) => self.open_file(path, window, cx),
-            TicketEvent::Say(text) => {
-                let (text, ticket) = (text.clone(), at.ticket.clone());
-                let view = view.clone();
-                let source = at.source.clone();
-                self.with_source(
-                    at.source,
-                    move |tracker| tracker.say(&ticket, &text),
-                    move |this, said, _, cx| {
-                        view.update(cx, |v, cx| {
-                            v.busy = false;
-                            if said.is_ok() {
-                                v.input.update(cx, |i, cx| i.set("", cx));
-                            }
-                            cx.notify();
-                        });
-                        match said {
-                            Ok(()) => {
-                                this.read_ticket(&view, cx);
-                                this.ask_again(Some(&source), cx);
-                            }
-                            // What was written stays in the field.
-                            Err(e) => this.warn(e, cx),
-                        }
-                    },
-                    cx,
-                );
-            }
+            TicketEvent::Save => self.save_ticket(view, cx).detach(),
+            TicketEvent::Say(text) => self.say(text.clone(), cx),
         }
     }
 
@@ -199,7 +224,33 @@ impl Workspace {
         if repo && !there {
             menu.push(start("trees", "Only make a worktree".into(), None, true));
         }
+        let at = at.clone();
+        menu.push(Choice::new(
+            "file-text",
+            "Write a spec first",
+            move |w, _, cx| {
+                w.spec_for(&at, cx);
+            },
+        ));
         menu
+    }
+
+    /// Has a spec written of what the ticket says.
+    fn spec_for(&mut self, at: &TicketAt, cx: &mut Context<Self>) {
+        let ticket = at.ticket.clone();
+        self.with_source(
+            at.source.clone(),
+            move |tracker| tracker.open(&ticket),
+            |this, detail, _, cx| match detail {
+                Ok(d) => {
+                    // Others may have written it: the user reads it, and sends it.
+                    let about = Some(d.ticket.title.clone());
+                    this.begin_spec(d.told("The task", shown), about, false, cx);
+                }
+                Err(e) => this.warn(e, cx),
+            },
+            cx,
+        );
     }
 
     fn start_on(
@@ -298,7 +349,7 @@ impl Workspace {
                         Ok(ticket) => {
                             this.ask_again(Some(&source), cx);
                             let ticket = Box::new(ticket);
-                            this.open_ticket(TicketAt { source, ticket }, window, cx);
+                            this.edit_ticket(TicketAt { source, ticket }, window, cx);
                         }
                         Err(e) => this.warn(e, cx),
                     },

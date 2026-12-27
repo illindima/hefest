@@ -44,9 +44,15 @@ impl Workspace {
         {
             // Its prompt is drawn just after it reports that it started.
             let (view, timer) = (a.view.clone(), cx.background_executor().timer(BUSY / 2));
-            cx.spawn(async move |_, cx| {
+            let sends = std::mem::take(&mut a.sends);
+            cx.spawn(async move |this, cx| {
                 timer.await;
+                // Not with what somebody typed there meanwhile.
+                let empty = view.read_with(cx, |v, _| v.prompt_is_empty());
                 view.update(cx, |v, cx| v.add_line(&text, cx));
+                if sends && empty {
+                    let _ = this.update(cx, |this, cx| this.enter_later(vec![id], cx));
+                }
             })
             .detach();
         }
@@ -179,6 +185,7 @@ impl Workspace {
             }
         }
         self.look_at_result(window, cx);
+        self.know_specs(cx);
         // One of them ended, or began again.
         if self.team().len() != self.together.fitted {
             self.fit_result(window, cx);

@@ -115,7 +115,10 @@ impl Workspace {
         self.look_at_changes(cx);
     }
 
-    fn pane_for_result(&mut self) -> PaneId {
+    pub(super) fn pane_for_result(&mut self) -> PaneId {
+        if let Some(pane) = self.spec_pane() {
+            return pane;
+        }
         let id = self.new_pane();
         // An empty one beside it would only take room.
         let main = self.main_leaf();
@@ -152,7 +155,10 @@ impl Workspace {
         }
         self.together.crowded.take_if(|n| agents <= *n);
         let wide = f32::from(window.viewport_size().width) >= WIDE;
-        let few = (1..MANY).contains(&agents) && self.together.crowded.is_none();
+        // A spec has that place.
+        let few = (1..MANY).contains(&agents)
+            && self.together.crowded.is_none()
+            && self.spec_pane().is_none();
         let fits = few && wide;
         let open = self.result_pane().is_some();
         match self.together.wish.unwrap_or(fits) {
@@ -376,7 +382,7 @@ impl Workspace {
     }
 
     /// Goes where a link in an answer leads: to the web, or to a file of this folder and a line.
-    fn follow_answer(&mut self, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow_answer(&mut self, to: &str, window: &mut Window, cx: &mut Context<Self>) {
         if hefest_sys::outside::is_web(to) {
             return cx.open_url(to);
         }
@@ -507,7 +513,7 @@ impl Workspace {
     }
 
     /// Stages all of it and goes to the message. Nothing is committed yet.
-    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let take = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             // The one it is about, whichever is shown now.
             if let Some(id) = this.repo_of(&this.home()) {
@@ -565,7 +571,7 @@ fn place_in(root: &std::path::Path, link: &str) -> Option<(PathBuf, Option<usize
 }
 
 /// Where the tests that you start for a folder keep what they have to know.
-fn own_folder(state_dir: PathBuf, root: &std::path::Path) -> PathBuf {
+pub(super) fn own_folder(state_dir: PathBuf, root: &std::path::Path) -> PathBuf {
     let key = hefest_brain::store::project_key(root);
     state_dir.join("tests").join(key)
 }

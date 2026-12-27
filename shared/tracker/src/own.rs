@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hefest_core::model::note::{civil, slug};
-use hefest_core::model::ticket::{Detail, Move, Stage, Ticket};
+use hefest_core::model::ticket::{Detail, Draft, Move, Stage, Ticket};
 use hefest_sys::files::{self, TMP_SUFFIX, leaves};
 
 use crate::Tracker;
@@ -55,7 +55,7 @@ impl Own {
         Ok((path, text))
     }
 
-    fn write(path: &Path, text: &str) -> Result<(), String> {
+    fn put(path: &Path, text: &str) -> Result<(), String> {
         let write = || {
             let tmp = files::temp_beside(path, text.as_bytes())?;
             std::fs::rename(&tmp, path).inspect_err(|_| {
@@ -106,7 +106,7 @@ impl Tracker for Own {
         let others = Stage::ALL.into_iter().filter(|s| *s != ticket.stage);
         Ok(Detail {
             moves: others.map(Move::plain).collect(),
-            remarks: Vec::new(),
+            draft: Some(Draft::of(&ticket)),
             ticket,
         })
     }
@@ -148,13 +148,12 @@ impl Tracker for Own {
 
     fn set(&self, ticket: &Ticket, to: &Move) -> Result<(), String> {
         let (path, text) = self.read(&ticket.id)?;
-        Own::write(&path, &Ticket::with_stage(&text, to.stage, &today()))
+        Own::put(&path, &Ticket::with_stage(&text, to.stage, &today()))
     }
 
-    fn say(&self, ticket: &Ticket, said: &str) -> Result<(), String> {
+    fn write(&self, ticket: &Ticket, new: &Draft) -> Result<(), String> {
         let (path, text) = self.read(&ticket.id)?;
-        let more = format!("{}\n\n**{}**: {}\n", text.trim_end(), today(), said.trim());
-        Own::write(&path, &more)
+        Own::put(&path, &Ticket::with_text(&text, new, &today()))
     }
 }
 
@@ -162,6 +161,7 @@ impl Tracker for Own {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use hefest_core::model::ticket::Markup;
 
     #[test]
     fn a_ticket_from_its_making_to_its_end() {
@@ -179,14 +179,20 @@ mod tests {
         let detail = own.open(&t).unwrap();
         assert_eq!(detail.moves.len(), 2);
         own.set(&t, &Move::plain(Stage::Done)).unwrap();
-        own.say(&t, "It was the cookie").unwrap();
+        let old = own.open(&t).unwrap().draft.unwrap();
+        let mut new = old.clone();
+        new.body.push_str("\n\nIt was the cookie");
+        new.title = "Cart forgets".into();
+        own.change(&t, &old, &new).unwrap();
+        // Saved twice is no harm, over the words of somebody else it is.
+        own.change(&t, &old, &new).unwrap();
+        let late = Draft::written("Cart", "", Markup::Markdown);
+        assert!(own.change(&t, &old, &late).unwrap_err().contains("else"));
+        assert!(own.change(&t, &new, &Draft::default()).is_err());
         let t = own.open(&t).unwrap().ticket;
-        assert_eq!(
-            (t.stage, t.title.as_str()),
-            (Stage::Done, "Cart forgets items")
-        );
-        assert!(t.body.starts_with("After signing in\n\n**"));
-        assert!(t.body.ends_with("**: It was the cookie"));
+        assert_eq!((t.stage, t.title.as_str()), (Stage::Done, "Cart forgets"));
+        assert_eq!(t.key, "cart-forgets-items", "its worktree is named so");
+        assert_eq!(t.body, "After signing in\n\nIt was the cookie");
         std::fs::write(folder(dir.path()).join("README.md"), "About").unwrap();
         assert_eq!(own.list().unwrap().len(), 2);
         own.delete(&t.key).unwrap();

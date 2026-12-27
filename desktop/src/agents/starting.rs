@@ -171,6 +171,7 @@ impl Workspace {
             asked: gpui::ScrollHandle::new(),
             asked_id: Default::default(),
             pending,
+            sends: false,
             open: false,
         });
         self.poll_agents(cx);

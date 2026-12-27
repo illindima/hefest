@@ -8,4 +8,5 @@ pub mod log;
 pub mod markdown;
 pub mod preview;
 pub mod result;
+pub mod spec;
 pub mod terminal;

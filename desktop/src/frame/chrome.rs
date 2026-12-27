@@ -335,7 +335,7 @@ impl Workspace {
     // ---- notes at the bottom -----------------------------------------------------------
 
     /// What can be done right now, with its keys. A click does it, too.
-    fn notes(&self) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+    fn notes(&self, cx: &App) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         let agent = match self.current() {
             Some(Item::Terminal(v)) => self.agents.of(v),
             _ => None,
@@ -354,6 +354,12 @@ impl Workspace {
                 if hefest_agents::voice::kinds(&a.info.program).contains(&Kind::Dictate) =>
             {
                 out.push(("⌥⌘V", "Dictate", Box::new(TalkToAgent)));
+            }
+            (_, Some(Item::Spec(v))) => {
+                out.push(("⌥⌘M", "Comment", Box::new(CommentOnSpec)));
+                if let Some(first) = v.read(cx).choices().0 {
+                    out.push(("⌥⌘↩", first.name(), Box::new(GoOnWithSpec)));
+                }
             }
             (_, Some(Item::Editor(_))) if self.agents.all().next().is_some() => {
                 out.push(("⌘L", "Send code to an agent", Box::new(SendToAgent)));
@@ -402,7 +408,7 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .gap_1()
-                .children(self.notes().into_iter().take(most).map(one)),
+                .children(self.notes(cx).into_iter().take(most).map(one)),
         )
     }
 

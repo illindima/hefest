@@ -41,6 +41,8 @@ enum SavedItem {
     Preview(PathBuf),
     Search(crate::search::tab::Asked),
     Result,
+    /// Its file, from the root.
+    Spec(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,6 +73,9 @@ struct Saved {
     /// Whether the result of the agents is to be seen, if somebody said so.
     #[serde(default)]
     result: Option<bool>,
+    /// Which agent writes which spec.
+    #[serde(default)]
+    writers: Vec<(String, AgentSaved)>,
 }
 
 fn recent_file(paths: &Paths) -> PathBuf {
@@ -222,6 +227,7 @@ impl Workspace {
                 (!asked.text.is_empty()).then_some(SavedItem::Search(asked))
             }
             Item::Result(_) => Some(SavedItem::Result),
+            Item::Spec(v) => Some(SavedItem::Spec(v.read(cx).rel.clone())),
             Item::Diff(_) | Item::Ticket(_) => None,
         };
         let mut groups: Vec<_> = self
@@ -247,6 +253,7 @@ impl Workspace {
             folders,
             shelf_low: self.shelf.low,
             result: self.together.wish,
+            writers: self.spec_writers(),
         }
     }
 
@@ -363,6 +370,7 @@ impl Workspace {
                     SavedItem::History => self.add_history(pane, window, cx),
                     SavedItem::Board => self.add_board(pane, window, cx),
                     SavedItem::Result => self.add_result(pane, window, cx),
+                    SavedItem::Spec(rel) => self.restore_spec(rel, pane, window, cx),
                     SavedItem::Search(asked) => {
                         self.add_search_tab(asked, pane, window, cx);
                     }
@@ -380,6 +388,7 @@ impl Workspace {
         for pane in self.tree.leaves() {
             self.drop_if_empty(pane, window, cx);
         }
+        self.restore_writers(saved.writers);
         self.together.hold = false;
         self.fit_result(window, cx);
         if !self.has_shelf() {
