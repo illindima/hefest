@@ -401,10 +401,10 @@ app:                   # the app with its own window; a saved change shows at on
   # with the wheel
   zoom: 100
   editor_zoom: 100     # percent, 50 to 400, on top of that: code and diffs alone
-  text_size: 13        # menus, tabs, panels
+  text_size: 14        # menus, tabs, panels
   explorer_size: 14    # the file explorer
-  editor_size: 13      # code and diffs
-  terminal_size: 13    # shells and agents
+  editor_size: 16      # code and diffs
+  terminal_size: 16    # shells and agents
   code_font: Menlo     # any installed monospaced font (Menlo is Consolas on Windows)
 
 keymap:

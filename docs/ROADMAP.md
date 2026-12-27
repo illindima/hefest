@@ -436,6 +436,12 @@ against servers that answer as the trackers' documentation says, not against rea
 - [x] Search looks in all open folders or in those one chooses, and lists what it found folder by folder
 - [x] Agents have colors whatever `NO_COLOR` and `FORCE_COLOR` say (reported from Windows; not yet seen there)
 
+## 0.14.1: a larger icon on Windows, and larger text (2026-12-28) ✅
+- [x] The app's icon on Windows fills its square, as those of other apps do: it was a fifth smaller, with the margin
+  that only macOS wants. It is drawn for displays at 125, 150 and 200 % too
+- [x] The app's text is larger from the start, on every system: 14 for menus, tabs, panels and files, 16 for code and
+  terminals. Sizes already in a `config.yaml` stay
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

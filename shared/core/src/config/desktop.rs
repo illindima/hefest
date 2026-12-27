@@ -27,10 +27,10 @@ impl Default for DesktopConfig {
             layout: AppLayout::Solo,
             zoom: 100,
             editor_zoom: 100,
-            text_size: 13,
+            text_size: 14,
             explorer_size: 14,
-            editor_size: 13,
-            terminal_size: 13,
+            editor_size: 16,
+            terminal_size: 16,
             code_font: "Menlo".into(),
         }
     }

@@ -178,7 +178,7 @@ mod tests {
                 ..Default::default()
             }),
         );
-        assert_eq!((plain.code, large.code, large.code_row), (13., 20., 31.));
+        assert_eq!((plain.code, large.code, large.code_row), (16., 24., 37.));
         let same = Sizes {
             code: plain.code,
             code_row: plain.code_row,

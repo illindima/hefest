@@ -172,10 +172,10 @@ app:
                        # gruvbox | rose_pine | light | paper | catppuccin_latte | gruvbox_light | rose_pine_dawn
   layout: solo         # solo (one project) | parallel (several sessions) | crew (several agents on one task)
   zoom: 100            # percent, 70 to 200: all text and rows
-  text_size: 12        # menus, tabs, panels
-  explorer_size: 15    # the file explorer
-  editor_size: 12      # code and diffs
-  terminal_size: 11    # shells and agents
+  text_size: 14        # menus, tabs, panels
+  explorer_size: 14    # the file explorer
+  editor_size: 16      # code and diffs
+  terminal_size: 16    # shells and agents
   code_font: Menlo     # any installed monospaced font (Menlo is Consolas on Windows)
 ```
 

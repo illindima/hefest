@@ -14,9 +14,13 @@ for size in 128 256 512; do
     --out $work/Hefest.iconset/icon_${size}x$size@2x.png >/dev/null
 done
 iconutil --convert icns --output Hefest.icns $work/Hefest.iconset
-sizes=(16 24 32 48 64 256)
+# The plate has the margin macOS wants around it, 100 of 1024 on each side. Windows wants none:
+# with it the icon is smaller than all others in the taskbar.
+sips -c 824 824 $work/full.png --out $work/plate.png >/dev/null
+# 16, 24, 32, 48 and 256, and what they become on displays at 125, 150 and 200 %.
+sizes=(16 20 24 30 32 36 40 48 60 64 72 96 128 256)
 for size in $sizes; do
-  sips -z $size $size $work/full.png --out $work/$size.png >/dev/null
+  sips -z $size $size $work/plate.png --out $work/$size.png >/dev/null
 done
 # An .ico is a list of pictures: a header, an entry for each, then the PNG files as they are.
 /usr/bin/python3 -I - $work Hefest.ico $sizes <<'P'
