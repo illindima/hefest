@@ -7,7 +7,7 @@ window. Fast, keyboard-first, written in Rust, for Windows, macOS and Linux.
 
 **In your terminal** (`hefest`):
 
-![Hefest in a terminal: files, an editor with changed lines marked, a shell that ran the tests, and two agents, one of them waiting for permission](docs/images/tui.png)
+![Hefest in a terminal: files, an editor, and two agents, one of them done and one waiting for permission to run the tests](docs/images/tui.png)
 
 **In its own window** (`hefest ui`, macOS and Windows):
 
@@ -56,10 +56,10 @@ mistake. Hefest is built for that, not for writing code by vibes:
 
 | | |
 |---|---|
-| ![A diff in the window: the old file beside the new one, folds between the changes, and buttons to stage or discard a hunk](docs/images/app-diff.png) | ![The same diff in the terminal](docs/images/tui-review.png) |
-| Review what changed, and stage it by hunk or line | The same review in the terminal |
-| ![The Simple mode in light colors: agents and past conversations beside the agent in front](docs/images/app-simple.png) | ![Search over every file, with the file around the selected line](docs/images/app-search.png) |
-| Simple mode, in light colors: your agents and past conversations | Search in every file as you type |
+| ![A diff in the window: the old file beside the new one, with the changed words marked](docs/images/app-diff.png) | ![The same diff in the terminal](docs/images/tui-review.png) |
+| Review what changed, word by word | The same review in the terminal |
+| ![The Simple mode: files, the editor and an agent side by side](docs/images/app-simple.png) | ![Search over every file, with the file around the selected line](docs/images/app-search.png) |
+| Simple mode: files, editor and agents, and nothing else | Search in every file as you type |
 
 The project in these pictures is a demo, and its agents are scripted stand-ins: a real Claude Code
 or Copilot CLI shows its own full interface in the same place.

@@ -404,6 +404,26 @@ fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_shelf_s_hints_are_never_cut_off(cx: &mut TestAppContext) {
+    use hefest_core::config::desktop::AppLayout;
+    let (view, mut cx) = four_tabs("hints", cx);
+    let cx = &mut cx;
+    for to in [AppLayout::Shelf, AppLayout::Agents] {
+        view.update_in(cx, |w, window, cx| w.set_layout(to, window, cx));
+        for wide in [700., 900., 1000., 1080., 1200., 1440., 2400.] {
+            cx.simulate_resize(gpui::size(px(wide), px(744.)));
+            cx.run_until_parked();
+            let room = cx.debug_bounds("cards").unwrap();
+            let Some(hints) = cx.debug_bounds("how") else {
+                assert!(wide < 900., "no hints at {wide}");
+                continue;
+            };
+            assert!(hints.right() <= room.right() + px(0.5), "cut at {wide}");
+        }
+    }
+}
+
+#[gpui::test]
 fn agents_are_put_on_the_shelf_and_lifted_up(cx: &mut TestAppContext) {
     use crate::panes::SHELF;
     use hefest_core::config::desktop::AppLayout;

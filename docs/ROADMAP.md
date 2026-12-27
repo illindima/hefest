@@ -404,13 +404,14 @@ Open: Kiro and Copilot with the real programs; everything of the above on Window
 
 Open: the server is not set up yet; the Mac's build at Codemagic; the voice modes with real accounts and a microphone; Windows.
 
-## 0.12.0 ✅
+## 0.12.0: three parts, a tour and themes (2026-12-27) ✅
 - [x] A tour of fifteen features on the app's welcome screen, with ticks for what was used
 - [x] Thirteen themes for both versions, and a list in the app that shows each one before it is chosen
 - [x] The agents' answers in the result as the Markdown they are
 - [x] The repository in three parts: `shared/`, `tui/` and `desktop/`; the terminal version's state is no
   longer in the core, and what both versions did alike is there once
 - [x] Fixed: on a narrow card of the shelf, the number of agents pushed its menu out of sight
+- [x] Fixed: the hints on the shelf were cut off in a window of common size
 
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in

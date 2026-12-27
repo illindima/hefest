@@ -55,7 +55,8 @@ impl Workspace {
         let to = step(now, up, &DesktopConfig::ZOOM);
         self.config.desktop.zoom = to;
         // Back to how it was is that for all of it.
-        let code = up.is_none() && std::mem::replace(&mut self.config.desktop.editor_zoom, 100) != 100;
+        let code =
+            up.is_none() && std::mem::replace(&mut self.config.desktop.editor_zoom, 100) != 100;
         self.zoomed(code || to != now, format!("Zoom {to} %"), window, cx);
     }
 

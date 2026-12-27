@@ -4,8 +4,6 @@
 mod draw;
 pub mod input;
 
-use draw::block;
-
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -450,7 +448,8 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
     use hefest_term::Spawn;
 
-    use super::{DRAWN, TerminalEvent, TerminalView, block};
+    use super::draw::block;
+    use super::{DRAWN, TerminalEvent, TerminalView};
     use crate::base::theme::Theme;
 
     fn view(cx: &mut TestAppContext) -> gpui::Entity<TerminalView> {

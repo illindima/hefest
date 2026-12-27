@@ -45,7 +45,6 @@ impl DiffLine {
     pub fn text(&self) -> &str {
         strip_eol(&self.raw)
     }
-
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

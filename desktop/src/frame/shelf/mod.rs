@@ -31,6 +31,8 @@ use hefest_sys::now;
 
 /// How narrow a card gets before the shelf scrolls, and how wide.
 const LEAST: f32 = 264.;
+/// How wide a hint is at least.
+const HINT: f32 = 176.;
 const MOST: f32 = 440.;
 /// Around the cards and between them.
 const SPACE: f32 = 10.;
@@ -238,7 +240,7 @@ impl Workspace {
         let time = now();
         let start = low.then(|| self.start_button("shelf", cx).into_any_element());
         let start = start.filter(|_| self.root.is_some());
-        let (cards, count, quiet) = {
+        let (cards, count, hints) = {
             let cx: &Context<Self> = cx;
             let all = self.cards(&sessions, &behind, cx);
             let quiet = all.iter().all(|c| c.agents.is_empty()) && all.len() < 2;
@@ -249,11 +251,20 @@ impl Workspace {
             };
             let room = f32::from(window.viewport_size().width) - beside - 3. * SPACE;
             let wide = (room / count - SPACE).clamp(LEAST, MOST).round();
+            // Beside a lone card there are hints: as many as fit, and the card gives way to them.
+            let hints = match quiet {
+                true => (((room - LEAST - SPACE) / HINT) as usize).min(3),
+                false => 0,
+            };
+            let wide = match hints {
+                0 => wide,
+                n => wide.min((room - SPACE - n as f32 * HINT).max(LEAST).floor()),
+            };
             let cards = all.iter().map(|c| match low {
                 true => self.draw_name(c, cx),
                 false => self.draw_card(c, wide, time, cx),
             });
-            (cards.collect::<Vec<_>>(), all.len(), quiet)
+            (cards.collect::<Vec<_>>(), all.len(), hints)
         };
         let head = div()
             .flex()
@@ -346,6 +357,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("cards")
+                        .debug_selector(|| "cards".into())
                         .flex()
                         .flex_1()
                         .min_w_0()
@@ -353,7 +365,7 @@ impl Workspace {
                         .gap(px(SPACE))
                         .overflow_x_scroll()
                         .children(cards)
-                        .when(quiet, |d| d.child(self.draw_how())),
+                        .when(hints > 0, |d| d.child(self.draw_how(hints))),
                 )
                 .child(match bare {
                     true => self.draw_shelf_tools(cx),
@@ -402,7 +414,7 @@ impl Workspace {
     }
 
     /// How this works, until there is more than one.
-    fn draw_how(&self) -> AnyElement {
+    fn draw_how(&self, count: usize) -> AnyElement {
         let t = self.theme;
         let steps = [
             (
@@ -445,7 +457,8 @@ impl Workspace {
         div()
             .flex()
             .flex_1()
-            .min_w(px(LEAST * 2.))
+            .debug_selector(|| "how".into())
+            .min_w(px(count as f32 * HINT))
             .h_full()
             .gap_6()
             .px_4()
@@ -453,7 +466,7 @@ impl Workspace {
             .rounded(px(10.))
             .border_1()
             .border_color(t.line)
-            .children(steps.map(step))
+            .children(steps.into_iter().take(count).map(step))
             .into_any_element()
     }
 

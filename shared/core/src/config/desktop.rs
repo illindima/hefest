@@ -194,10 +194,16 @@ mod tests {
             ),
             ("mac:\n  zoom: 120 # big\n", "mac:\n  zoom: 90  # big\n"),
         ] {
-            assert_eq!(DesktopConfig::with_zooms(text, 90, 100).as_deref(), Some(want));
+            assert_eq!(
+                DesktopConfig::with_zooms(text, 90, 100).as_deref(),
+                Some(want)
+            );
         }
         // Not worth guessing at, and a broken file is not touched.
-        assert_eq!(DesktopConfig::with_zooms("mac: {zoom: 120}\n", 90, 100), None);
+        assert_eq!(
+            DesktopConfig::with_zooms("mac: {zoom: 120}\n", 90, 100),
+            None
+        );
         assert_eq!(DesktopConfig::with_zooms("ui: [", 90, 100), None);
     }
 

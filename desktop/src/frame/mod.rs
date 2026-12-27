@@ -21,7 +21,10 @@ use crate::workspace::picker::Choice;
 
 impl Workspace {
     pub fn has_shelf(&self) -> bool {
-        matches!(self.config.desktop.layout, AppLayout::Shelf | AppLayout::Agents)
+        matches!(
+            self.config.desktop.layout,
+            AppLayout::Shelf | AppLayout::Agents
+        )
     }
 
     pub fn draw_frame(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

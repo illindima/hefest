@@ -3,17 +3,17 @@
 //! instead of startup failures. [`setup`] describes the tabs and panes a folder opens with.
 
 pub mod awake;
+pub mod desktop;
 mod edit;
 pub mod lsp;
-pub mod desktop;
 mod palettes;
 pub mod setup;
 pub mod theme;
 pub mod trackers;
 
 pub use awake::{AwakeConfig, AwakeWhen};
-pub use lsp::LspConfig;
 pub use desktop::DesktopConfig;
+pub use lsp::LspConfig;
 pub use setup::Setup;
 pub use theme::{Palette, ThemeName};
 pub use trackers::{Connection, Listed, Service, Source, Trackers};
