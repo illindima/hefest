@@ -127,6 +127,8 @@ pub struct Workspace {
     pub zoomed: bool,
     /// Where the pane for shells was, while it is hidden.
     pub dock_place: Option<Place>,
+    /// They were arranged with the other panes, and have no size of their own.
+    pub dock_even: bool,
     pub area: Bounds<Pixels>,
     pub dragging: Option<Edge>,
     /// Where the tab or pane being dragged would go, and whether it is a pane.
@@ -158,6 +160,7 @@ pub struct Workspace {
     pub tree_scroll: UniformListScrollHandle,
 
     pub git: Each<Git>,
+    pub git_list: crate::git::GitList,
     /// The file whose repository was shown last because it came to the front.
     pub followed: Option<PathBuf>,
     /// Of the open files, whichever repository they are in.
@@ -323,8 +326,8 @@ impl Workspace {
         if let Some(which) = std::env::var_os("HEFEST_TEST_SHELF") {
             use hefest_core::config::desktop::AppLayout;
             config.desktop.layout = match which == "agents" {
-                true => AppLayout::Agents,
-                false => AppLayout::Shelf,
+                true => AppLayout::Crew,
+                false => AppLayout::Parallel,
             };
         }
         let theme = Theme::of(window.appearance(), &config.desktop);
@@ -363,6 +366,7 @@ impl Workspace {
             next_pane: 1,
             zoomed: false,
             dock_place: None,
+            dock_even: false,
             area: Bounds::new(Point::default(), AREA),
             dragging: None,
             landing: None,
@@ -386,6 +390,7 @@ impl Workspace {
             viewport: None,
             tree_scroll: UniformListScrollHandle::new(),
             git: Each::new(Git::new(PathBuf::new(), theme, cx)),
+            git_list: Default::default(),
             followed: None,
             marks: HashMap::new(),
             search: Search::new(theme, cx),

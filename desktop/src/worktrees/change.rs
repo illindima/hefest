@@ -1,14 +1,56 @@
 //! What is done to worktrees and repositories: adding, making, merging, removing.
 
 use super::*;
+use crate::frame::side::Section;
+use hefest_git::GitError;
+use hefest_sys::workplaces;
+
+fn untrusted(root: &Path) -> String {
+    let root = root.display();
+    format!("Open {root} and trust it first: git could run programs its settings name")
+}
 
 impl Workspace {
-    /// Opens a worktree or a repository: beside this one, or in a window of its own.
-    pub fn go_to_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        match self.has_shelf() {
-            true => crate::workspace::sessions::open(path, |_, _, _| (), window, cx),
-            false => cx.defer(move |cx| crate::open_path(path, cx)),
+    /// Whether a folder is a worktree one switches to: it was made beside a repository, or is the
+    /// main one of a repository that is open here.
+    pub fn is_tree(&self, folder: &Path) -> bool {
+        if hefest_git::is_linked(folder) {
+            return true;
         }
+        let dir = folder.join(".git");
+        let Some(dir) = dir
+            .is_dir()
+            .then(|| dunce::canonicalize(dir).ok())
+            .flatten()
+        else {
+            return false;
+        };
+        let mut all = self.repos().filter_map(|(_, g)| g.repo.as_ref());
+        all.any(|r| r.shared_dir() == dir)
+    }
+
+    /// Opens a folder. A worktree has a session, or a window, of its own. Any other folder or
+    /// repository is open together with those that are here, and nobody has to switch.
+    pub fn go_to_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path = dunce::canonicalize(&path).unwrap_or(path);
+        if self.folders().contains(&path) {
+            self.say("It is open here already".into(), cx);
+            return self.show_section(Section::Files, window, cx);
+        }
+        let (own, view) = (!self.is_tree(&path), cx.weak_entity());
+        let shelf = self.has_shelf();
+        window.defer(cx, move |window, cx| {
+            use crate::workspace::sessions;
+            let there = sessions::find(cx, |w| w.root.as_ref() == Some(&path)).is_some();
+            if own && !there {
+                let _ = view.update(cx, |w, cx| w.add_folder(&path, window, cx));
+            } else if shelf {
+                sessions::open(path, |_, _, _| (), window, cx);
+            } else {
+                // It may be this window that shows it.
+                cx.defer(move |cx| crate::open_path(path, cx));
+            }
+        });
     }
 
     pub fn tree_menu(&self, view: &Entity<BoardView>, path: &Path, cx: &App) -> Vec<Choice> {
@@ -68,22 +110,22 @@ impl Workspace {
 
     pub fn repo_menu(&self, root: &Path, own: bool) -> Vec<Choice> {
         let (open, gone) = (root.to_path_buf(), root.to_path_buf());
-        let mut menu = vec![Choice::new("folder", "Open", move |w, window, cx| {
+        let title = match self.root {
+            Some(_) if !own => "Open it here, too",
+            _ => "Open",
+        };
+        let mut menu = vec![Choice::new("folder", title, move |w, window, cx| {
             w.go_to_folder(open.clone(), window, cx);
         })];
         if own {
             return menu;
         }
-        if self.root.is_some() {
-            let more = root.to_path_buf();
-            menu.push(Choice::new(
-                "plus",
-                "Open with this folder",
-                move |w, window, cx| {
-                    w.add_folder(&more, window, cx);
-                },
-            ));
-        }
+        let there = root.to_path_buf();
+        let alone = "Open in a new window";
+        menu.push(Choice::new("window", alone, move |_, _, cx| {
+            let there = there.clone();
+            cx.defer(move |cx| crate::open_path(there, cx));
+        }));
         menu.push(Choice::new(
             "close",
             "Take off this board",
@@ -159,10 +201,7 @@ impl Workspace {
                 let repo = repo.map_err(|e| e.to_string())?;
                 let repo = repo.ok_or("The repository is not there any more")?;
                 work(&repo).map_err(|e| match e {
-                    hefest_git::GitError::Untrusted => format!(
-                        "Open {} and trust it first: git could run programs its settings name",
-                        root.display()
-                    ),
+                    GitError::Untrusted => untrusted(&root),
                     e => e.to_string(),
                 })
             },
@@ -257,6 +296,91 @@ impl Workspace {
                 Ok(path)
             },
             then,
+            cx,
+        );
+    }
+
+    /// The same in several repositories at once, on a branch of one name. The first worktree is
+    /// where it goes on, and the others are open with it, as are the folders in `more`. If one
+    /// cannot be made, none is.
+    pub fn in_new_trees(
+        &mut self,
+        roots: Vec<PathBuf>,
+        more: Vec<PathBuf>,
+        branch: String,
+        free: bool,
+        then: impl FnOnce(&mut Self, PathBuf, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = self.paths.as_ref();
+        let trusts = paths.map(|p| trust::file(&p.data_dir));
+        let kept = paths.map(|p| workplaces::file(&p.data_dir));
+        let roots: Vec<_> = roots
+            .into_iter()
+            .map(|r| (self.trusts.answer(&r), r))
+            .collect();
+        self.job(
+            move || {
+                let mut all = Vec::new();
+                for (known, root) in &roots {
+                    let known = known.or_else(|| trust::answer(trusts.as_ref()?, root));
+                    let repo = Repo::discover_as(root, known == Some(true));
+                    let repo = repo.map_err(|e| e.to_string())?;
+                    let gone = || format!("{} is not there any more", root.display());
+                    all.push((repo.ok_or_else(gone)?, root));
+                }
+                let mut branch = branch;
+                // A name that is free in all of them.
+                let mut free = free;
+                while free {
+                    let before = branch.clone();
+                    for (repo, _) in &all {
+                        branch = repo.free_branch(&branch).map_err(|e| e.to_string())?;
+                    }
+                    free = branch != before;
+                }
+                let mut made: Vec<(&Repo, hefest_git::TreeFor)> = Vec::new();
+                let one = |repo: &Repo| {
+                    let tree = repo.tree_for(&branch, |b| b == branch)?;
+                    // One that was there keeps the answer it has, or is asked about.
+                    if let Some(file) = trusts.as_ref().filter(|_| tree.begun) {
+                        let kept = trust::keep(file, &tree.path, true);
+                        kept.map_err(|e| GitError::Io(e.to_string()))?;
+                    }
+                    Ok(tree)
+                };
+                for (repo, root) in &all {
+                    match one(repo) {
+                        Ok(tree) => made.push((repo, tree)),
+                        Err(e) => {
+                            for (repo, tree) in made.iter().filter(|(_, t)| t.begun) {
+                                let _ = repo.remove_tree(&tree.path, false);
+                            }
+                            return Err(match e {
+                                GitError::Untrusted => untrusted(root),
+                                e => format!("{}: {e}", root.display()),
+                            });
+                        }
+                    }
+                }
+                let mut trees = made.into_iter().map(|(_, t)| t.path);
+                let first = trees.next().ok_or("No repository is open")?;
+                let others: Vec<PathBuf> = trees.chain(more).collect();
+                if let Some(file) = kept
+                    && workplaces::others(&file, &first).is_empty()
+                {
+                    let kept = workplaces::keep(&file, &first, &others);
+                    kept.map_err(|e| e.to_string())?;
+                }
+                Ok((first, others))
+            },
+            move |this, out: Result<(PathBuf, Vec<PathBuf>), String>, window, cx| {
+                match out {
+                    Ok((first, others)) => then(this, first, others, window, cx),
+                    Err(e) => this.warn(e, cx),
+                }
+                this.look_now(cx);
+            },
             cx,
         );
     }

@@ -288,13 +288,13 @@ pub fn modes(w: &Workspace, t: Theme, cx: &mut Cx) -> AnyElement {
     let live = t.ember.opacity(0.7);
     let one = |to: AppLayout| {
         let work = match to {
-            AppLayout::Menu => div()
+            AppLayout::Solo => div()
                 .flex()
                 .size_full()
                 .gap(px(4.))
                 .child(part(quiet).w(relative(0.25)).h_full())
                 .child(part(quiet).flex_1().h_full()),
-            AppLayout::Shelf => div()
+            AppLayout::Parallel => div()
                 .flex()
                 .flex_col()
                 .size_full()
@@ -308,7 +308,7 @@ pub fn modes(w: &Workspace, t: Theme, cx: &mut Cx) -> AnyElement {
                         .child(part(live).flex_1())
                         .children([(); 2].map(|()| part(quiet).flex_1())),
                 ),
-            AppLayout::Agents => div()
+            AppLayout::Crew => div()
                 .flex()
                 .flex_col()
                 .size_full()

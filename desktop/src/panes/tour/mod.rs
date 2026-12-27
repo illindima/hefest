@@ -91,8 +91,8 @@ pub const FEATURES: [Feature; 16] = [
     Feature {
         icon: "layout",
         name: "Three modes",
-        about: "Simple is your files, panes and agents. Shelf adds your sessions as cards below. \
-                Agents puts everyone on one task side by side. All of them can do everything.",
+        about: "Solo is one project, with its files, panes and agents. Parallel is several sessions \
+                at once. Crew puts several agents on one task. All of them can do everything.",
         go: "Next mode",
         action: || Box::new(SwitchLayout),
         folder: false,

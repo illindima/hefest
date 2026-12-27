@@ -83,13 +83,13 @@ pub fn all() -> Vec<Command> {
         "check" "File: Save" Save
             "Writes the file in front to disk.";
         "folder" "File: Open folder…" OpenFolder
-            "Opens another folder. This one's layout is kept.";
+            "With a folder open, another one comes to it. A worktree gets a session of its own.";
         "plus" "Workplace: Add a folder…" AddFolder
             "Another folder or repository in this window: files, search and agents cover both.";
         "close" "Workplace: Take a folder out…" RemoveFolder
             "It is no longer open here. Its files stay as they are.";
         "folder" "File: Open recent…" OpenRecent
-            "A folder you had open before, as you left it.";
+            "A folder you had open before: as you left it, or together with those open now.";
         "copy" "File: New window" NewWindow
             "An empty window for another project.";
         "files" "File: Show files" ShowFiles
@@ -223,7 +223,7 @@ pub fn all() -> Vec<Command> {
         "close" "Session: Close" CloseSession
             "Its folder stays, and what is open in it comes back with it.";
         "layout" "View: Switch mode" SwitchLayout
-            "Simple, with your sessions below your work, or with your agents side by side.";
+            "Solo: one project. Parallel: several sessions. Crew: several agents on one task.";
         "theme" "View: Choose a theme…" ChooseTheme
             "Dark, light or as the system is. Each is shown as you go through the list.";
         "sidebar" "View: Show or hide the sidebar" ToggleSidebar

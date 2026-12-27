@@ -106,7 +106,7 @@ impl Workspace {
         self.pick("project")
             .hover(|d| d.bg(t.hover))
             .when(self.menu.is_none(), |d| {
-                d.tooltip(tip("Open another folder", "⌘O", t))
+                d.tooltip(tip("Folders and projects", "", t))
             })
             .child(icon("folder-big", t.dim))
             .child(
@@ -131,20 +131,24 @@ impl Workspace {
 
     pub fn branch_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
-        let b = self.branch_label()?;
-        let b = match self.repos().count() {
-            0 | 1 => b,
-            _ => format!("{}: {b}", self.git.name()),
+        let b = self.branches_label()?;
+        let several = self.repos().count() > 1;
+        let about = match several {
+            true => "Branches of your repositories",
+            false => "Switch branch",
         };
         Some(
             self.pick("branch")
                 .hover(|d| d.bg(t.hover))
                 .text_color(t.dim)
-                .tooltip(tip("Switch branch", "", t))
+                .when(self.menu.is_none(), |d| d.tooltip(tip(about, "", t)))
                 .child(icon("branch-big", t.dim))
                 .child(div().min_w_0().truncate().child(b))
                 .child(icon("down-small", t.dim))
-                .on_click(cx.listener(|this, _, window, cx| this.pick_branch(window, cx))),
+                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                    let at = gpui::point(e.position().x, px(this.theme.size.bar - 4.));
+                    this.choose_branch(at, window, cx);
+                })),
         )
     }
 
@@ -423,15 +427,18 @@ impl Workspace {
             Section::Agents if self.agents.working() > 0 => Some(t.ember),
             _ => None,
         };
-        let searching = s == Section::Search && self.search.popup.is_some();
+        let searching = s == Section::Search && matches!(self.current(), Some(Item::Search(_)));
         (searching || self.side_shown() && self.section == s, dot)
     }
 
     /// Opens a section, or hides the panel if it is there already.
     pub fn press_section(&mut self, s: Section, window: &mut Window, cx: &mut Context<Self>) {
         if s == Section::Search {
-            // The large one; the panel is for results that are kept.
-            self.open_find(window, cx);
+            // In a pane; the panel is for results that are kept. The one in front is enough.
+            match self.current().cloned() {
+                Some(open @ Item::Search(_)) => self.show(&open, window, cx),
+                _ => self.open_search_tab(window, cx),
+            }
         } else if self.side_shown() && self.section == s {
             self.hide_sidebar(window, cx);
         } else {
@@ -501,8 +508,12 @@ impl Workspace {
     }
 
     fn project_menu(&self, cx: &App) -> Vec<Choice> {
+        let (image, open) = match self.root {
+            Some(_) => ("plus", "Add a folder…"),
+            None => ("folder", "Open a folder…"),
+        };
         let mut menu = vec![
-            Choice::new("folder", "Open a folder…", |w, window, cx| {
+            Choice::new(image, open, |w, window, cx| {
                 w.choose_folder(&OpenFolder, window, cx);
             })
             .hint("⌘O"),
@@ -511,11 +522,10 @@ impl Workspace {
             }),
         ];
         if self.root.is_some() {
-            let add = |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                w.choose_more(window, cx);
-            };
-            menu.push(Choice::new("plus", "Add a folder to this one…", add));
             menu.extend(self.removals());
+            menu.push(Choice::new("window", "New window", |_, _, cx| {
+                cx.defer(|cx| crate::open_window(None, cx));
+            }));
         }
         if self.git.repo.is_some() {
             let worktrees = |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -530,16 +540,21 @@ impl Workspace {
         }
         let open = self.beside(cx).into_iter();
         let open: Vec<_> = open.filter_map(|v| v.read(cx).root.clone()).collect();
+        let here = self.folders();
         let others = self
             .recent
             .iter()
-            .filter(|p| Some(*p) != self.root.as_ref() && !open.contains(p));
+            .filter(|p| !here.contains(p) && !open.contains(p));
         menu.extend(others.take(8).map(|p| {
             let path = p.clone();
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            Choice::new("history", name, move |w, window, cx| {
-                w.open(&path, window, cx)
-            })
+            let (image, name) = match self.root {
+                // It gets a session, and does not come to those that are open.
+                Some(_) if hefest_git::is_linked(p) => ("branch", name.into_owned()),
+                Some(_) => ("plus", format!("Add {name}")),
+                None => ("history", name.into_owned()),
+            };
+            Choice::new(image, name, move |w, window, cx| w.open(&path, window, cx))
         }));
         menu
     }

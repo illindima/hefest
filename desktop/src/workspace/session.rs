@@ -307,6 +307,7 @@ impl Workspace {
         self.next_pane = leaves.iter().map(|id| id.0).max().unwrap_or(1).max(1);
         self.tree = saved.tree;
         self.dock_place = None;
+        self.dock_even = false;
         self.shelf.low = saved.shelf_low;
         self.together.wish = saved.result;
         self.together.hold = true;

@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// As they were started. In the order of what they do they would change places under the pointer.
+fn in_order<'a, 'b>(agents: &'b [Who<'a>]) -> Vec<&'b Who<'a>> {
+    let mut all: Vec<&Who> = agents.iter().collect();
+    all.sort_by_key(|w| w.here().map_or(u64::MAX, |a| a.id));
+    all
+}
+
 impl Workspace {
     /// One for each session, then the agents whose folder is open in none.
     pub fn cards<'a>(
@@ -295,6 +302,13 @@ impl Workspace {
             },
         ));
         let mut menu: Vec<Choice> = menu.into_iter().map(there).collect();
+        if let (Some(view), Some(root), false) = (view, &w.root, w.linked) {
+            let (view, root) = (view.clone(), root.clone());
+            let title = format!("Open {} here, with this one", w.session_name());
+            menu.push(Choice::new("plus", title, move |w, window, cx| {
+                w.take_in(&view, root.clone(), window, cx);
+            }));
+        }
         if !self.beside(cx).is_empty() {
             let view = view.clone();
             menu.push(Choice::new(
@@ -339,17 +353,27 @@ impl Workspace {
         let first = c.agents.first();
         let loud = first.is_some_and(|w| self.is_loud(w, cx));
         let columns = columns(wide - 28., t, cx);
+        let high = self.card_words();
         let small = |d: gpui::Div| {
             d.flex_none()
-                .h(px(2. * t.size.line))
+                .h(px(high))
                 .overflow_hidden()
                 .text_size(px(t.size.small))
                 .line_height(px(t.size.line))
         };
+        let menu = self.card_menu(c, cx);
+        // How many are neither in the lines nor in what is asked.
+        let mut beyond = 0;
         let words = match (first, c.agents.as_slice()) {
             (Some(w), _) if loud && w.request().is_some() => {
-                let words = small(div()).font_family(t.size.mono);
-                match w.request().map(|r| (r, two_lines(r, columns))) {
+                let others = &c.agents[1..];
+                // What fits in one line leaves the other to the agents beside it.
+                let short = w.request().and_then(|r| two_lines(r, columns));
+                let short = !others.is_empty() && short.is_some_and(|(_, rest)| rest.is_empty());
+                let asked = if short { 1. } else { 2. } * t.size.line;
+                let words = div().h(px(asked)).overflow_hidden();
+                let words = words.font_family(t.size.mono);
+                let words = match w.request().map(|r| (r, two_lines(r, columns))) {
                     Some((_, Some((first, second)))) => words
                         .whitespace_nowrap()
                         .child(div().child(first.to_string()))
@@ -357,7 +381,13 @@ impl Workspace {
                     // Its button shows all of it.
                     Some((r, None)) => words.child(r.what.clone()),
                     None => words,
+                };
+                let room = ((high - asked) / self.row_height()) as usize * 2;
+                if room == 0 {
+                    beyond = others.len();
                 }
+                let others = self.agent_rows(c, others, room, wide, &menu, cx);
+                small(div()).child(words).children(others)
             }
             (Some(w), [_]) => {
                 let (first, second) = self.says(w, cx);
@@ -366,18 +396,16 @@ impl Workspace {
                     .child(div().truncate().child(first))
                     .children(second.map(|s| div().truncate().text_color(t.faint).child(s)))
             }
-            (Some(_), all) => {
-                let rows = all
-                    .iter()
-                    .take(2)
-                    .map(|w| self.draw_agent_line(c, w, loud, cx));
+            (Some(_), all @ [_, _]) => {
+                let rows = in_order(all).into_iter();
+                let rows = rows.map(|w| self.draw_agent_line(c, w, loud, wide - 28., cx));
                 small(div()).children(rows.collect::<Vec<_>>())
             }
+            (Some(_), all) => {
+                small(div()).children(self.agent_rows(c, all, SHOWN, wide, &menu, cx))
+            }
             (None, _) => {
-                let changed = c
-                    .session
-                    .as_ref()
-                    .map_or(0, |(_, w, _)| w.git.changes.len());
+                let changed = c.session.as_ref().map_or(0, |(_, w, _)| w.count_changes());
                 let changed = match changed {
                     0 => "Nothing changed yet".to_string(),
                     1 => "1 file changed".to_string(),
@@ -404,7 +432,7 @@ impl Workspace {
                 )
         });
         let number = c.session.as_ref().map(|(i, ..)| *i);
-        let menu = self.card_menu(c, cx);
+        let others = menu.clone();
         let who = match c.agents.as_slice() {
             // Its buttons need the room.
             _ if loud => None,
@@ -412,28 +440,6 @@ impl Workspace {
             [w] => Some(icon(program_icon(w.program()), t.faint).into_any_element()),
             // Its buttons need the room.
             _ if wide < 340. => None,
-            // Which programs, at a glance.
-            all if self.lays_agents() => Some(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .children(all.iter().take(5).map(|w| {
-                        let color = match () {
-                            () if w.done() => t.added,
-                            () if w.waits() => t.modified,
-                            () if w.works() => t.ember,
-                            () => t.faint,
-                        };
-                        icon(program_icon(w.program()), color)
-                    }))
-                    .when(all.len() > 5, |d| {
-                        let more = div().text_size(px(t.size.small)).text_color(t.faint);
-                        d.child(more.child(format!("+{}", all.len() - 5)))
-                    })
-                    .into_any_element(),
-            ),
             all => Some(
                 div()
                     .flex_none()
@@ -468,6 +474,7 @@ impl Workspace {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(self.name_of(c)),
                     )
+                    .children((beyond > 0).then(|| self.draw_more(beyond, others, cx)))
                     .children(state),
             )
             .child(words)
@@ -502,9 +509,78 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One of several in a session. A click goes to it.
-    fn draw_agent_line(&self, c: &Card, w: &Who, loud: bool, cx: &Context<Self>) -> AnyElement {
+    /// Several agents of a session, two on a line. If there are more than `room`, the last place
+    /// leads to the menu, which has them all.
+    fn agent_rows(
+        &self,
+        c: &Card,
+        agents: &[Who],
+        room: usize,
+        wide: f32,
+        menu: &[Choice],
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let loud = c.agents.first().is_some_and(|w| self.is_loud(w, cx));
+        let all = in_order(agents);
+        let shown = match all.len() > room {
+            true => room.saturating_sub(1),
+            false => all.len(),
+        };
+        let half = (wide - 28. - 12.) / 2.;
+        let mut cells: Vec<AnyElement> = all[..shown]
+            .iter()
+            .map(|w| self.draw_agent_line(c, w, loud, half, cx))
+            .collect();
+        if room > 0 && shown < all.len() {
+            cells.push(self.draw_more(all.len() - shown, menu.to_vec(), cx));
+        }
+        let mut rows = Vec::new();
+        let mut cells = cells.into_iter();
+        while let Some(first) = cells.next() {
+            let cell = |d: AnyElement| div().w(px(half)).flex_none().child(d);
+            let row = div().flex().gap(px(12.)).child(cell(first));
+            rows.push(row.children(cells.next().map(cell)).into_any_element());
+        }
+        rows
+    }
+
+    /// Those there is no place for.
+    fn draw_more(&self, count: usize, menu: Vec<Choice>, cx: &Context<Self>) -> AnyElement {
         let t = self.theme;
+        div()
+            .id("card-beyond")
+            .debug_selector(|| "card-beyond".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(t.size.line))
+            .px_1()
+            .rounded(px(4.))
+            .text_size(px(t.size.small))
+            .hover(|d| d.bg(t.hover))
+            .tooltip(tip("All agents of this session", "", t))
+            .child(format!("+{count} more"))
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_menu(e.position(), menu.clone(), cx);
+            }))
+            .into_any_element()
+    }
+
+    /// One of several in a session. A click goes to it. What it does is said where there is room.
+    fn draw_agent_line(
+        &self,
+        c: &Card,
+        w: &Who,
+        loud: bool,
+        wide: f32,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let room = wide >= 190.;
+        // The one you are at.
+        let front = matches!((c.to(), w.here(), self.current()),
+            (Some(None), Some(a), Some(Item::Terminal(v))) if *v == a.view);
         let (to, aim) = (c.to(), Aim::of(w));
         let (says, _) = self.says(w, cx);
         div()
@@ -515,25 +591,30 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_1p5()
-            .h(px(t.size.line))
+            .h(px(self.row_height()))
             .rounded(px(4.))
             .hover(|d| d.bg(t.hover))
             .child(self.mark_of(w, cx))
             .child(
                 div()
-                    .flex_none()
-                    .max_w(px(LEAST / 2.))
+                    .map(|d| match room {
+                        true => d.flex_none().max_w(px((wide / 2.).min(LEAST / 2.))),
+                        false => d.flex_1().min_w_0(),
+                    })
                     .truncate()
+                    .when(front, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                     .child(w.name().to_string()),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(!loud, |d| d.text_color(t.faint))
-                    .child(says),
-            )
+            .when(room, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(!loud, |d| d.text_color(t.faint))
+                        .child(says),
+                )
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 let aim = aim.clone();

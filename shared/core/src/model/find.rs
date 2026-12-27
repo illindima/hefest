@@ -51,6 +51,8 @@ pub struct SearchQuery {
     /// File mask: globs separated by commas or spaces, such as `*.rs, src/**`; a leading
     /// `!` excludes (`!*.lock`). Globs without `/` match the file name, others the path.
     pub mask: String,
+    /// The open folders to look in, by their names in `Places`. None, or none that is open: all.
+    pub folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

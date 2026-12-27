@@ -230,9 +230,9 @@ impl Workspace {
                 .tooltip(tip(about, "", t))
         };
         let mut facts = div().flex().items_center().gap_2().ml(px(-6.));
-        if let Some(branch) = self.branch_label() {
+        if let Some(branch) = self.branches_label() {
             let branch = fact("at-branch", "branch", t.dim, branch, "Switch branch");
-            let changes = match self.git.changes.len() {
+            let changes = match self.count_changes() {
                 0 => "No changes".to_string(),
                 1 => "1 change".into(),
                 n => format!("{n} changes"),
@@ -246,8 +246,9 @@ impl Workspace {
             );
             facts = facts
                 .child(
-                    branch
-                        .on_click(cx.listener(|this, _, window, cx| this.pick_branch(window, cx))),
+                    branch.on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
+                        this.choose_branch(e.position(), window, cx);
+                    })),
                 )
                 .child(changes.on_click(|_, window, cx| {
                     window.dispatch_action(Box::new(ShowGit), cx);

@@ -107,8 +107,9 @@ macOS intentionally uses the XDG layout (the convention for terminal tools) rath
   palette applies; 256-color and true-color output pass through.
 - **Handled:** colors in WSL. Variables do not cross into WSL unless `WSLENV` names them, so
   `COLORTERM/u` is added to it: without `COLORTERM`, programs there use 256 colors.
-- **Handled:** `NO_COLOR` and `FORCE_COLOR=0` turn colors off in Claude Code. They are the
-  user's to set, so they are passed on, and Hefest says so when the first agent starts. On
+- **Handled:** `NO_COLOR` and `FORCE_COLOR=0` turn colors off in Claude Code. Agents are started
+  without them (`Spawn::env` with an empty value takes a variable away). In plain terminals they are the
+  user's to set, and are passed on. On
   Windows `portable-pty` takes variables from the registry over the program's own; for these
   two Hefest's own count, so clearing them before starting Hefest works.
 - **Degraded:** without the kitty keyboard protocol the outer terminal cannot tell

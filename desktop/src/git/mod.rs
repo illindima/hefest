@@ -4,8 +4,9 @@
 //! As in the terminal app, everything that touches the repository runs one at a time on its
 //! own thread, and requests for the status that come while one runs become a single one.
 //!
-//! With several folders open there is a `Git` for each repository (`Each`): the panel shows one
-//! of them, and what comes later is done to the one that it was asked for.
+//! With several folders open there is a `Git` for each repository (`Each`): the panel has them
+//! all, and what comes later is done to the one that it was asked for. The one that is `shown`
+//! follows the file in front: shortcuts, history and the like are about it.
 
 mod branches;
 mod commit;
@@ -13,6 +14,9 @@ mod diffs;
 mod marks;
 mod panel;
 mod remote;
+
+pub use diffs::diff_of;
+pub use panel::GitList;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,6 +69,8 @@ pub struct Git {
     pub message: Entity<Input>,
     amend: bool,
     committing: bool,
+    /// In the panel only its name is there, if it is one of several.
+    folded: bool,
     /// An agent is writing the message: this stops it.
     writing: Option<Arc<AtomicBool>>,
     _events: Subscription,
@@ -85,10 +91,11 @@ enum Row {
 impl Git {
     pub fn new(folder: PathBuf, t: Theme, cx: &mut Context<Workspace>) -> Self {
         let message = cx.new(|cx| Input::new("What did you change, and why?", true, t, cx));
-        let events = cx.subscribe(&message, |this, _, e, cx| {
-            // ⌘↩ in the message.
-            if matches!(e, InputEvent::Enter) {
-                this.commit_now(cx);
+        let events = cx.subscribe(&message, |this, message, e, cx| {
+            // ⌘↩ in the message: of this repository, whichever is shown.
+            let of = this.git.find(|g| g.message == message);
+            if let (InputEvent::Enter, Some(id)) = (e, of) {
+                this.at_repo(id, |this| this.commit_now(cx));
             }
             cx.notify();
         });
@@ -106,6 +113,7 @@ impl Git {
             message,
             amend: false,
             committing: false,
+            folded: false,
             writing: None,
             _events: events,
         }
@@ -306,6 +314,11 @@ impl Workspace {
         self.git.iter().filter(|(_, g)| g.repo.is_some())
     }
 
+    #[cfg(test)]
+    pub fn git_folded(&self, id: u64) -> bool {
+        self.git.iter().any(|(i, g)| i == id && g.folded)
+    }
+
     pub fn show_repo(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.git.show(id) {
             cx.notify();
@@ -335,6 +348,18 @@ impl Workspace {
     /// Whether a folder has changed files in it.
     pub fn has_changes(&self, rel: &str) -> bool {
         self.git.iter().any(|(_, g)| g.folders.contains(rel))
+    }
+
+    /// What a repository is called: with several folders open, as its folder is in the list of
+    /// files. Worktrees of several may well be in folders of one name.
+    pub fn repo_name(&self, g: &Git) -> String {
+        let places = self.index.places();
+        let place = places.of(&g.folder).filter(|_| places.many());
+        place.map_or_else(|| g.name(), |p| p.name.clone())
+    }
+
+    pub fn count_changes(&self) -> usize {
+        self.git.iter().map(|(_, g)| g.changes.len()).sum()
     }
 
     /// The changed files of all repositories, as each calls them: so do notes.
@@ -508,6 +533,9 @@ impl Workspace {
 
     /// The file of a diff, which knows its repository.
     fn abs_of_diff(&self, diff: &DiffView, path: &str) -> Option<PathBuf> {
+        if diff.places.is_some() {
+            return diff.abs(path);
+        }
         let (_, git) = self.git.iter().find(|(id, _)| *id == diff.repo)?;
         Some(git.repo.as_ref()?.abs(path))
     }

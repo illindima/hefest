@@ -17,6 +17,7 @@ use gpui::{
     Stateful, StyledText, Subscription, UniformListScrollHandle, Window, div, prelude::*, px,
     uniform_list,
 };
+use hefest_core::model::files::Places;
 use hefest_core::model::find::{Hit, SearchQuery};
 use hefest_core::{FindRequest, FindScope};
 
@@ -36,6 +37,8 @@ const SEARCHING: &str = "Searching…";
 
 #[derive(Clone, Copy)]
 pub enum Row {
+    /// One of several folders, above its files.
+    Folder(usize),
     File(usize),
     Hit(usize, usize),
 }
@@ -67,8 +70,13 @@ pub struct Search {
     pub regex: bool,
     /// Only this file.
     pub file: Option<PathBuf>,
+    /// The folders that are open together, by name; none if there is only one.
+    pub folders: Vec<String>,
+    /// Only in these of them. None: in all.
+    pub only: Vec<String>,
     /// Hits by file, in the order they were found.
     pub found: Vec<(String, Vec<Hit>)>,
+    /// Files, and folders, whose lines are not shown.
     pub closed: HashSet<String>,
     pub rows: Vec<Row>,
     pub selected: usize,
@@ -97,6 +105,8 @@ impl Search {
             words: false,
             regex: false,
             file: None,
+            folders: Vec::new(),
+            only: Vec::new(),
             found: Vec::new(),
             closed: HashSet::new(),
             rows: Vec::new(),
@@ -120,14 +130,88 @@ impl Search {
     pub fn lay_out(&mut self) {
         self.rows.clear();
         let flat = self.popup.is_some();
-        for (f, (rel, hits)) in self.found.iter().enumerate() {
-            if !flat {
-                self.rows.push(Row::File(f));
-            }
-            if flat || !self.closed.contains(rel) {
-                self.rows.extend((0..hits.len()).map(|h| Row::Hit(f, h)));
+        // What belongs to one folder is together, however it came in.
+        let groups = (0..self.folders.len()).map(Some).chain([None]);
+        for group in groups {
+            let mut head = group.map(Row::Folder).filter(|_| !flat);
+            let closed = |name: &String| !flat && self.closed.contains(name);
+            for (f, (rel, hits)) in self.found.iter().enumerate() {
+                if self.folder_of(rel) != group {
+                    continue;
+                }
+                self.rows.extend(head.take());
+                if group.is_some_and(|g| closed(&self.folders[g])) {
+                    break;
+                }
+                if !flat {
+                    self.rows.push(Row::File(f));
+                }
+                if !closed(rel) {
+                    self.rows.extend((0..hits.len()).map(|h| Row::Hit(f, h)));
+                }
             }
         }
+    }
+
+    /// Which of several folders a file is in.
+    fn folder_of(&self, rel: &str) -> Option<usize> {
+        let (name, _) = rel.split_once('/')?;
+        self.folders.iter().position(|f| f == name)
+    }
+
+    /// The files found in one of the folders, and how many lines.
+    fn in_folder(&self, folder: usize) -> impl Iterator<Item = &(String, Vec<Hit>)> {
+        let all = self.found.iter();
+        all.filter(move |(rel, _)| self.folder_of(rel) == Some(folder))
+    }
+
+    /// Other folders are open now.
+    pub fn know(&mut self, places: &Places) {
+        let names = places.names();
+        if self.folders != names {
+            self.folders = names;
+            self.only.retain(|n| self.folders.contains(n));
+            self.lay_out();
+        }
+    }
+
+    /// Looks in one folder alone, or in all. `more`: in this one, too, or not in it any more.
+    pub fn look_in(&mut self, folder: Option<String>, more: bool) {
+        self.file = None;
+        match folder {
+            None => self.only.clear(),
+            Some(name) if !more => self.only = vec![name],
+            Some(name) if self.only.contains(&name) => self.only.retain(|n| *n != name),
+            Some(name) => self.only.push(name),
+        }
+        if self.only.len() == self.folders.len() {
+            self.only.clear();
+        }
+    }
+
+    /// The folder to look in next: all of them, then each alone. From a file, back to where it was.
+    pub fn next_folder(&self) -> Option<String> {
+        let now = self.only.first();
+        if self.file.is_some() {
+            return now.cloned();
+        }
+        let at = now.and_then(|n| self.folders.iter().position(|f| f == n));
+        self.folders.get(at.map_or(0, |i| i + 1)).cloned()
+    }
+
+    /// Hides or shows what is below a folder or a file.
+    pub fn fold(&mut self, row: usize) {
+        let name = match self.rows.get(row) {
+            Some(Row::Folder(p)) => self.folders.get(*p),
+            Some(Row::File(f)) => self.found.get(*f).map(|f| &f.0),
+            _ => None,
+        };
+        // What was drawn may be gone: a new search has begun.
+        let Some(name) = name.cloned() else { return };
+        if !self.closed.remove(&name) {
+            self.closed.insert(name);
+        }
+        self.lay_out();
     }
 
     pub fn put(&mut self, hits: Vec<Hit>) {
@@ -144,7 +228,7 @@ impl Search {
     pub fn hit(&self) -> Option<&Hit> {
         match self.rows.get(self.selected)? {
             Row::Hit(f, h) => Some(&self.found[*f].1[*h]),
-            Row::File(_) => None,
+            Row::File(_) | Row::Folder(_) => None,
         }
     }
 
@@ -157,17 +241,23 @@ impl Search {
         *flag = !*flag;
     }
 
-    /// The selected hit, or the first one of a selected file.
+    /// The selected hit, or the first one of a selected file or folder.
     pub fn near(&self) -> Option<&Hit> {
         match self.rows.get(self.selected)? {
+            Row::Folder(p) => self.in_folder(*p).next()?.1.first(),
             Row::File(f) => self.found[*f].1.first(),
             Row::Hit(..) => self.hit(),
         }
     }
 
-    /// Takes a file or one line off the list, when it is dealt with.
+    /// Takes a folder, a file or one line off the list, when it is dealt with.
     pub fn take_off(&mut self, row: usize) {
         match self.rows.get(row).copied() {
+            Some(Row::Folder(p)) => {
+                let mut found = std::mem::take(&mut self.found);
+                found.retain(|(rel, _)| self.folder_of(rel) != Some(p));
+                self.found = found;
+            }
             Some(Row::File(f)) => {
                 self.found.remove(f);
             }
@@ -197,6 +287,7 @@ impl Search {
             case_sensitive: self.exact_case.then_some(true),
             whole_word: self.words,
             mask: self.mask.read(cx).text().to_string(),
+            folders: self.only.clone(),
         };
         self.found.clear();
         self.closed.clear();
@@ -222,7 +313,8 @@ impl Search {
 
     /// The first row with a hit.
     pub fn first(&self) -> usize {
-        usize::from(self.popup.is_none()).min(self.rows.len().saturating_sub(1))
+        let hit = self.rows.iter().position(|r| matches!(r, Row::Hit(..)));
+        hit.unwrap_or(0)
     }
 
     /// `12 matches in 3 files`, or what else there is to say.
@@ -233,7 +325,10 @@ impl Search {
         let count = match (&self.title, hits) {
             (Some(title), _) => title.clone(),
             (None, 0) if self.note.is_empty() && !self.input.read(cx).text().is_empty() => {
-                "Nothing found".into()
+                match self.only.as_slice() {
+                    [] => "Nothing found".into(),
+                    only => format!("Nothing found in {}", only.join(", ")),
+                }
             }
             (None, 0) => String::new(),
             (None, n) => format!(
@@ -281,6 +376,7 @@ impl Workspace {
     /// The selection, ready to search for.
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.listen_to_search(window, cx);
+        self.search.know(self.index.places());
         let selected = self.editor().and_then(|e| {
             let e = e.read(cx);
             (!e.ed.primary().is_empty())
@@ -307,6 +403,7 @@ impl Workspace {
             FindScope::Project => None,
             FindScope::File(p) => Some(p),
         };
+        self.search.only.clear();
         self.search.input.update(cx, |i, cx| i.set(r.query, cx));
     }
 
@@ -345,6 +442,7 @@ impl Workspace {
         self.open_find(window, cx);
         self.stop_search();
         self.search.title = Some(title);
+        self.search.only.clear();
         self.search.note.clear();
         self.search.found.clear();
         self.search.put(hits);
@@ -440,6 +538,7 @@ impl Workspace {
 
     fn start_search(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        self.search.know(self.index.places());
         let Some(query) = self.search.begin(cx) else {
             return;
         };
@@ -524,13 +623,7 @@ impl Workspace {
     pub fn open_hit(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.search.selected = row;
         match self.search.rows.get(row).copied() {
-            Some(Row::File(f)) => {
-                let rel = self.search.found[f].0.clone();
-                if !self.search.closed.remove(&rel) {
-                    self.search.closed.insert(rel);
-                }
-                self.search.lay_out();
-            }
+            Some(Row::File(_) | Row::Folder(_)) => self.search.fold(row),
             Some(Row::Hit(f, h)) => {
                 let hit = &self.search.found[f].1[h];
                 let (path, line, col) = (self.path_of(hit), hit.line.saturating_sub(1), hit.col);
@@ -559,6 +652,11 @@ impl Workspace {
         self.preview_hit(cx);
         cx.stop_propagation();
         cx.notify();
+    }
+
+    pub fn search_in(&mut self, folder: Option<String>, more: bool, cx: &mut Context<Self>) {
+        self.search.look_in(folder, more);
+        self.search_soon(cx);
     }
 
     pub fn turn_search(&mut self, which: Toggle, cx: &mut Context<Self>) {
@@ -614,6 +712,7 @@ impl Workspace {
                         cx,
                     )))
                     .child(field(&s.mask, window, t, cx))
+                    .children(folders(s, t, Self::search_in, cx))
                     .children(s.file.as_ref().map(|p| {
                         let name = p.file_name().unwrap_or_default().to_string_lossy();
                         div()
@@ -690,7 +789,54 @@ pub fn toggles<V: 'static>(
     .into()
 }
 
-/// A row of the list by files: a file, or a line in it.
+/// Which of several folders to look in. A click looks in one alone, with ⌘ in one more.
+pub fn folders<V: 'static>(
+    s: &Search,
+    t: Theme,
+    look: fn(&mut V, Option<String>, bool, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> Option<Div> {
+    if s.folders.is_empty() || s.file.is_some() {
+        return None;
+    }
+    let all = std::iter::once(None).chain(s.folders.iter().cloned().map(Some));
+    let chips = all.map(|folder| {
+        let on = match &folder {
+            None => s.only.is_empty(),
+            Some(name) => s.only.contains(name),
+        };
+        let name = folder.clone().unwrap_or("All folders".into());
+        let about = match &folder {
+            None => "Search every open folder".to_string(),
+            Some(name) => format!("Only in {name}. With ⌘, in this one, too"),
+        };
+        let called = format!("look-in-{}", folder.as_deref().unwrap_or("all"));
+        div()
+            .id(gpui::SharedString::from(called.clone()))
+            .debug_selector(move || called)
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(t.size.button))
+            .px_2()
+            .rounded_md()
+            .border_1()
+            .border_color(if on { t.accent } else { t.line })
+            .text_size(px(t.size.small))
+            .text_color(if on { t.text } else { t.dim })
+            .when(on, |d| d.bg(t.accent.opacity(0.16)))
+            .when(!on, |d| d.hover(|d| d.bg(t.hover)))
+            .tooltip(tip(crate::base::platform::keys(&about), "⌥P", t))
+            .child(name)
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                let more = e.modifiers().secondary(cx);
+                look(this, folder.clone(), more, cx);
+            }))
+    });
+    Some(div().flex().flex_wrap().gap_1().children(chips))
+}
+
+/// A row of the list by files: a folder, a file in it, or a line in that.
 pub fn row(s: &Search, i: usize, t: Theme) -> Stateful<Div> {
     let line = div()
         .id(i)
@@ -704,10 +850,38 @@ pub fn row(s: &Search, i: usize, t: Theme) -> Stateful<Div> {
         .rounded_md()
         .hover(|d| d.bg(t.hover))
         .when(i == s.selected, |d| d.bg(t.active));
+    let deep = if s.folders.is_empty() { 0. } else { 18. };
     match s.rows[i] {
+        Row::Folder(p) => {
+            let (name, lines) = (&s.folders[p], s.in_folder(p).map(|f| f.1.len()));
+            let arrow = if s.closed.contains(name) {
+                "right"
+            } else {
+                "down"
+            };
+            line.child(icon(arrow, t.dim))
+                .child(icon("folder", t.dim))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(t.size.small))
+                        .text_color(t.dim)
+                        .child(lines.sum::<usize>().to_string()),
+                )
+        }
         Row::File(f) => {
             let (rel, hits) = &s.found[f];
-            let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+            let inner = s.folder_of(rel).and_then(|_| rel.split_once('/'));
+            let inner = inner.map_or(rel.as_str(), |r| r.1);
+            let (dir, name) = inner.rsplit_once('/').unwrap_or(("", inner));
+            let line = line.pl(px(4. + deep));
             let arrow = if s.closed.contains(rel) {
                 "right"
             } else {
@@ -735,7 +909,7 @@ pub fn row(s: &Search, i: usize, t: Theme) -> Stateful<Div> {
         }
         Row::Hit(f, h) => {
             let hit = &s.found[f].1[h];
-            line.pl(px(28.))
+            line.pl(px(28. + deep))
                 .child(
                     div()
                         .flex()

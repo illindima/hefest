@@ -91,7 +91,7 @@ fn ready(
         w.agents = crate::agents::Agents::new(w.paths.as_ref());
         w.config.agents.notify = false;
         w.trusts.say(&web, true).unwrap();
-        w.set_layout(AppLayout::Agents, window, cx);
+        w.set_layout(AppLayout::Crew, window, cx);
         w.find_repo_of(&web, cx);
     });
     cx.run_until_parked();

@@ -142,7 +142,6 @@ impl App {
             let others = self.state.agents.iter().filter(|(i, _)| **i != id);
             info.name = names::first(&info.program, &folder, others.map(|(_, a)| a));
         }
-        let first = self.agents.tracks.is_empty();
         let mut track = self.agents.tracks.remove(&id).unwrap_or_default();
         let brain = self.brain_dirs_of(&folder);
         // One in the main folder works in the others too, if the user trusts them.
@@ -172,9 +171,6 @@ impl App {
         self.agents.tracks.insert(id, track);
         match terminal {
             Ok(t) => {
-                if first && let Some(note) = hefest_sys::caps::no_colors_note() {
-                    self.set_status(note, StatusLevel::Warn);
-                }
                 if self.state.focused() == id {
                     info.seen = true;
                 }

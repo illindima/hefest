@@ -396,7 +396,7 @@ ui:
 
 app:                   # the app with its own window; a saved change shows at once
   theme: auto          # auto (dark or light, as the system is), or any of those above
-  layout: menu         # menu (simple) | shelf (sessions below your work) | agents (side by side)
+  layout: solo         # solo (one project) | parallel (several sessions) | crew (several agents on one task)
   # percent, 70 to 200: everything, code and terminals too; cmd or ctrl with plus, minus, 0, or
   # with the wheel
   zoom: 100

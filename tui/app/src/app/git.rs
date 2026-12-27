@@ -343,6 +343,14 @@ impl App {
         self.git.find(|g| g.diff_targets.contains_key(&pane))
     }
 
+    /// What a repository is called: with several folders open, as its folder is in the list of
+    /// files. Worktrees of several may well be in folders of one name.
+    fn repo_name(&self, g: &GitService) -> String {
+        let places = self.index.places();
+        let place = places.of(&g.folder).filter(|_| places.many());
+        place.map_or_else(|| g.name(), |p| p.name.clone())
+    }
+
     /// What the git panes are told about the repository that is worked on.
     pub(super) fn git_info(&self) -> Option<GitInfo> {
         let several = self.git.iter().filter(|(_, g)| g.repo.is_some()).count() > 1;
@@ -351,12 +359,13 @@ impl App {
             let s = g.status.as_deref().map(summary).unwrap_or_default();
             Some(RepoTab {
                 id,
-                name: g.name(),
+                name: self.repo_name(g),
                 branch: s.branch,
                 changes: s.changes,
                 conflicts: s.conflicts,
                 ahead: s.ahead,
                 behind: s.behind,
+                status: g.status.clone(),
             })
         };
         let tabs = self.git.iter().filter(|_| several).filter_map(tab);
@@ -394,7 +403,7 @@ impl App {
         if let Some(s) = &mut s
             && self.git.iter().filter(|(_, g)| g.repo.is_some()).count() > 1
         {
-            s.branch = format!("{}: {}", self.git.name(), s.branch);
+            s.branch = format!("{}: {}", self.repo_name(&self.git), s.branch);
         }
         let busy = self.git.busy.clone();
         if busy.is_some() {

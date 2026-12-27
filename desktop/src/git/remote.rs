@@ -45,7 +45,7 @@ impl Workspace {
                     this.git.busy = None;
                     let of = match this.repos().count() {
                         0 | 1 => what.to_string(),
-                        _ => format!("{what} of {}", this.git.name()),
+                        _ => format!("{what} of {}", this.repo_name(&this.git)),
                     };
                     match result {
                         Ok(_) => this.say(format!("{of} finished"), cx),

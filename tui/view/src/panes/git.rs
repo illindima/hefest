@@ -3,10 +3,12 @@
 //!
 //! Keys say what they do: `s` stage, `u` unstage, `space` toggles, `d` discard (press
 //! twice), `c` commit (`shift+c` amends), `f` fetch, `p` pull, `shift+p` push, `b` branches,
-//! `l` history, `enter` shows the diff, `o` opens the file. `tab` cycles the views. With
-//! several repositories open, `[` and `]` go from one to the next.
+//! `l` history, `enter` shows the diff, `o` opens the file. `tab` cycles the views.
+//!
+//! Several repositories are in one list, each below its name. What a key does, and the message,
+//! are of the one the selected row is in; `[` and `]` jump from one to the next.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use hefest_core::model::git::{Branch, Change, Entry, Stash, Status, Worktree};
@@ -60,6 +62,8 @@ impl Section {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Row {
+    /// One of several repositories; its changes are below.
+    Repo(u64),
     Header(Section, usize),
     File(Section, String),
     Note(&'static str),
@@ -144,7 +148,11 @@ pub struct GitPane {
     loaded: bool,
     view: Option<View>,
     collapsed: [bool; 4],
+    /// Repositories that show only their names.
+    folded: HashSet<u64>,
     rows: Vec<Row>,
+    /// The repository of each row.
+    of: Vec<u64>,
     selected: usize,
     scroll: usize,
     list_area: Rect,
@@ -180,36 +188,56 @@ impl GitPane {
     }
 
     fn entries(&self, section: Section) -> Vec<&Entry> {
-        let Some(s) = self.status() else {
-            return Vec::new();
-        };
-        match section {
-            Section::Conflicts => s.conflicts().collect(),
-            Section::Staged => s.staged().collect(),
-            Section::Changes => s.unstaged().collect(),
-            Section::Untracked => s.untracked().collect(),
+        self.status().map_or(Vec::new(), |s| entries(s, section))
+    }
+
+    /// The repository that keys are for.
+    fn repo(&self) -> u64 {
+        self.info.as_ref().map_or(0, |i| i.repo)
+    }
+
+    /// All repositories, if there are several.
+    fn repos(&self) -> &[RepoTab] {
+        self.info.as_ref().map_or(&[], |i| i.repos.as_slice())
+    }
+
+    /// The changes of a repository, section by section.
+    fn changed(&self, s: &Status) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for section in Section::ALL {
+            let entries = entries(s, section);
+            if entries.is_empty() {
+                continue;
+            }
+            rows.push(Row::Header(section, entries.len()));
+            if !self.collapsed[section.index()] {
+                rows.extend(entries.iter().map(|e| Row::File(section, e.path.clone())));
+            }
         }
+        rows
     }
 
     fn rebuild(&mut self) {
-        let keep = self.rows.get(self.selected).cloned();
+        let row = self.rows.get(self.selected).cloned();
+        let keep = row.zip(self.of.get(self.selected).copied());
         let mut rows = Vec::new();
+        let mut of = Vec::new();
         match self.view() {
+            View::Changes if self.repos().len() > 1 => {
+                for r in self.repos() {
+                    rows.push(Row::Repo(r.id));
+                    if let Some(s) = r.status.as_ref().filter(|_| !self.folded.contains(&r.id)) {
+                        rows.extend(self.changed(s));
+                    }
+                    of.resize(rows.len(), r.id);
+                }
+            }
             View::Changes => {
                 if let Some(s) = self.status() {
                     if s.is_clean() {
                         rows.push(Row::Note("No changes. The work tree matches HEAD."));
                     }
-                    for section in Section::ALL {
-                        let entries = self.entries(section);
-                        if entries.is_empty() {
-                            continue;
-                        }
-                        rows.push(Row::Header(section, entries.len()));
-                        if !self.collapsed[section.index()] {
-                            rows.extend(entries.iter().map(|e| Row::File(section, e.path.clone())));
-                        }
-                    }
+                    rows.extend(self.changed(s));
                 }
             }
             View::Branches => {
@@ -236,12 +264,20 @@ impl GitPane {
                 rows.extend((0..self.stashes.len()).map(Row::Stash));
             }
         }
-        self.rows = rows;
+        of.resize(rows.len(), self.repo());
+        (self.rows, self.of) = (rows, of);
         // Keep the same row selected; else stay near the old position.
+        let mut all = self.rows.iter().zip(&self.of);
         self.selected = keep
-            .and_then(|k| self.rows.iter().position(|r| *r == k))
+            .and_then(|(row, id)| all.position(|(r, i)| *r == row && *i == id))
             .unwrap_or(self.selected)
             .min(self.rows.len().saturating_sub(1));
+        // Another repository is in front, or that row went: keys are for what is selected.
+        let here = self.repo();
+        if self.of.get(self.selected).is_some_and(|id| *id != here) {
+            let first = self.of.iter().position(|id| *id == here);
+            self.selected = first.unwrap_or(self.selected);
+        }
         if !self.selectable(self.selected) {
             self.step(1);
         }
@@ -251,7 +287,12 @@ impl GitPane {
         matches!(
             self.rows.get(i),
             Some(
-                Row::Header(..) | Row::File(..) | Row::Branch(_) | Row::Worktree(_) | Row::Stash(_)
+                Row::Repo(_)
+                    | Row::Header(..)
+                    | Row::File(..)
+                    | Row::Branch(_)
+                    | Row::Worktree(_)
+                    | Row::Stash(_)
             )
         )
     }
@@ -275,6 +316,16 @@ impl GitPane {
         }
         if self.selectable(i as usize) {
             self.selected = i as usize;
+        }
+    }
+
+    /// After another row was selected: keys are for its repository.
+    fn moved(&self) -> PaneOutcome {
+        match self.of.get(self.selected) {
+            Some(id) if *id != self.repo() => {
+                PaneOutcome::Request(Request::Git(GitRequest::ShowRepo(*id)))
+            }
+            _ => PaneOutcome::Consumed,
         }
     }
 
@@ -329,12 +380,21 @@ impl GitPane {
         self.branches.clear();
         self.stashes.clear();
         self.worktrees.clear();
+        if self.view() == View::Changes {
+            // They are all in one list: the selection stays, or goes to the one in front.
+            self.rebuild();
+            return PaneOutcome::Consumed;
+        }
         self.set_view(self.view())
     }
 
-    /// One row with the open repositories, the shown one marked.
+    /// One row with the open repositories, the shown one marked: whose branches or stashes are
+    /// listed. The changes of all of them are in one list.
     fn render_tabs(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderCtx<'_>) -> u16 {
         self.tabs.clear();
+        if self.view() == View::Changes {
+            return 0;
+        }
         let Some(info) = self.info.as_ref().filter(|i| i.repos.len() > 1) else {
             return 0;
         };
@@ -419,6 +479,13 @@ impl GitPane {
     fn changes_key(&mut self, key: Key) -> PaneOutcome {
         let row = self.rows.get(self.selected).cloned();
         match (key.code, row) {
+            (KeyCode::Enter, Some(Row::Repo(id))) => {
+                if !self.folded.remove(&id) {
+                    self.folded.insert(id);
+                }
+                self.rebuild();
+                PaneOutcome::Consumed
+            }
             (KeyCode::Enter, Some(Row::Header(section, _))) => {
                 self.collapsed[section.index()] = !self.collapsed[section.index()];
                 self.rebuild();
@@ -670,6 +737,11 @@ impl GitPane {
         } else {
             "Commit message"
         };
+        let here = self.repos().iter().find(|r| r.id == self.repo());
+        let title = match here {
+            Some(r) => format!("{title} for {}", r.name),
+            None => title.to_string(),
+        };
         let key = if ctx.state.keymap.primary_cmd() {
             "cmd+s"
         } else {
@@ -718,13 +790,41 @@ impl GitPane {
 
     fn header(&self, ctx: &RenderCtx<'_>) -> Line<'static> {
         let t = ctx.theme;
-        let g = ctx.glyphs;
         let Some(s) = self.status() else {
             return Line::default();
         };
+        let mut spans = Vec::new();
+        // Each of several has its own in the list.
+        let listed = self.view() == View::Changes && !self.repos().is_empty();
+        if !listed {
+            spans = self.branch_spans(s, t.heading(), ctx);
+        }
+        let tabs = [
+            (View::Changes, "changes"),
+            (View::Branches, "branches"),
+            (View::Stashes, "stashes"),
+        ];
+        spans.push(Span::raw(if listed { " " } else { "  " }));
+        for (v, name) in tabs {
+            let style = if v == self.view() {
+                Style::new()
+                    .fg(t.fg)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                t.dimmed()
+            };
+            spans.push(Span::styled(name, style));
+            spans.push(Span::raw(" "));
+        }
+        Line::from(spans)
+    }
+
+    /// The branch, and how it stands to the one it is published as.
+    fn branch_spans(&self, s: &Status, style: Style, ctx: &RenderCtx<'_>) -> Vec<Span<'static>> {
+        let (t, g) = (ctx.theme, ctx.glyphs);
         let mut spans = vec![Span::styled(
             format!("{}{}", g.branch, s.head.label()),
-            t.heading(),
+            style,
         )];
         if s.ahead > 0 {
             spans.push(Span::styled(
@@ -747,28 +847,14 @@ impl GitPane {
                 Style::new().fg(t.warn),
             ));
         }
-        let tabs = [
-            (View::Changes, "changes"),
-            (View::Branches, "branches"),
-            (View::Stashes, "stashes"),
-        ];
-        spans.push(Span::raw("  "));
-        for (v, name) in tabs {
-            let style = if v == self.view() {
-                Style::new()
-                    .fg(t.fg)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-            } else {
-                t.dimmed()
-            };
-            spans.push(Span::styled(name, style));
-            spans.push(Span::raw(" "));
-        }
-        Line::from(spans)
+        spans
     }
 
     fn hints(&self) -> &'static str {
         match (self.view(), self.rows.get(self.selected)) {
+            (View::Changes, Some(Row::Repo(_))) => {
+                "enter fold · a stage all · c commit · w write the message · f fetch · p pull · shift+p push · b branches · [ ] next repository"
+            }
             (
                 View::Changes,
                 Some(Row::File(Section::Staged, _) | Row::Header(Section::Staged, _)),
@@ -789,6 +875,7 @@ impl GitPane {
     fn render_row(
         &self,
         row: &Row,
+        of: u64,
         selected: bool,
         r: Rect,
         buf: &mut Buffer,
@@ -796,6 +883,10 @@ impl GitPane {
     ) {
         let t = ctx.theme;
         let g = ctx.glyphs;
+        let status = match self.repos().iter().find(|r| r.id == of) {
+            Some(r) => r.status.as_ref(),
+            None => self.status(),
+        };
         let base = if selected && ctx.focused && !self.composing {
             Style::new().bg(t.selection_bg).fg(t.fg)
         } else {
@@ -803,6 +894,29 @@ impl GitPane {
         };
         buf.set_style(r, base);
         let line = match row {
+            Row::Repo(id) => {
+                let arrow = match self.folded.contains(id) {
+                    true => g.collapsed,
+                    false => g.expanded,
+                };
+                let r = self.repos().iter().find(|r| r.id == *id);
+                let name = r.map_or("", |r| r.name.as_str());
+                let mut spans = vec![Span::styled(
+                    format!("{arrow} {name} "),
+                    base.fg(t.fg).add_modifier(Modifier::BOLD),
+                )];
+                match status {
+                    Some(s) => spans.extend(self.branch_spans(s, base.fg(t.accent), ctx)),
+                    None => spans.push(Span::styled(g.ellipsis, base.fg(t.dim))),
+                }
+                if let Some(r) = r.filter(|r| r.changes > 0) {
+                    spans.push(Span::styled(
+                        format!("  {}", r.changes),
+                        base.fg(t.modified),
+                    ));
+                }
+                Line::from(spans)
+            }
             Row::Header(section, n) => {
                 let arrow = if self.collapsed[section.index()] {
                     g.collapsed
@@ -822,9 +936,7 @@ impl GitPane {
                 ])
             }
             Row::File(section, path) => {
-                let entry = self
-                    .status()
-                    .and_then(|s| s.entries.iter().find(|e| &e.path == path));
+                let entry = status.and_then(|s| s.entries.iter().find(|e| &e.path == path));
                 let change = entry.and_then(|e| match section {
                     Section::Staged => e.staged.clone(),
                     Section::Conflicts => None,
@@ -918,6 +1030,15 @@ impl GitPane {
     }
 }
 
+fn entries(s: &Status, section: Section) -> Vec<&Entry> {
+    match section {
+        Section::Conflicts => s.conflicts().collect(),
+        Section::Staged => s.staged().collect(),
+        Section::Changes => s.unstaged().collect(),
+        Section::Untracked => s.untracked().collect(),
+    }
+}
+
 fn tab_width(r: &RepoTab) -> u16 {
     let number = |n: usize, sign: usize| match n {
         0 => 0,
@@ -961,10 +1082,14 @@ impl Pane for GitPane {
     }
 
     fn title(&self) -> String {
-        match self.status() {
-            // Short: it lives in a narrow sidebar.
-            Some(s) if !s.is_clean() => format!("Git ({})", s.entries.len()),
-            _ => "Git".to_string(),
+        let all: usize = match self.repos() {
+            [] => self.status().map_or(0, |s| s.entries.len()),
+            several => several.iter().map(|r| r.changes).sum(),
+        };
+        // Short: it lives in a narrow sidebar.
+        match all {
+            0 => "Git".to_string(),
+            n => format!("Git ({n})"),
         }
     }
 
@@ -1013,7 +1138,7 @@ impl Pane for GitPane {
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(h));
         for (i, row) in self.rows.iter().enumerate().skip(self.scroll).take(h) {
             let r = Rect::new(list.x, list.y + (i - self.scroll) as u16, list.width, 1);
-            self.render_row(row, i == self.selected, r, buf, ctx);
+            self.render_row(row, self.of[i], i == self.selected, r, buf, ctx);
         }
         if list_h > 0 && area.height > 2 {
             let fy = area.bottom() - 1;
@@ -1062,6 +1187,15 @@ impl Pane for GitPane {
             KeyCode::End | KeyCode::Char('G') => {
                 self.selected = self.rows.len().saturating_sub(1);
             }
+            // Its status is not read yet, and what is shown is of another one.
+            _ if self
+                .of
+                .get(self.selected)
+                .is_some_and(|id| *id != self.repo())
+                && !matches!(key.code, KeyCode::Esc | KeyCode::Char('[' | ']')) =>
+            {
+                return self.moved();
+            }
             KeyCode::Tab => {
                 let next = match self.view() {
                     View::Changes => View::Branches,
@@ -1102,7 +1236,7 @@ impl Pane for GitPane {
                 };
             }
         }
-        PaneOutcome::Consumed
+        self.moved()
     }
 
     fn handle_paste(&mut self, text: &str) -> PaneOutcome {
@@ -1117,8 +1251,14 @@ impl Pane for GitPane {
 
     fn handle_mouse(&mut self, mouse: Mouse, clicks: u8) -> PaneOutcome {
         match mouse.kind {
-            MouseKind::ScrollDown => self.step(3),
-            MouseKind::ScrollUp => self.step(-3),
+            MouseKind::ScrollDown => {
+                self.step(3);
+                return self.moved();
+            }
+            MouseKind::ScrollUp => {
+                self.step(-3);
+                return self.moved();
+            }
             MouseKind::Down(MouseButton::Left)
                 if self.list_area.contains((mouse.x, mouse.y).into()) =>
             {
@@ -1126,9 +1266,10 @@ impl Pane for GitPane {
                 if self.selectable(i) {
                     self.selected = i;
                     self.composing = false;
-                    if clicks >= 2 {
+                    if clicks >= 2 && self.of.get(i) == Some(&self.repo()) {
                         return self.handle_key(Key::plain(KeyCode::Enter));
                     }
+                    return self.moved();
                 }
             }
             MouseKind::Down(MouseButton::Left)
@@ -1390,6 +1531,7 @@ mod tests {
             conflicts: 0,
             ahead: 0,
             behind: 0,
+            status: None,
         };
         let tabs = Arc::new(vec![tab(3, "web", 1), tab(5, "api", 0)]);
         let show = |id: u64| {
@@ -1430,5 +1572,62 @@ mod tests {
         assert_eq!(text(&p).as_deref(), Some("Written for api"));
         p.on_message(show(3));
         assert_eq!(text(&p), None);
+    }
+
+    #[test]
+    fn several_repositories_are_in_one_list() {
+        let change = |path: &str| vec![e(path, None, Some(Change::Modified))];
+        let info = |entries| match status(entries) {
+            PaneMsg::GitStatus(Some(info)) => info,
+            _ => unreachable!(),
+        };
+        let tab = |id, name: &str, path: &str| RepoTab {
+            id,
+            name: name.into(),
+            branch: "main".into(),
+            changes: 1,
+            conflicts: 0,
+            ahead: 0,
+            behind: 0,
+            status: Some(info(change(path)).status),
+        };
+        let tabs = Arc::new(vec![tab(3, "web", "a.ts"), tab(5, "api", "b.rs")]);
+        let show = |id: u64, path: &str| {
+            let mut info = info(change(path));
+            (info.repo, info.repos) = (id, tabs.clone());
+            PaneMsg::GitStatus(Some(info))
+        };
+        let mut p = GitPane::new();
+        p.on_message(show(3, "a.ts"));
+        let changes = Row::Header(Section::Changes, 1);
+        let file = |path: &str| Row::File(Section::Changes, path.into());
+        let all = [
+            Row::Repo(3),
+            changes.clone(),
+            file("a.ts"),
+            Row::Repo(5),
+            changes,
+            file("b.rs"),
+        ];
+        assert_eq!(p.rows, all);
+        assert_eq!((p.title().as_str(), p.selected), ("Git (2)", 0));
+        // Down into the next one: from now on keys are for that one, and the row stays.
+        for _ in 0..2 {
+            assert_eq!(key(&mut p, "j"), PaneOutcome::Consumed);
+        }
+        let to = |id| PaneOutcome::Request(Request::Git(GitRequest::ShowRepo(id)));
+        assert_eq!(key(&mut p, "j"), to(5));
+        assert_eq!(key(&mut p, "a"), to(5), "nothing is done to the wrong one");
+        p.on_message(show(5, "b.rs"));
+        assert_eq!(p.selected, 3);
+        key(&mut p, "j");
+        key(&mut p, "j");
+        let stage = GitRequest::Stage(vec!["b.rs".into()]);
+        assert_eq!(key(&mut p, "s"), PaneOutcome::Request(Request::Git(stage)));
+        // A file of the first comes to the front: so does its repository.
+        p.on_message(show(3, "a.ts"));
+        assert_eq!(p.selected, 0);
+        key(&mut p, "enter");
+        assert_eq!(p.rows.len(), 4, "folded");
     }
 }

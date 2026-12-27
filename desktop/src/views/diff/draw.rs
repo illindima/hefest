@@ -486,7 +486,7 @@ impl Render for DiffView {
                 (path.clone(), if *staged { "staged" } else { "not staged" })
             }
             DiffTarget::Commit(oid) => (format!("Commit {}", short(oid)), ""),
-            DiffTarget::Tree(folder) => (folder_name(folder), "all changes"),
+            DiffTarget::Tree(folder) => (self.tree_name(folder), "all changes"),
             DiffTarget::Conflicts(path) => (path.clone(), "conflicts"),
         };
         let path = match &self.target {

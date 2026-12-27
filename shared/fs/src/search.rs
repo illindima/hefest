@@ -155,11 +155,15 @@ pub fn search(
             false => mask.matches(f),
         }
     };
+    let some = places.some_of(&query.folders);
+    let within = |f: &str| some.is_empty() || places.split(f).is_some_and(|s| some.contains(&s.0));
+    let all = query.mask.trim().is_empty();
     let filtered: Vec<String>;
-    let files = if query.mask.trim().is_empty() {
+    let files = if all && some.is_empty() {
         files
     } else {
-        filtered = files.iter().filter(|f| picked(f)).cloned().collect();
+        let wanted = files.iter().filter(|f| within(f) && (all || picked(f)));
+        filtered = wanted.cloned().collect();
         &filtered[..]
     };
     let threads = std::thread::available_parallelism()
@@ -408,10 +412,11 @@ mod tests {
         let places = Places::new(web.path().into(), vec![api.path().into()]);
         let (a, b) = (&places.all()[0].name, &places.all()[1].name);
         let idx = crate::scan(&places);
-        let found = |mask: &str| {
+        let look = |mask: &str, folders: &[&String]| {
             let query = SearchQuery {
                 pattern: "needle".into(),
                 mask: mask.into(),
+                folders: folders.iter().map(|f| f.to_string()).collect(),
                 ..SearchQuery::default()
             };
             let mut hits = Vec::new();
@@ -421,6 +426,7 @@ mod tests {
             hits.sort();
             hits
         };
+        let found = |mask: &str| look(mask, &[]);
         let (ts, rs) = (format!("{a}/src/a.ts"), format!("{b}/src/b.rs"));
         let mut both = [ts.clone(), rs.clone()];
         both.sort();
@@ -429,7 +435,12 @@ mod tests {
         // A mask begins at each folder, or names one.
         assert_eq!(found("src/**"), both);
         assert_eq!(found(&format!("{b}/**")), [rs.as_str()]);
-        assert_eq!(found(&format!("!{a}/**")), [rs]);
+        assert_eq!(found(&format!("!{a}/**")), [rs.as_str()]);
+        // Only some of them. One that is not open any more leaves nothing out.
+        assert_eq!(look("", &[b]), [rs.as_str()]);
+        assert!(look("*.ts", &[b]).is_empty());
+        assert_eq!(look("", &[a, b]), both);
+        assert_eq!(look("", &[&"gone".to_string()]), both);
         assert_eq!(found("!src/*.rs"), [ts]);
     }
 }

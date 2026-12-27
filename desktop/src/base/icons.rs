@@ -33,7 +33,7 @@ icons!(
     "doing" "done" "down" "edit" "error" "eye" "file" "file-code" "file-image" "file-text" "files"
     "fold" "folder" "globe" "grip" "history" "keyboard" "keys" "kiro" "layout" "left" "mic" "minus" "more" "note"
     "panes" "pin" "play" "plug" "plus" "pull" "refresh" "right" "search" "shelf" "sidebar" "simple" "sliders" "split" "split-down" "stop" "tasks"
-    "terminal" "theme" "todo" "trash" "trees" "undo" "unfold" "up" "user" "voice" "warning" "working" "zoom"
+    "terminal" "theme" "todo" "trash" "trees" "undo" "unfold" "up" "user" "voice" "warning" "window" "working" "zoom"
 );
 
 #[cfg(test)]
@@ -61,13 +61,12 @@ mod tests {
                     assert!(!plain || drawing(name).is_some(), "{name}");
                     seen += 1;
                 }
-                for call in [
-                    "icon(\"",
-                    "Choice::new(\"",
-                    "Choice::new(\n                \"",
-                ] {
-                    let names = text.split(call).skip(1).filter_map(|c| c.split('"').next());
-                    for name in names {
+                // Put together, so that this is not taken for such a call.
+                for call in ["icon", "Choice::new"].map(|c| format!("{c}(")) {
+                    // The name may be on a line of its own.
+                    let named = text.split(&call).skip(1);
+                    let named = named.filter_map(|c| c.trim_start().strip_prefix('"'));
+                    for name in named.filter_map(|c| c.split('"').next()) {
                         assert!(drawing(name).is_some(), "{name}");
                         seen += 1;
                     }

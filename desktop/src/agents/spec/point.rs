@@ -27,6 +27,18 @@ fn count(n: usize) -> String {
 }
 
 impl Workspace {
+    /// A file a spec names, from the main folder: as the changes of all repositories call it.
+    fn called(&self, path: &str) -> String {
+        let home = self.home();
+        if self.all_repos(&home).is_none() {
+            return path.to_string();
+        }
+        let file = home.join(path);
+        self.index
+            .places()
+            .show(&dunce::canonicalize(&file).unwrap_or(file))
+    }
+
     pub(super) fn show_point(
         &mut self,
         view: &Entity<SpecView>,
@@ -39,7 +51,7 @@ impl Workspace {
         };
         let remark = |r: &spec::Remark| {
             let (path, line) = r.place.clone()?;
-            let text = r.text.clone();
+            let (path, text) = (self.called(&path), r.text.clone());
             Some(Remark { path, line, text })
         };
         let about = About {
@@ -48,7 +60,7 @@ impl Workspace {
                 _ => format!("“{}”, point {}", view.read(cx).name(), n + 1),
             },
             remarks: p.remarks.iter().filter_map(remark).collect(),
-            files: p.code,
+            files: p.code.iter().map(|f| self.called(f)).collect(),
         };
         let open = self.specs.diff.clone();
         let open = open.filter(|d| self.pane_of(&Item::Diff(d.clone())).is_some());
@@ -108,15 +120,20 @@ impl Workspace {
         if self.specs.open.len() < 2 && writers.len() < 2 {
             return self.accept(window, cx);
         }
-        let Some(id) = self.repo_of(&self.home()) else {
-            return self.accept(window, cx);
-        };
-        self.show_repo(id, cx);
+        let all = self
+            .repos()
+            .filter_map(|(id, g)| Some((id, g.repo.clone()?)));
+        let all: Vec<_> = all.collect();
         let view = view.clone();
-        self.git_job(
-            |repo| (repo.status(), repo.workdir().to_path_buf()),
-            move |this, (status, top), window, cx| match status {
-                Ok(s) => this.accept_of(&view, s, &top, window, cx),
+        self.job(
+            move || {
+                let one = |(id, r): (u64, std::sync::Arc<hefest_git::Repo>)| {
+                    Ok((id, r.workdir().to_path_buf(), r.status()?))
+                };
+                all.into_iter().map(one).collect::<hefest_git::Result<_>>()
+            },
+            move |this, all: hefest_git::Result<Vec<_>>, window, cx| match all {
+                Ok(all) => this.accept_of(&view, all, window, cx),
                 Err(e) => this.warn(e.to_string(), cx),
             },
             cx,
@@ -126,8 +143,7 @@ impl Workspace {
     fn accept_of(
         &mut self,
         view: &Entity<SpecView>,
-        status: hefest_core::model::git::Status,
-        top: &std::path::Path,
+        all: Vec<(u64, PathBuf, hefest_core::model::git::Status)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -141,11 +157,19 @@ impl Workspace {
         let team = self.team();
         let files: Vec<_> = team.iter().map(|a| a.files()).collect();
         let (mut mine, mut shared, mut left) = (Vec::new(), Vec::new(), 0);
-        for e in status
-            .entries
-            .iter()
-            .filter(|e| e.unstaged.is_some() && !e.conflict)
-        {
+        // For each repository.
+        let mut take: Vec<(u64, Vec<String>)> = Vec::new();
+        let several = all.len() > 1;
+        let entries = all.iter().flat_map(|(id, top, s)| {
+            let changed = s.entries.iter();
+            let changed = changed.filter(|e| e.unstaged.is_some() && !e.conflict);
+            changed.map(move |e| (*id, top, e))
+        });
+        for (repo, top, e) in entries {
+            let called = match several {
+                true => self.index.places().show(&top.join(&e.path)),
+                false => e.path.clone(),
+            };
             let by = together::authors(top, &e.path, &files);
             let by: Vec<u64> = by.into_iter().map(|i| team[i].id).collect();
             if !own.is_some_and(|id| by.contains(&id)) && !said.contains(&top.join(&e.path)) {
@@ -154,11 +178,20 @@ impl Workspace {
             }
             let writes = |id: &u64| self.specs.by.values().any(|of| of == id);
             if by.iter().any(|id| Some(*id) != own && writes(id)) {
-                shared.push(e.path.clone());
+                shared.push(called.clone());
             }
-            mine.push(e.path.clone());
+            mine.push(called);
+            match take.iter_mut().find(|(id, _)| *id == repo) {
+                Some((_, paths)) => paths.push(e.path.clone()),
+                None => take.push((repo, vec![e.path.clone()])),
+            }
         }
-        let staged = status.staged().filter(|e| !mine.contains(&e.path)).count();
+        let staged = all.iter().map(|(id, _, s)| {
+            let own = take.iter().find(|(i, _)| i == id).map(|(_, paths)| paths);
+            let other = |path: &String| own.is_none_or(|own| !own.contains(path));
+            s.staged().filter(|e| other(&e.path)).count()
+        });
+        let staged: usize = staged.sum();
         if mine.is_empty() {
             self.say(format!("Nothing of “{name}” is left to stage"), cx);
             return self.show_section(Section::Git, window, cx);
@@ -191,11 +224,12 @@ impl Workspace {
             &detail,
             "Accept",
             move |this, window, cx| {
-                this.git_op(
-                    String::new(),
-                    move |repo| repo.stage(&mine.iter().map(String::as_str).collect::<Vec<_>>()),
-                    cx,
-                );
+                for (id, paths) in take {
+                    let stage = move |repo: &hefest_git::Repo| {
+                        repo.stage(&paths.iter().map(String::as_str).collect::<Vec<_>>())
+                    };
+                    this.at_repo(id, |this| this.git_op(String::new(), stage, cx));
+                }
                 this.show_section(Section::Git, window, cx);
             },
             window,

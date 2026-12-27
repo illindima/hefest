@@ -207,6 +207,8 @@ impl Workspace {
             from,
             hefest_core::Dir::Right,
         );
+        let result = self.result_pane().filter(|_| self.lays_agents());
+        let right = right.filter(|id| Some(*id) != result);
         if let Some(id) = right.filter(|id| !self.only_agents(*id)) {
             return id;
         }

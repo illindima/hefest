@@ -52,6 +52,20 @@ pub struct TreeDiff {
     pub files: Vec<FilePatch>,
 }
 
+/// Whether a folder is a worktree that was made beside a repository, which its `.git` file says.
+/// That of a submodule says something else. Quick enough to ask at any time.
+pub fn is_linked(folder: &Path) -> bool {
+    let file = folder.join(".git");
+    let small = |m: std::fs::Metadata| m.is_file() && m.len() < 64 * 1024;
+    if !file.symlink_metadata().is_ok_and(small) {
+        return false;
+    }
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let dir = text.lines().find_map(|l| l.strip_prefix("gitdir:"));
+    let kind = dir.and_then(|d| Path::new(d.trim()).parent()?.file_name());
+    kind.is_some_and(|k| k == "worktrees")
+}
+
 impl Trees {
     /// The same for the repository in `root`, with a memory that others may be using. `trusted`:
     /// see [`Repo::discover_as`].
@@ -706,7 +720,25 @@ fn parse_files(counts: &str, names: &str) -> Vec<TreeFile> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_worktree_is_told_from_a_submodule_and_a_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".git");
+        assert!(!is_linked(dir.path()));
+        let says = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            is_linked(dir.path())
+        };
+        assert!(says("gitdir: /w/app/.git/worktrees/fix\n"));
+        assert!(says("gitdir: ../app.git/worktrees/fix"));
+        assert!(!says("gitdir: ../.git/modules/fix\n") && !says("nothing"));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(!is_linked(dir.path()));
+    }
 
     #[test]
     fn counts_and_names_come_together() {

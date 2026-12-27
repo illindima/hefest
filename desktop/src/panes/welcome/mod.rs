@@ -145,7 +145,7 @@ impl Workspace {
             "Read what changed, comment on it for an agent, stage and commit.",
             Box::new(ShowGit),
         );
-        changes.now = self.branch_label().map(|b| match self.git.changes.len() {
+        changes.now = self.branches_label().map(|b| match self.count_changes() {
             0 => (format!("{b}, clean"), t.added),
             1 => (format!("{b}, 1 change"), t.modified),
             n => (format!("{b}, {n} changes"), t.modified),

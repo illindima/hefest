@@ -11,7 +11,7 @@ use hefest_core::{Axis, Dir, Node, PaneId};
 
 use crate::base::theme::Theme;
 use crate::base::ui::{icon, plate, popup, tip};
-use crate::panes::{Edge, Group, Item, SHELF, SIDE, SIDE_WIDTH, Share, shares};
+use crate::panes::{DOCK, Edge, Group, Item, SHELF, SIDE, SIDE_WIDTH, Share, shares};
 use crate::workspace::Workspace;
 use crate::workspace::picker::Choice;
 
@@ -409,7 +409,8 @@ impl Workspace {
     // ---- all at once -------------------------------------------------------------------
 
     /// Puts what is open into `slots` panes. Tabs behind others fill the ones that are left;
-    /// with fewer panes than now, the last one takes the rest.
+    /// with fewer panes than now, the last one takes the rest. The shells are one of the panes if
+    /// they are shown: nothing else is put on top of them, and only in a single pane they are tabs.
     pub fn arrange(
         &mut self,
         how: Arrange,
@@ -418,16 +419,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let front = self.current().cloned();
-        // The shells and the panel stay where they are.
-        let aside = self.set_aside();
+        let shells = self.dock_shown();
+        // The panel stays where it is.
+        let aside = self.set_aside(&[SIDE]);
         let mut panes = self.tree.leaves();
+        self.dock_even = shells && slots > 1;
+        // What the agents made is not hidden behind one of them, as long as they have a pane, too.
+        let result = self.result_pane().filter(|_| self.lays_agents());
+        let result = result.filter(|_| slots > 1 + usize::from(shells));
         while panes.len() > slots.max(1) {
+            let single = slots <= 1 && panes.contains(&DOCK);
             // An empty one goes before one with something in it.
             let empty = |id: &PaneId| self.groups.get(id).is_none_or(|g| g.items.is_empty());
-            let at = panes.iter().rposition(empty).unwrap_or(panes.len() - 1);
-            let gone = panes.remove(at);
-            let items = self.groups.remove(&gone).map(|g| g.items);
-            if let Some(last) = panes.last().and_then(|id| self.groups.get_mut(id)) {
+            let goes = |id: &PaneId| *id != DOCK && Some(*id) != result;
+            let at = match single {
+                true => panes.iter().position(|id| *id == DOCK),
+                false => panes.iter().rposition(|id| goes(id) && empty(id)),
+            };
+            let at = at.or_else(|| panes.iter().rposition(goes));
+            let gone = panes.remove(at.unwrap_or(panes.len() - 1));
+            let items = match gone {
+                // The place for shells is always there.
+                DOCK => self.groups.insert(DOCK, Group::default()),
+                _ => self.groups.remove(&gone),
+            };
+            let items = items.map(|g| g.items);
+            let last = panes.iter().rfind(|id| goes(id));
+            if let Some(last) = last.and_then(|id| self.groups.get_mut(id)) {
                 last.items.extend(items.into_iter().flatten());
             }
         }
@@ -481,7 +499,7 @@ impl Workspace {
         let Some(grid) = Arrange::Grid.tree(&new) else {
             return;
         };
-        let aside = self.set_aside();
+        let aside = self.set_aside(&[SIDE, DOCK]);
         // Empty panes would only take room.
         let leaves = self.tree.leaves();
         for id in leaves {

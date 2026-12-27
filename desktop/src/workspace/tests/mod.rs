@@ -94,7 +94,7 @@ pub fn no_shell(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
 pub fn with_menu(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
     use hefest_core::config::desktop::AppLayout;
     view.update_in(cx, |w, window, cx| {
-        w.set_layout(AppLayout::Menu, window, cx)
+        w.set_layout(AppLayout::Solo, window, cx)
     });
     cx.run_until_parked();
 }
@@ -155,7 +155,7 @@ pub fn hosted(
         cx.add_window_view(|window, cx| crate::workspace::sessions::Host::new(None, window, cx));
     let view = cx.update(|_, cx| crate::workspace::sessions::all(cx).remove(0).1);
     view.update_in(cx, |w, window, cx| {
-        let layout = hefest_core::config::desktop::AppLayout::Shelf;
+        let layout = hefest_core::config::desktop::AppLayout::Parallel;
         w.set_layout(layout, window, cx);
         w.open(&web, window, cx);
     });

@@ -15,7 +15,7 @@ use gpui::{
 };
 use hefest_core::DiffTarget;
 use hefest_core::config::{DiffConfig, DiffLayout};
-use hefest_core::model::files::folder_name;
+use hefest_core::model::files::{Places, folder_name};
 use hefest_core::model::git::{PickedLine, short};
 use hefest_diff::{FileStatus, LineKind, Resolution, Segment};
 use hefest_editor::Hl;
@@ -129,6 +129,8 @@ pub struct DiffView {
     pub target: DiffTarget,
     /// The repository it is of (`Each`).
     pub repo: u64,
+    /// If it is of all repositories that are open together: what their files are called.
+    pub places: Option<Places>,
     /// Which one it is of all the changes, and how many there are.
     pub place: Option<(usize, usize)>,
     files: Vec<ReviewFile>,
@@ -189,6 +191,7 @@ impl DiffView {
             target,
             repo: 0,
             place: None,
+            places: None,
             files: Vec::new(),
             about: None,
             said: Vec::new(),
@@ -362,6 +365,11 @@ impl DiffView {
         about.is_some_and(|a| files.any(|f| a.files.contains(&f.path)))
     }
 
+    fn tree_name(&self, folder: &std::path::Path) -> String {
+        let all = self.places.as_ref().map(Places::title);
+        all.unwrap_or_else(|| folder_name(folder))
+    }
+
     pub fn title(&self) -> String {
         if self.about.is_some() {
             return "Changes".into();
@@ -371,8 +379,17 @@ impl DiffView {
             DiffTarget::File { path, staged: true } => format!("{} (staged)", name(path)),
             DiffTarget::File { path, .. } => format!("{} (changes)", name(path)),
             DiffTarget::Commit(oid) => format!("Commit {}", short(oid)),
-            DiffTarget::Tree(folder) => format!("{} (all changes)", folder_name(folder)),
+            DiffTarget::Tree(folder) => format!("{} (all changes)", self.tree_name(folder)),
             DiffTarget::Conflicts(path) => format!("{} (conflicts)", name(path)),
+        }
+    }
+
+    /// Where a file of a worktree's diff is.
+    pub fn abs(&self, path: &str) -> Option<std::path::PathBuf> {
+        match (&self.target, &self.places) {
+            (DiffTarget::Tree(_), Some(places)) => Some(places.abs(path)),
+            (DiffTarget::Tree(folder), None) => Some(folder.join(path)),
+            _ => None,
         }
     }
 

@@ -145,6 +145,8 @@ pub struct RepoTab {
     pub conflicts: usize,
     pub ahead: u32,
     pub behind: u32,
+    /// Nothing until it was read.
+    pub status: Option<Arc<Status>>,
 }
 
 /// A repository's status and where its work tree is (to open files by absolute path).

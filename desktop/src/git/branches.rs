@@ -13,6 +13,43 @@ impl Workspace {
         self.git.status.as_ref().map(branch_label)
     }
 
+    /// The branch, or those of all repositories, each named once.
+    pub fn branches_label(&self) -> Option<String> {
+        if self.repos().count() < 2 {
+            return self.branch_label();
+        }
+        let mut all: Vec<String> = Vec::new();
+        for s in self.repos().filter_map(|(_, g)| g.status.as_ref()) {
+            let label = s.head.label();
+            if !all.contains(&label) {
+                all.push(label);
+            }
+        }
+        (!all.is_empty()).then(|| all.join(", "))
+    }
+
+    /// Asks for a branch to switch to: with several repositories first of which one, which shows
+    /// the branch of each.
+    pub fn choose_branch(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.repos().count() < 2 {
+            return self.pick_branch(window, cx);
+        }
+        let one = |(id, g): (u64, &Git)| {
+            let branch = g.status.as_ref().map(branch_label);
+            Choice::new("branch", self.repo_name(g), move |w, window, cx| {
+                w.at_repo(id, |w| w.pick_branch(window, cx));
+            })
+            .hint(branch.unwrap_or_default())
+        };
+        let menu = self.repos().map(one).collect();
+        self.open_menu(at, menu, cx);
+    }
+
     pub fn pick_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
         self.git_job(
@@ -47,7 +84,7 @@ impl Workspace {
                 }));
                 let title = match this.repos().count() {
                     0 | 1 => "Switch to a branch".to_string(),
-                    _ => format!("Switch {} to a branch", this.git.name()),
+                    _ => format!("Switch {} to a branch", this.repo_name(&this.git)),
                 };
                 this.open_picker(title, Source::Choices(choices), window, cx);
             },

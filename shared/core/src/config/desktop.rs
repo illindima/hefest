@@ -24,7 +24,7 @@ impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
             theme: DesktopTheme::Auto,
-            layout: AppLayout::Menu,
+            layout: AppLayout::Solo,
             zoom: 100,
             editor_zoom: 100,
             text_size: 13,
@@ -78,40 +78,44 @@ impl<'de> Deserialize<'de> for DesktopTheme {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppLayout {
-    /// Only your work, beside the bar on the left.
+    /// Only your work, beside the bar on the left. Until 0.13 these were `menu`, `shelf` and
+    /// `agents`, which files of that time still say.
     #[default]
-    Menu,
+    #[serde(alias = "menu")]
+    Solo,
     /// Sessions on a shelf below your work.
-    Shelf,
+    #[serde(alias = "shelf")]
+    Parallel,
     /// The same, and each agent of a session in a pane of its own beside what they changed.
-    Agents,
+    #[serde(alias = "agents")]
+    Crew,
 }
 
 impl AppLayout {
-    pub const ALL: [Self; 3] = [Self::Menu, Self::Shelf, Self::Agents];
+    pub const ALL: [Self; 3] = [Self::Solo, Self::Parallel, Self::Crew];
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Menu => "Simple",
-            Self::Shelf => "Shelf",
-            Self::Agents => "Agents",
+            Self::Solo => "Solo",
+            Self::Parallel => "Parallel",
+            Self::Crew => "Crew",
         }
     }
 
     pub fn about(self) -> &'static str {
         match self {
-            Self::Menu => "Your files, panes and agents",
-            Self::Shelf => "The same, with sessions as cards below",
-            Self::Agents => "Agents side by side on one task, with their result",
+            Self::Solo => "One project, with its files, panes and agents",
+            Self::Parallel => "Several sessions at once, a card for each",
+            Self::Crew => "Several agents on one task, side by side",
         }
     }
 
     /// The next one.
     pub fn other(self) -> Self {
         match self {
-            Self::Menu => Self::Shelf,
-            Self::Shelf => Self::Agents,
-            Self::Agents => Self::Menu,
+            Self::Solo => Self::Parallel,
+            Self::Parallel => Self::Crew,
+            Self::Crew => Self::Solo,
         }
     }
 }
@@ -137,9 +141,9 @@ impl DesktopConfig {
     /// The same with another layout.
     pub fn with_layout(text: &str, layout: AppLayout) -> Option<String> {
         let value = match layout {
-            AppLayout::Menu => "menu",
-            AppLayout::Shelf => "shelf",
-            AppLayout::Agents => "agents",
+            AppLayout::Solo => "solo",
+            AppLayout::Parallel => "parallel",
+            AppLayout::Crew => "crew",
         };
         super::edit::set(text, &["app", "mac"], "layout", value, |c| {
             c.desktop.layout = layout;
@@ -211,8 +215,8 @@ mod tests {
     fn the_layout_is_changed_in_place() {
         for text in [Config::template(), "", "mac:\n  zoom: 120 # big\n"] {
             let mut new = text.to_string();
-            let mut layout = AppLayout::Menu;
-            for want in [AppLayout::Shelf, AppLayout::Agents] {
+            let mut layout = AppLayout::Solo;
+            for want in [AppLayout::Parallel, AppLayout::Crew] {
                 layout = layout.other();
                 new = DesktopConfig::with_layout(&new, layout).unwrap();
                 assert_eq!(Config::from_yaml(&new).unwrap().0.desktop.layout, want);
@@ -222,6 +226,22 @@ mod tests {
                 Config::from_yaml(&back).unwrap().0,
                 Config::from_yaml(text).unwrap().0
             );
+        }
+    }
+
+    #[test]
+    fn the_layouts_are_still_known_by_their_old_names() {
+        let old = ["menu", "shelf", "agents"];
+        for (layout, old) in AppLayout::ALL.into_iter().zip(old) {
+            for name in [old.to_string(), layout.title().to_lowercase()] {
+                let text = format!("app:\n  layout: {name} # mine\n");
+                let read = Config::from_yaml(&text).unwrap().0.desktop.layout;
+                assert_eq!(read, layout, "{name}");
+                // Changed once, it has the new one.
+                let new = DesktopConfig::with_layout(&text, layout.other()).unwrap();
+                let title = layout.other().title().to_lowercase();
+                assert!(new.contains(&format!("layout: {title} ")), "{new}");
+            }
         }
     }
 

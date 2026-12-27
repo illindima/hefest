@@ -1,7 +1,7 @@
 //! The frame for several agents on one task. It is the one with the shelf (`frame_shelf`), and
 //! each agent of the session in front has a pane of its own, with its real terminal. Above them is
-//! what they work on and what is for all of them; beside them what they made (`result`), or, from
-//! the fourth on, one line of it below.
+//! what they work on and what is for all of them; beside them what they made (`result`), or, where
+//! that is closed, one line of it below.
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use hefest_core::config::desktop::AppLayout;
@@ -17,13 +17,16 @@ use crate::workspace::Workspace;
 const WIDE: f32 = 430.;
 const NARROW: f32 = 300.;
 const HIGH: f32 = 190.;
+/// The same for a file, a search or the result.
+const READ: f32 = 480.;
+const READ_HIGH: f32 = 320.;
 /// Files named in the line below.
 const NAMED: usize = 3;
 
 impl Workspace {
     /// The agents have a pane each, and their result one, too.
     pub fn lays_agents(&self) -> bool {
-        self.config.desktop.layout == AppLayout::Agents
+        self.config.desktop.layout == AppLayout::Crew
     }
 
     // ---- a pane for each -----------------------------------------------------------------
@@ -52,7 +55,6 @@ impl Workspace {
             .copied()
             .filter(|id| self.only_agents(*id))
             .collect();
-        let count = agents.len();
         let area = |id: &PaneId| {
             let (w, h) = self.size_of(*id);
             w * h
@@ -81,15 +83,24 @@ impl Workspace {
             () if w >= 2. * WIDE && w >= h => Axis::Horizontal,
             () if h >= 2. * HIGH => Axis::Vertical,
             () if w >= 2. * NARROW => Axis::Horizontal,
-            // The result can be a line, unless you want to see it.
-            () if self.together.wish.is_none() && self.fold_result() => {
-                self.together.crowded = Some(count);
-                return self.own_pane();
-            }
             () => return largest,
         };
         let new = self.new_pane();
         self.tree.split(largest, axis, new);
+        self.zoomed = false;
+        new
+    }
+
+    /// A pane beside the result, or the one it is in if that is too small to be shared.
+    pub fn beside_result(&mut self, result: PaneId) -> PaneId {
+        let (w, h) = self.size_of(result);
+        let axis = match () {
+            () if w >= 2. * READ && w >= h => Axis::Horizontal,
+            () if h >= 2. * READ_HIGH => Axis::Vertical,
+            () => return result,
+        };
+        let new = self.new_pane();
+        self.tree.split(result, axis, new);
         self.zoomed = false;
         new
     }

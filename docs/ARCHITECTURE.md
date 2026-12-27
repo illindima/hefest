@@ -341,7 +341,7 @@ A worked example, `ctrl+] v`:
   in untrusted folders, except `git merge-tree`, which says whether a merge would conflict and may run a
   merge program that the repository names: it is asked in trusted ones only. An agent belongs to the innermost worktree around its folder
   (`home_of`); `AgentInfo::folder` is set when that is not the folder that is open.
-- **Sessions** (`desktop/src/workspace/sessions.rs`, the app's Shelf and Agents modes): a window has a `Host` that holds
+- **Sessions** (`desktop/src/workspace/sessions.rs`, the app's Parallel and Crew modes): a window has a `Host` that holds
   one `Workspace` for each session and draws the one in front. The others are `behind`: not drawn and
   without the keyboard, but their agents, shells and git go on. A folder is open once: what asks for one that is
   open goes to its session. Which sessions belong to a window's first folder, and their names, are in
@@ -385,7 +385,13 @@ and its opposite know the folders. Names are unique, and folders inside each oth
   both versions.
 - Git has one state per repository, in `Each<T>`. A job carries the number of the repository it was
   asked for, and its answer goes there, whichever is shown by then. Two folders of one repository
-  share one.
+  share one. The lists of changes have all of them; the one that is "shown" is only what commands
+  without a place of their own are about, and follows the file in front or the row that is selected.
+- Folders are not sessions. In the app `Workspace::go_to_folder` decides: a worktree
+  (`Workspace::is_tree`, by its `.git` file) gets a session or a window, anything else is added to the open
+  ones. A new session has a worktree in each repository (`in_new_trees`: all of them or none).
+- The changes of all repositories in one diff (`git::diff_of`) call files as the list of files does;
+  `DiffView::places` says where they are.
 - Trust, language servers, project tasks and notes are looked up per folder. Agents get the
   other trusted folders by `--add-dir`, and are told files relative to where they run
   (`Places::mention`).

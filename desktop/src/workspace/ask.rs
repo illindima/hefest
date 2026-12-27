@@ -157,6 +157,20 @@ impl Workspace {
         self.show_picker(picker, window, cx);
     }
 
+    /// The same with the choice at `at` selected.
+    pub fn open_picker_at(
+        &mut self,
+        at: usize,
+        placeholder: impl Into<SharedString>,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = self.theme;
+        let picker = cx.new(|cx| Picker::new(placeholder, source, theme, cx).at(at));
+        self.show_picker(picker, window, cx);
+    }
+
     /// Asks for a line of text, starting with `text` and `select`ing part of it.
     #[allow(clippy::too_many_arguments)]
     pub fn ask_text(
@@ -295,7 +309,22 @@ impl Workspace {
         }
     }
 
-    pub fn open_menu(&mut self, at: Point<Pixels>, choices: Vec<Choice>, cx: &mut Context<Self>) {
+    pub fn open_menu(
+        &mut self,
+        at: Point<Pixels>,
+        mut choices: Vec<Choice>,
+        cx: &mut Context<Self>,
+    ) {
+        // Asked about one of several repositories: it is done to that one.
+        if !self.git.is_shown() {
+            let id = self.git.id();
+            for choice in &mut choices {
+                let run = choice.run.clone();
+                choice.run = std::rc::Rc::new(move |w, window, cx| {
+                    w.at_repo(id, |w| run(w, window, cx));
+                });
+            }
+        }
         self.menu = Some((at, choices));
         cx.notify();
     }

@@ -94,7 +94,7 @@ impl Workspace {
             items.push(item.on_click(cx.listener(move |this, _, window, cx| {
                 this.press_section(s, window, cx);
             })));
-            // The search is a window of its own. What was kept of one is in the panel.
+            // The search is a tab in a pane. What was kept of one is in the panel.
             let kept = self.side_shown() && self.section == Section::Search;
             if s == Section::Search && (kept || !self.search.found.is_empty()) {
                 let item = self.rail_item("pin-big", "Kept results", (None, ""), kept, None);

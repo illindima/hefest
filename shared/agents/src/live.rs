@@ -333,6 +333,18 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    /// A program that another test starts holds every lock of this process until it runs, also
+    /// one that was just let go.
+    fn soon(is_so: impl Fn() -> bool) -> bool {
+        (0..200).any(|_| {
+            let done = is_so();
+            if !done {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done
+        })
+    }
+
     #[test]
     fn only_running_agents_are_listed_and_what_is_left_is_cleared() {
         let dir = tempfile::tempdir().unwrap();
@@ -345,10 +357,10 @@ mod tests {
         );
         let _lock = pretend(&keepers.folder(&live), "claude", "claude 1");
         drop(pretend(&keepers.folder(&dead), "claude", "claude 2"));
-        assert!(keepers.is_live(&live) && !keepers.is_live(&dead));
+        assert!(keepers.is_live(&live) && soon(|| !keepers.is_live(&dead)));
         assert!(!keepers.is_live("../x") && !keepers.is_live(""));
         let ids = |k: &Keepers| k.list().into_iter().map(|l| l.0).collect::<Vec<_>>();
-        assert_eq!(ids(&keepers), [live.as_str()]);
+        assert!(soon(|| ids(&keepers) == [live.as_str()]));
         // Not at once: it could be starting.
         assert!(keepers.folder(&new).exists() && keepers.folder(&dead).exists());
         // A folder's time cannot be set this way on Windows.
@@ -360,7 +372,8 @@ mod tests {
             let f = File::open(keepers.folder(id)).unwrap();
             f.set_modified(old).unwrap();
         }
-        assert_eq!(ids(&keepers), [live.as_str()]);
-        assert!(!keepers.folder(&new).exists() && !keepers.folder(&dead).exists());
+        assert!(soon(|| ids(&keepers) == [live.as_str()]));
+        let gone = |id: &str| !keepers.folder(id).exists();
+        assert!(gone(&new) && gone(&dead));
     }
 }

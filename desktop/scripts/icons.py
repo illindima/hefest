@@ -223,6 +223,7 @@ ICONS = {
         p.line(small(p, "M2 3H3", "M1 3H4")),
     ),
     "comment": lambda p: p.shape([(-7, -6), (7, -6), (7, 4), (-1, 4, 0.5), (-4, 7, 0.5), (-4, 4, 0.5), (-7, 4)]),
+    "window": lambda p: (p.path("M-7 -6H7V-2H-7Z", fill=True, faint=True), p.box(-7, -6, 7, 6, 2), p.line("M-7 -2H7")),
     "copy": lambda p: (p.box(-3, -3, 6, 6, 1.5, True), p.line("M3 -6H-6V3")),
     "edit": lambda p: p.path("M3 -6L6 -3L-3 6H-6V3Z", 1.1, soft=True),
     "eye": lambda p: (p.curve("M-7 0Q-4 -6 0 -6Q4 -6 7 0Q4 6 0 6Q-4 6 -7 0Z"), p.dot(0, 0)),

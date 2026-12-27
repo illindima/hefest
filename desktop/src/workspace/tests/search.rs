@@ -94,17 +94,27 @@ fn a_search_goes_on_in_a_tab_of_its_own(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_rail_opens_the_large_search(cx: &mut TestAppContext) {
+fn the_rail_opens_a_search_in_a_pane(cx: &mut TestAppContext) {
     let (view, _) = edited("rail", cx);
     let mut cx = window(cx);
     with_menu(&view, &mut cx);
     let at = cx.debug_bounds("rail-search").unwrap().center();
     cx.simulate_click(at, gpui::Modifiers::default());
     cx.run_until_parked();
-    view.read_with(&cx, |w, _| {
-        assert!(w.search.popup.is_some());
-        assert_ne!(w.section, crate::frame::side::Section::Search);
-    });
+    let open = |cx: &VisualTestContext| {
+        view.read_with(cx, |w, cx| {
+            use crate::frame::side::Section;
+            assert!(w.search.popup.is_none() && w.section != Section::Search);
+            assert!(matches!(w.current(), Some(crate::panes::Item::Search(_))));
+            assert!(w.section_state(Section::Search, cx).0);
+            w.search_tabs().len()
+        })
+    };
+    assert_eq!(open(&cx), 1);
+    // Clicked again, or from a file, it is still that one.
+    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(open(&cx), 1);
     // What was kept of a search has a button of its own.
     assert!(cx.debug_bounds("rail-kept results").is_none());
     view.update(&mut cx, |w, cx| {

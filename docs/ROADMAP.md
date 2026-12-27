@@ -425,6 +425,17 @@ Open: the server is not set up yet; the Mac's build at Codemagic; the voice mode
 Open: specs have been tried with a stand-in agent, not yet with the real ones; changing a task has been tried
 against servers that answer as the trackers' documentation says, not against real accounts.
 
+## 0.14.0: repositories side by side, and room for the whole crew (2026-12-27) ✅
+- [x] The app's modes have names that say how one works: Solo, Parallel and Crew (before: Simple, Shelf, Agents).
+  Settings with the old names still work
+- [x] Several repositories are there together, with nothing to switch: a folder one opens comes to the open ones in
+  every mode, source control lists all repositories below each other, and the agents' result is about all of them
+- [x] A session is a worktree, never a folder. With several repositories open one chooses which of them get one
+- [x] The search icon opens a search in a pane; a card lists up to ten agents; Arrange takes the terminal, too;
+      the result stays beside any number of agents
+- [x] Search looks in all open folders or in those one chooses, and lists what it found folder by folder
+- [x] Agents have colors whatever `NO_COLOR` and `FORCE_COLOR` say (reported from Windows; not yet seen there)
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

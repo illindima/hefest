@@ -25,7 +25,7 @@ use crate::base::theme::Theme;
 use crate::base::ui::{button, icon, icon_label, tip, tool_button};
 use crate::panes::{Item, is_main};
 use crate::search::popup::{Preview, preview_row};
-use crate::search::{Row, Search, Toggle, row, toggles};
+use crate::search::{Row, Search, Toggle, folders, row, toggles};
 use crate::workspace::Workspace;
 
 /// From here on the file is beside the list, not below it.
@@ -53,6 +53,9 @@ pub struct Asked {
     /// Only this file.
     #[serde(default)]
     pub file: Option<PathBuf>,
+    /// Only in these of several folders.
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 impl Asked {
@@ -64,6 +67,7 @@ impl Asked {
             words: s.words,
             regex: s.regex,
             file: s.file.clone(),
+            folders: s.only.clone(),
         }
     }
 }
@@ -112,6 +116,7 @@ impl SearchTab {
         search.words = asked.words;
         search.regex = asked.regex;
         search.file = asked.file;
+        search.only = asked.folders;
         search.input.update(cx, |i, cx| {
             i.larger = 2.;
             // An empty one would look again, for nothing.
@@ -192,7 +197,8 @@ impl SearchTab {
     fn found(&mut self, hits: Vec<Hit>, cx: &mut Context<Self>) {
         // Files come in any order: what is selected stays selected.
         let chosen = self.seek.clone().or_else(|| {
-            let hit = self.search.hit().filter(|_| self.search.selected > 1)?;
+            let moved = self.search.selected > self.search.first();
+            let hit = self.search.hit().filter(|_| moved)?;
             Some((hit.rel.clone(), hit.line))
         });
         self.search.put(hits);
@@ -200,7 +206,7 @@ impl SearchTab {
             let s = &self.search;
             s.rows.iter().position(|r| match *r {
                 Row::Hit(f, h) => s.found[f].0 == rel && s.found[f].1[h].line == line,
-                Row::File(_) => false,
+                Row::File(_) | Row::Folder(_) => false,
             })
         });
         if let Some(at) = at {
@@ -262,18 +268,6 @@ impl SearchTab {
         if let Some(hit) = self.search.near().cloned() {
             cx.emit(SearchEvent::Open { hit, beside });
         }
-        cx.notify();
-    }
-
-    fn fold(&mut self, f: usize, cx: &mut Context<Self>) {
-        // What was drawn may be gone: a new search has begun.
-        let Some(rel) = self.search.found.get(f).map(|f| f.0.clone()) else {
-            return;
-        };
-        if !self.search.closed.remove(&rel) {
-            self.search.closed.insert(rel);
-        }
-        self.search.lay_out();
         cx.notify();
     }
 
@@ -343,6 +337,10 @@ impl SearchTab {
                 window.focus(&to, cx);
             }
             "m" if alt => window.focus(&mask, cx),
+            "p" if alt => {
+                let next = self.search.next_folder();
+                self.look_in(next, false, cx);
+            }
             key if alt && Toggle::of(key).is_some() => {
                 if let Some(which) = Toggle::of(key) {
                     self.turn(which, cx);
@@ -368,6 +366,11 @@ impl SearchTab {
         };
         self.select(to, cx);
         cx.stop_propagation();
+    }
+
+    fn look_in(&mut self, folder: Option<String>, more: bool, cx: &mut Context<Self>) {
+        self.search.look_in(folder, more);
+        self.soon(cx);
     }
 
     fn turn(&mut self, which: Toggle, cx: &mut Context<Self>) {
@@ -463,14 +466,15 @@ impl SearchTab {
             .pt(px(12.))
             .pb(px(8.))
             .child(fields)
+            .children(folders(s, t, Self::look_in, cx))
             .when(says || any, |d| d.child(line))
     }
 
     fn draw_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let file = match self.search.rows.get(i) {
-            Some(Row::File(f)) => Some(*f),
-            Some(Row::Hit(..)) => None,
+        let folds = match self.search.rows.get(i) {
+            Some(Row::File(_) | Row::Folder(_)) => true,
+            Some(Row::Hit(..)) => false,
             None => return div().into_any_element(),
         };
         let off = div()
@@ -495,15 +499,16 @@ impl SearchTab {
             .group("hit")
             .child(off)
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                match (file, e.click_count()) {
-                    (Some(f), 1) => {
+                match (folds, e.click_count()) {
+                    (true, 1) => {
                         this.search.selected = i;
                         this.look(cx);
-                        this.fold(f, cx);
+                        this.search.fold(i);
+                        cx.notify();
                     }
-                    (Some(_), _) => {}
-                    (None, 1) => this.select(i, cx),
-                    (None, _) => this.open(i, false, cx),
+                    (true, _) => {}
+                    (false, 1) => this.select(i, cx),
+                    (false, _) => this.open(i, false, cx),
                 }
             }));
         div().w_full().px_2().child(line).into_any_element()
@@ -589,7 +594,12 @@ impl SearchTab {
     fn draw_blank(&self, cx: &App) -> Div {
         let t = self.theme;
         let asked = !self.search.input.read(cx).text().is_empty();
+        let some = !self.search.only.is_empty();
         let (title, about) = match asked {
+            true if some => (
+                "Nothing in this folder",
+                "The others were not searched. ⌥P goes on to the next, and then to all of them.",
+            ),
             true => (
                 "Nothing here",
                 "Try fewer letters, another file mask, or turn off “Match case” and “Whole words”.",
@@ -797,7 +807,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<SearchTab> {
         let theme = self.theme;
-        let view = cx.new(|cx| SearchTab::new(asked, theme, cx));
+        let places = self.index.places().clone();
+        let view = cx.new(|cx| {
+            let mut tab = SearchTab::new(asked, theme, cx);
+            tab.search.folders = places.names();
+            tab
+        });
         let events = cx.subscribe_in(&view, window, Self::on_search_tab);
         self.subscriptions.push(events);
         self.add(Item::Search(view.clone()), pane, window, cx);
@@ -913,6 +928,7 @@ impl Workspace {
     pub fn search_tabs_again(&mut self, all: bool, cx: &mut Context<Self>) {
         for view in self.search_tabs() {
             view.update(cx, |v, cx| {
+                v.search.know(self.index.places());
                 if (all || v.waits) && v.search.title.is_none() {
                     v.soon(cx);
                 }

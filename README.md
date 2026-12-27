@@ -60,8 +60,8 @@ mistake. Hefest is built for that, not for writing code by vibes:
 |---|---|
 | ![A diff in the window: the old file beside the new one, with the changed words marked](docs/images/app-diff.png) | ![The same diff in the terminal](docs/images/tui-review.png) |
 | Review what changed, word by word | The same review in the terminal |
-| ![The Simple mode: files, the editor and an agent side by side](docs/images/app-simple.png) | ![Search over every file, with the file around the selected line](docs/images/app-search.png) |
-| Simple mode: files, editor and agents, and nothing else | Search in every file as you type |
+| ![The Solo mode: files, the editor and an agent side by side](docs/images/app-solo.png) | ![Search over every file, with the file around the selected line](docs/images/app-search.png) |
+| Solo mode: files, editor and agents, and nothing else | Search in every file as you type |
 
 The project in these pictures is a demo, and its agents are scripted stand-ins: a real Claude Code
 or Copilot CLI shows its own full interface in the same place.
@@ -259,7 +259,8 @@ switch to it. `ui.tabs: compact` (or a window under 20 rows) gives the one-line 
 - **Find in Files** (`ctrl+shift+f`, or `ctrl+f` again in the find bar): a popup that
   searches while you type, starting with the selection or the word under the cursor.
   Toggles for match case, whole word and regex; a **file mask** (`tab`: `*.rs, src/**,
-  !*.lock`); scope **In Project** or **This File** (`alt+p` / `alt+f`, or click). Results
+  !*.lock`); scope **In Project** or **This File** (`alt+p` / `alt+f`, or click). With
+  [several folders](#several-folders-at-once) open, `alt+p` goes through them, one at a time. Results
   show the line with the matches highlighted and the file and line on the right; below them
   a syntax-highlighted preview of the selected match. `enter` opens it, `ctrl+enter` keeps
   the results in the Find window (`search.window` in the palette).
@@ -355,16 +356,26 @@ or a test) is not asked about. To have no language servers at all, set `lsp.enab
 ### Several folders at once
 
 A change often touches more than one repository. Open them together: `hefest web api`, `hefest ui
-web api`, or **Workplace: add a folder…** in the palette (in the app also in the menu of the
-project's name). The first folder is the main one: its `.hefest.yaml` and its saved tabs are used.
-The others come along each time you open it, until you take one out.
+web api`, or **Workplace: add a folder…** in the palette. In the app, whatever folder or repository you
+open while one is open comes to it: with `⌘O`, by dropping it on the window, from the recent ones, or
+from the worktrees of another repository. Nothing has to be switched, in any mode. For a project
+of its own, open a new window first. The first folder is the main one: its `.hefest.yaml` and its saved
+tabs are used. The others come along each time you open it, until you take one out.
 
 - The file tree shows each folder, and paths begin with its name: `web/src/cart.ts`.
 - Go to file, Find in Files, usages, definitions, problems and running or testing projects cover all
   of them. Every folder has its own language servers.
-- **Git stays separate.** Source control has a tab for each repository with its number of changes
-  (`[` and `]` in the terminal version). Branch, history, blame and commits are those of the
-  repository shown, which follows the file you are in.
+- **Search in all of them or in some.** Find in Files has a button for each folder: click one to look only
+  there, or go on to the next with `⌥P` (`alt+p` in the terminal version). In the app `⌘` and a click adds
+  another, and a search in a tab or the side panel lists what it found folder by folder.
+- **Git stays separate, and all of it is in sight.** Source control lists every repository, one below the
+  other, each with its branch, its changes and a commit message of its own. A click on a name folds it. In
+  the terminal version keys are for the repository the cursor is in, and `[` and `]` jump between them.
+  Commands from the palette, such as history, are about the one of the file you are in.
+- **A session has those you choose.** In the app, **New session** (`⌥⌘K`) lists the repositories, all of them
+  chosen, above the agents: `↩` or a click on one leaves it out. Each of the others gets a worktree on a
+  branch of one name, and they open together. A session is for a worktree; folders are never
+  sessions. What the agents made is one result, across all repositories, and Accept stages it in each.
 - Agents start in the main folder. Claude Code and Copilot may read and change the others too, if you
   trust them.
 - Trust is asked for each folder. Notes are read from the brains of all, and a new one goes to
@@ -565,12 +576,12 @@ see at a glance which one is working, which is done and which is waiting for you
 In the app, `⌥⌘P` or the button with four squares arranges what is open in columns, rows, a grid, or one large
 pane with the rest beside it. It also starts 1 to 6 agents, each in a pane of its own. Drag a tab, or a pane by the
 dots before its tabs: a light shows where it will land. Drag the edges between panes to size them, and
-click one twice to even them out. The terminal is a pane like the others: put it on any side. The side panel (files,
+click one twice to even them out. The terminal is a pane like the others: it is arranged with them, and you can put it on any side. The side panel (files,
 changes, worktrees, tasks, agents, notes) is always on the left. `⌘J` and `⌘B` hide them and bring them back. In the terminal version the palette has the same: "Pane: arrange all…".
 
 #### Specs
 
-For work you want to agree on before anything is built. In the app, **New spec** (a button in the Agents mode, "Specs:
+For work you want to agree on before anything is built. In the app, **New spec** (a button in the Crew mode, "Specs:
 New…" in the palette in all three) asks what it is about. An agent reads your code and writes one page: what is done when,
 what is left out, and what it has to ask you. The page opens beside its terminal.
 
@@ -671,11 +682,12 @@ date:
 - **Repositories** you open join the list by themselves; **Add repository** (`+`) adds others. One
   you have not trusted is only looked at: to change it, open it and trust it first.
 
-In the app's Shelf and Agents modes each worktree can be a session: a card below your work, and a click switches the
+In the app's Parallel and Crew modes each worktree can be a session: a card below your work, and a click switches the
 window to its files, panes, terminals and agents while the others go on. **New session** (`⌥⌘K`) asks what
-it is for and makes the worktree. In Simple mode a worktree opens in a window of its own.
+it is for and makes the worktree, or one in each of [several repositories](#several-folders-at-once). In Solo
+mode a worktree opens in a window of its own.
 
-Several agents can also work on one task in one worktree. The app's **Agents** mode is made for that: each has its
+Several agents can also work on one task in one worktree. The app's **Crew** mode is made for that: each has its
 terminal in a pane of its own, and beside them is their result, with what you asked, the tests, and which agent
 changed which file ([more](desktop/README.md#the-window)).
 
@@ -840,10 +852,11 @@ hefest --startup-probe     # prints time to first frame
 HEFEST_LOG=debug hefest     # logs go to a file, never to the terminal
 ```
 
-**Agents without colors?** Claude Code draws none when `NO_COLOR` is set, or `FORCE_COLOR` is `0`;
-Hefest says so when the first agent starts. On Windows, look with `echo $env:NO_COLOR` and
-`echo $env:FORCE_COLOR` in PowerShell, remove the variable from your environment variables, and
-start Hefest from a new terminal.
+**Agents without colors?** Claude Code draws none when `NO_COLOR` is set, or `FORCE_COLOR` is `0`. Hefest
+starts agents without these variables, so they have colors whatever is set on the computer. An agent
+that was running before an update keeps what it was started with: close it and start it again. In a plain
+terminal your variables count: look with `echo $env:NO_COLOR` in PowerShell. Before 2.1.143, Claude Code
+also followed `NO_COLOR` in the `env` of its own `settings.json`.
 
 ### Setup
 

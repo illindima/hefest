@@ -287,17 +287,26 @@ impl Workspace {
         })
     }
 
-    /// Where files and diffs open: the pane last used for them, never on top of an agent.
+    /// Where files and diffs open: the pane last used for them, never on top of an agent, and on
+    /// top of what the agents made only if there is no room beside it.
     pub fn main_pane(&mut self) -> PaneId {
+        let result = self.result_pane().filter(|_| self.lays_agents());
         for id in [self.focused, self.last_main] {
-            if id != DOCK && self.groups.contains_key(&id) && !self.only_agents(id) {
+            if id != DOCK
+                && Some(id) != result
+                && self.groups.contains_key(&id)
+                && !self.only_agents(id)
+            {
                 return id;
             }
         }
         let leaves = self.tree.leaves();
-        let files = |id: &PaneId| is_main(*id) && !self.only_agents(*id);
+        let files = |id: &PaneId| is_main(*id) && Some(*id) != result && !self.only_agents(*id);
         if let Some(id) = leaves.into_iter().find(files) {
             return id;
+        }
+        if let Some(result) = result {
+            return self.beside_result(result);
         }
         let id = self.new_pane();
         self.keeping_side(|w| w.tree.wrap(id, Axis::Horizontal, 0.55, true));
@@ -537,10 +546,10 @@ impl Workspace {
         (width / f32::from(self.area.size.width).max(1.)).min(0.5)
     }
 
-    /// Takes the shells and the panel out, to arrange the others: `put_aside` ends it.
-    pub fn set_aside(&mut self) -> Vec<(PaneId, Place)> {
+    /// Takes the panel, or the shells, too, out to arrange the others: `put_aside` ends it.
+    pub fn set_aside(&mut self, which: &[PaneId]) -> Vec<(PaneId, Place)> {
         let mut out = Vec::new();
-        for id in [SIDE, DOCK] {
+        for id in which.iter().copied() {
             if let Some(place) = self.tree.place_of(id) {
                 self.tree.remove(id);
                 out.push((id, place));
@@ -567,14 +576,16 @@ impl Workspace {
         let by = |a: Pixels, b: Pixels| f32::from(b).max(100.) / f32::from(a).max(100.);
         let wide = by(before.width, self.area.size.width);
         let high = by(before.height, self.area.size.height);
-        for id in [SIDE, DOCK] {
-            self.tree.keep_size(id, wide, high);
-        }
-        for place in [&mut self.side_place, &mut self.dock_place]
-            .into_iter()
-            .flatten()
-        {
+        self.tree.keep_size(SIDE, wide, high);
+        if let Some(place) = &mut self.side_place {
             place.keep_size(wide, high);
+        }
+        // Arranged with the others, the shells grow as they do.
+        if !self.dock_even {
+            self.tree.keep_size(DOCK, wide, high);
+            if let Some(place) = &mut self.dock_place {
+                place.keep_size(wide, high);
+            }
         }
     }
 

@@ -99,13 +99,6 @@ impl Who<'_> {
         }
     }
 
-    pub fn works(&self) -> bool {
-        match self {
-            Who::Here(a) => a.info.status == AgentStatus::Working,
-            Who::Behind(b) => b.status == Some(AgentStatus::Working),
-        }
-    }
-
     pub fn done(&self) -> bool {
         matches!(self, Who::Here(a) if a.info.status == AgentStatus::Done && !a.info.seen)
     }

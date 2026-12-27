@@ -27,6 +27,7 @@ pub struct Spawn {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    /// Variables it gets. One that is empty is taken away from those it would have had.
     pub env: Vec<(String, String)>,
 }
 
@@ -266,7 +267,10 @@ impl Terminal {
             }
         }
         for (k, v) in &spawn.env {
-            cmd.env(k, v);
+            match v.is_empty() {
+                true => cmd.env_remove(k),
+                false => cmd.env(k, v),
+            }
         }
         let mut child = pty
             .slave
@@ -579,7 +583,7 @@ pub fn detached(cols: usize, rows: usize) -> (Term<Listener>, Events) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    #[cfg(unix)]
+    use alacritty_terminal::vte::ansi::Color;
     use std::time::{Duration, Instant};
 
     #[cfg(unix)]
@@ -598,7 +602,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn wait_for(t: &Terminal, what: &str, done: impl Fn(&Terminal) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done(t) {
@@ -666,6 +669,39 @@ mod tests {
             *events.lock().unwrap(),
             vec![TermEvent::Title("my title".into())]
         );
+    }
+
+    /// Also through Windows' console, which writes them anew.
+    #[test]
+    fn a_program_shows_its_colors_and_does_not_get_what_is_taken_away() {
+        let red = "\x1b[38;2;9;8;7mred\x1b[0m";
+        let (program, args, taken) = if cfg!(windows) {
+            let script = format!("echo {red}& if not defined USERPROFILE echo none");
+            ("cmd", vec!["/D".into(), "/C".into(), script], "USERPROFILE")
+        } else {
+            let script = format!("printf '{red} %s%s' ${{HOME-no}} ${{NO_COLOR-ne}}");
+            ("/bin/sh", vec!["-c".into(), script], "HOME")
+        };
+        let without = [taken, "NO_COLOR"].map(|k| (k.to_string(), String::new()));
+        let spawn = Spawn {
+            name: "colors".into(),
+            program: hefest_sys::shells::which(program).unwrap(),
+            args,
+            cwd: std::env::temp_dir(),
+            env: without.to_vec(),
+        };
+        let t = Terminal::spawn(spawn, 60, 10, Arc::new(|| {})).unwrap();
+        wait_for(&t, "both", |t| {
+            let text = t.screen_text();
+            text.contains("red") && text.contains("none")
+        });
+        let term = t.emulator();
+        let term = term.lock();
+        let first = term.grid().display_iter().find(|c| c.c == 'r').unwrap();
+        let Color::Spec(rgb) = first.fg else {
+            panic!("{:?}", first.fg)
+        };
+        assert_eq!((rgb.r, rgb.g, rgb.b), (9, 8, 7));
     }
 
     #[cfg(unix)]

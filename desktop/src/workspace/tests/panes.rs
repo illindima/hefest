@@ -238,12 +238,11 @@ fn the_terminal_goes_where_it_is_put(cx: &mut TestAppContext) {
         assert_eq!((of(&w.tree), w.focused), (of(&before), DOCK));
     });
     view.update_in(&mut cx, |w, window, cx| {
-        // Files never open on top of it, and arranging leaves it alone.
+        // Files never open on top of it, and arranged with the others it keeps its side.
         assert_ne!(w.main_pane(), DOCK);
         w.arrange(hefest_core::Arrange::Rows, 2, window, cx);
         assert_eq!(panes(w)[0], DOCK);
         // The last other pane stays when all in it is closed.
-        w.arrange(hefest_core::Arrange::Columns, 1, window, cx);
         let main = w.main_leaf();
         w.focus_pane(main, window, cx);
         w.close_pane(window, cx);
@@ -528,4 +527,68 @@ fn a_theme_is_seen_before_it_is_chosen(cx: &mut TestAppContext) {
     cx.dispatch_action(ChooseTheme);
     cx.simulate_keystrokes("down");
     assert_eq!(now(cx).0, ThemeName::CatppuccinLatte);
+}
+
+#[gpui::test]
+fn the_terminal_is_arranged_with_the_rest(cx: &mut TestAppContext) {
+    use hefest_core::Arrange;
+    let (view, mut cx) = four_tabs("arranged", cx);
+    let cx = &mut cx;
+    view.update_in(cx, no_shell);
+    cx.run_until_parked();
+    let shares = |cx: &VisualTestContext| {
+        view.read_with(cx, |w, _| {
+            let mut tree = w.tree.clone();
+            tree.remove(SIDE);
+            let all = tree.rects(hefest_core::Rect::new(0, 0, 1200, 1200));
+            all.into_iter()
+                .map(|(id, r)| (id == DOCK, r.width, r.height))
+                .collect::<Vec<_>>()
+        })
+    };
+    let arrange = |how, n, cx: &mut VisualTestContext| {
+        view.update_in(cx, |w, window, cx| w.arrange(how, n, window, cx));
+        cx.run_until_parked();
+    };
+    let near = |a: u16, b: u16| a.abs_diff(b) < 8;
+    // One of three, as wide and as high as the others.
+    arrange(Arrange::Columns, 3, cx);
+    let all = shares(cx);
+    assert_eq!(
+        all.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [false, false, true]
+    );
+    assert!(
+        all.iter().all(|s| near(s.1, 400) && near(s.2, 1200)),
+        "{all:?}"
+    );
+    // Nothing was put on top of it, and nothing is lost.
+    view.read_with(cx, |w, _| {
+        assert_eq!(w.groups[&DOCK].items.len(), 1);
+        assert_eq!(w.items().count(), 5);
+    });
+    // They stay even in a window of another size.
+    cx.simulate_resize(gpui::size(px(2200.), px(1300.)));
+    cx.run_until_parked();
+    let all = shares(cx);
+    assert!(all.iter().all(|s| near(s.1, 400)), "{all:?}");
+    // Below the other one.
+    arrange(Arrange::Rows, 2, cx);
+    let all = shares(cx);
+    assert!(all[1].0 && all.iter().all(|s| near(s.2, 600)), "{all:?}");
+    // In a single pane it is a tab. The next terminal has the place for them again.
+    arrange(Arrange::Columns, 1, cx);
+    view.read_with(cx, |w, _| {
+        assert!(!w.dock_shown() && w.groups[&DOCK].items.is_empty());
+        assert_eq!((w.main_panes(), w.items().count()), (1, 5));
+    });
+    view.update_in(cx, no_shell);
+    cx.run_until_parked();
+    view.read_with(cx, |w, _| assert!(w.dock_shown() && w.focused == DOCK));
+    // Hidden, it is left alone.
+    cx.dispatch_action(ToggleTerminal);
+    arrange(Arrange::Columns, 2, cx);
+    view.read_with(cx, |w, _| {
+        assert!(!w.dock_shown() && w.groups[&DOCK].items.len() == 1);
+    });
 }

@@ -8,6 +8,7 @@ mod who;
 
 use who::{Aim, Card, To, Who};
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,21 @@ use crate::workspace::Workspace;
 use crate::workspace::picker::Choice;
 use hefest_sys::now;
 
+/// So many agents have a place on their card. The menu has those beyond.
+const SHOWN: usize = 10;
+
+/// How high the row of an agent is, where there are several.
+const ROW: f32 = 19.;
+
+/// The rows of a card with so many agents: two each have one of their own, more share them.
+fn rows(agents: usize) -> usize {
+    match agents {
+        0 | 1 => 0,
+        2 => 2,
+        n => n.min(SHOWN).div_ceil(2),
+    }
+}
+
 /// How narrow a card gets before the shelf scrolls, and how wide.
 const LEAST: f32 = 264.;
 /// How wide a hint is at least.
@@ -41,6 +57,8 @@ const SPACE: f32 = 10.;
 pub struct Shelf {
     /// Only names, in one row.
     pub low: bool,
+    /// How many rows the card with the most agents has.
+    rows: Cell<usize>,
 }
 
 /// What you will look at later: who waited, and since when. News from it is something else.
@@ -173,10 +191,20 @@ impl Workspace {
         self.theme.size.head
     }
 
+    /// The same on all cards, so that their buttons are in one row. It follows how many agents there
+    /// are, never what they do: the panes above keep their size while those work.
+    fn card_words(&self) -> f32 {
+        (self.shelf.rows.get() as f32 * self.row_height()).max(2. * self.theme.size.line)
+    }
+
+    fn row_height(&self) -> f32 {
+        self.theme.size.line.max(ROW)
+    }
+
     fn card_height(&self) -> f32 {
         let s = self.theme.size;
-        // Its name, two lines, the buttons, and what is around them.
-        3. * s.line + s.button + 36.
+        // Its name, what is said, the buttons, and what is around them.
+        s.line + self.card_words() + s.button + 36.
     }
 
     pub fn shelf_height(&self) -> f32 {
@@ -190,6 +218,12 @@ impl Workspace {
 
     pub fn draw_with_shelf(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        {
+            let (sessions, behind) = (self.sessions(cx), crate::agents::others::background(cx));
+            let all = self.cards(&sessions, &behind, cx);
+            let most = all.iter().map(|c| rows(c.agents.len())).max();
+            self.shelf.rows.set(most.unwrap_or(0));
+        }
         let top = self
             .top(window, cx)
             .child(self.project_button(cx))
@@ -471,7 +505,7 @@ impl Workspace {
     }
 
     fn new_width(&self) -> f32 {
-        (self.theme.size.text * 17.).round()
+        (self.theme.size.text * 20.).round()
     }
 
     /// Where work begins: apart from the rest, or in the session that is in front.

@@ -22,8 +22,10 @@ impl Places {
         Self::new(root, Vec::new())
     }
 
-    /// Folders that lie in each other are left out: their files would be there twice.
+    /// Folders that lie in each other are left out: their files would be there twice. A worktree
+    /// beside others is called as its repository: they may all be on a branch of one name.
     pub fn new(main: PathBuf, others: Vec<PathBuf>) -> Self {
+        let several = !others.is_empty();
         let mut places: Vec<Place> = Vec::new();
         for path in std::iter::once(main).chain(others) {
             let inside = |p: &Place| path.starts_with(&p.path) || p.path.starts_with(&path);
@@ -35,6 +37,9 @@ impl Places {
                 name.map(|n| n.to_string_lossy().into_owned())
             };
             let own = name(Some(&path)).unwrap_or_else(|| "folder".into());
+            let of = name(path.parent());
+            let of = of.and_then(|p| Some(p.strip_suffix(".worktrees")?.to_string()));
+            let own = of.filter(|n| several && !n.is_empty()).unwrap_or(own);
             let taken = |n: &String| places.iter().any(|p| p.name.eq_ignore_ascii_case(n));
             // `api (shop)`, else `api 2`.
             let longer = name(path.parent()).map(|p| format!("{own} ({p})"));
@@ -123,6 +128,29 @@ impl Places {
     pub fn mention(&self, abs: &Path) -> String {
         let inner = to_rel(self.main(), abs);
         inner.unwrap_or_else(|| abs.display().to_string())
+    }
+
+    /// The names of the folders, if there are several.
+    pub fn names(&self) -> Vec<String> {
+        let all = self.0.iter().filter(|_| self.many());
+        all.map(|p| p.name.clone()).collect()
+    }
+
+    /// The folder to look in after this one: all of them (`None`), then each alone.
+    pub fn after(&self, name: Option<&str>) -> Option<String> {
+        let names = self.names();
+        let at = name.and_then(|n| names.iter().position(|p| p == n));
+        names.into_iter().nth(at.map_or(0, |i| i + 1))
+    }
+
+    /// Which of the folders in `names` one can look in alone. Empty: there is nothing to leave out.
+    pub fn some_of(&self, names: &[String]) -> Vec<&Place> {
+        let all = self.0.iter().filter(|p| names.contains(&p.name));
+        let some: Vec<_> = all.collect();
+        if some.len() == self.0.len() {
+            return Vec::new();
+        }
+        some
     }
 
     /// A path from when other folders were open, as it is called now.
@@ -314,6 +342,17 @@ mod tests {
         assert_eq!(two.show(Path::new(other)), other);
         assert_eq!(two.abs(other), Path::new(other));
         assert_eq!(two.renamed(&one, "src/a.ts").unwrap(), "web/src/a.ts");
+        assert_eq!((two.names().len(), one.names().len()), (2, 0));
+        assert_eq!(two.after(None).as_deref(), Some("web"));
+        assert_eq!(two.after(Some("web")).as_deref(), Some("api"));
+        assert_eq!((two.after(Some("api")), one.after(None)), (None, None));
+        let some = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            let some = two.some_of(&names).into_iter();
+            some.map(|p| p.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(some(&["api", "gone"]), ["api"]);
+        assert!(some(&["api", "web"]).is_empty() && some(&["gone"]).is_empty());
         assert_eq!(one.renamed(&two, "api/b"), None);
     }
 
@@ -322,6 +361,14 @@ mod tests {
         let more = ["/b/api", "/c/b/api", "/a/api/src", "/a", "/a/api"];
         let all = Places::new("/a/api".into(), more.map(PathBuf::from).to_vec());
         assert_eq!(all.title(), "api + api (b) + api 2");
+    }
+
+    #[test]
+    fn worktrees_beside_each_other_are_called_as_their_repositories() {
+        let [web, api] = ["/w/web.worktrees/cart", "/w/api.worktrees/cart"].map(PathBuf::from);
+        let two = Places::new(web.clone(), vec![api, "/w/docs".into()]);
+        assert_eq!(two.title(), "web + api + docs");
+        assert_eq!(Places::one(web).title(), "cart");
     }
 
     #[test]

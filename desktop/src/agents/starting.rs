@@ -47,6 +47,11 @@ impl Workspace {
             };
             return crate::workspace::sessions::open(folder, start, window, cx);
         }
+        // Another repository: its files are open here, too, while an agent works on them.
+        let own = self.index.places().of(&folder).is_some();
+        if self.root.is_some() && !own && folder.join(".git").exists() {
+            self.add_folder(&folder, window, cx);
+        }
         self.agents.program = program.into();
         let folder = Some(folder).filter(|f| self.root.as_ref() != Some(f));
         self.start_agent_with(program, ask, folder, window, cx);
@@ -146,11 +151,6 @@ impl Workspace {
                 self.warn(e, cx);
                 return;
             }
-        }
-        if self.agents.list.is_empty()
-            && let Some(note) = hefest_sys::caps::no_colors_note()
-        {
-            self.say(note, cx);
         }
         let spawn = Spawn {
             name: info.name.clone(),

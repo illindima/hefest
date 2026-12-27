@@ -61,6 +61,8 @@ enum Target {
     Word,
     Regex,
     Project,
+    /// One of the open folders.
+    Folder(usize),
     File,
     Query,
     Mask,
@@ -80,6 +82,8 @@ pub struct FindPopup {
     word: bool,
     regex: bool,
     in_file: bool,
+    /// Only in this one of several folders.
+    folder: Option<String>,
     /// A fixed list to choose from (several definitions): no editing, no re-search.
     fixed: bool,
     field: Field,
@@ -120,6 +124,7 @@ impl FindPopup {
             word: req.whole_word,
             regex: req.regex,
             in_file,
+            folder: None,
             fixed: false,
             field: Field::Query,
             hits: Vec::new(),
@@ -151,6 +156,7 @@ impl FindPopup {
             } else {
                 self.mask.clone()
             },
+            folders: self.folder.iter().cloned().collect(),
         }
     }
 
@@ -308,6 +314,24 @@ impl FindPopup {
         self.start()
     }
 
+    /// Looks in one of the folders alone, or in all of them.
+    fn look_in(&mut self, folder: Option<String>) -> FindOutcome {
+        if !self.in_file && self.folder == folder {
+            return FindOutcome::Continue;
+        }
+        (self.in_file, self.folder) = (false, folder);
+        self.start()
+    }
+
+    /// All folders, then each of them alone.
+    fn next_folder(&mut self) -> FindOutcome {
+        let next = match self.in_file {
+            true => self.folder.clone(),
+            false => self.places.after(self.folder.as_deref()),
+        };
+        self.look_in(next)
+    }
+
     /// A fixed list to pick from, such as the definitions of a name.
     pub fn with_results(title: String, places: Places, name: String, hits: Vec<Hit>) -> Self {
         let mut p = Self::new(
@@ -381,7 +405,7 @@ impl FindPopup {
                 self.regex = !self.regex;
                 return self.start();
             }
-            KeyCode::Char('p' | 'P') if alt => return self.toggle_scope(false),
+            KeyCode::Char('p' | 'P') if alt => return self.next_folder(),
             KeyCode::Char('f' | 'F') if alt => return self.toggle_scope(true),
             KeyCode::Char('u') if ctrl => {
                 self.field_mut().clear();
@@ -446,7 +470,11 @@ impl FindPopup {
                         self.regex = !self.regex;
                         self.start()
                     }
-                    Some(Target::Project) => self.toggle_scope(false),
+                    Some(Target::Project) => self.look_in(None),
+                    Some(Target::Folder(i)) => {
+                        let folder = self.places.names().into_iter().nth(i);
+                        self.look_in(folder)
+                    }
                     Some(Target::File) => self.toggle_scope(true),
                     Some(Target::Query) => {
                         self.field = Field::Query;
@@ -545,13 +573,20 @@ impl FindPopup {
             Some(t) => format!(" {t} "),
             None => " Find in Files ".into(),
         };
-        let mut scopes = vec![chip(!self.in_file, "In Project")];
-        if self.fixed {
-            scopes.clear();
-        } else if self.file.is_some() {
-            scopes.push(chip(self.in_file, "This File"));
+        let folders = self.places.names();
+        let everywhere = !self.in_file && self.folder.is_none();
+        let project = match folders.is_empty() {
+            true => "In Project",
+            false => "All Folders",
+        };
+        let mut scopes = vec![(chip(everywhere, project), Target::Project)];
+        scopes.extend(folders.iter().enumerate().map(|(i, name)| {
+            let on = !self.in_file && self.folder.as_ref() == Some(name);
+            (chip(on, name), Target::Folder(i))
+        }));
+        if self.file.is_some() {
+            scopes.push((chip(self.in_file, "This File"), Target::File));
         }
-        scopes.push(Span::raw(" "));
         let block = Block::bordered()
             .border_set(glyphs.border_focused)
             .border_style(Style::new().fg(theme.border_focused).bg(theme.popup_bg))
@@ -566,19 +601,19 @@ impl FindPopup {
         let inner = block.inner(area);
         block.render(area, buf);
         // Scope chips on the top border, right-aligned.
-        let scope_line = Line::from(scopes);
-        let sw = scope_line.width() as u16;
+        let wide = |all: &[(Span, Target)]| -> usize { all.iter().map(|s| s.0.width()).sum() };
+        if wide(&scopes) + 21 >= usize::from(area.width) {
+            // No room for all: what is on can still be seen, and changed with the keys.
+            scopes.retain(|(span, _)| span.style.bg == Some(theme.accent));
+        }
+        let sw = wide(&scopes) as u16 + 1;
         if sw + 20 < area.width && !self.fixed {
-            let r = Rect::new(area.right() - 1 - sw, area.y, sw, 1);
-            scope_line.render(r, buf);
-            let project_w = " In Project ".len() as u16;
-            self.targets
-                .push((Rect::new(r.x, r.y, project_w, 1), Target::Project));
-            if self.file.is_some() {
-                self.targets.push((
-                    Rect::new(r.x + project_w, r.y, " This File ".len() as u16, 1),
-                    Target::File,
-                ));
+            let mut x = area.right() - 1 - sw;
+            for (span, target) in scopes {
+                let r = Rect::new(x, area.y, span.width() as u16, 1);
+                x += r.width;
+                Line::from(span).render(r, buf);
+                self.targets.push((r, target));
             }
         }
 
@@ -954,6 +989,42 @@ mod tests {
         assert_eq!(s.scope, FindScope::File(PathBuf::from("/w/src/a.rs")));
         assert_eq!(s.query.mask, "", "the mask applies to the project only");
         assert_eq!(p.handle_key(Key::plain(KeyCode::Esc)), FindOutcome::Close);
+    }
+
+    #[test]
+    fn one_of_several_folders_can_be_searched_alone() {
+        let mut p = popup("fn");
+        p.places = Places::new("/w".into(), vec!["/api".into()]);
+        let mut press = |c| match p.handle_key(Key::new(KeyCode::Char(c), hefest_core::Mods::ALT)) {
+            FindOutcome::Search(s) => (s.query.folders, s.scope),
+            other => panic!("{other:?}"),
+        };
+        let only = |n: &str| (vec![n.to_string()], FindScope::Project);
+        assert_eq!(press('p'), only("w"));
+        assert_eq!(press('p'), only("api"));
+        assert!(matches!(press('f').1, FindScope::File(_)));
+        // Back to the folder it was in, then all of them.
+        assert_eq!(press('p'), only("api"));
+        assert_eq!(press('p'), (vec![], FindScope::Project));
+
+        let theme = Theme::new(hefest_core::config::ThemeName::Dark, true);
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        p.render(area, &mut buf, &theme, &Glyphs::unicode());
+        let top: String = (0..100).map(|x| buf[(x, 1)].symbol()).collect();
+        assert!(top.contains(" All Folders  w  api  This File "), "{top}");
+        let at = |t: Target| p.targets.iter().find(|x| x.1 == t).unwrap().0;
+        let r = at(Target::Folder(1));
+        let click = Mouse {
+            x: r.x,
+            y: r.y,
+            kind: MouseKind::Down(MouseButton::Left),
+            mods: hefest_core::Mods::default(),
+        };
+        let FindOutcome::Search(s) = p.handle_mouse(click, 1) else {
+            panic!("nothing asked")
+        };
+        assert_eq!(s.query.folders, ["api"]);
     }
 
     #[test]

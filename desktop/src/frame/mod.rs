@@ -23,14 +23,14 @@ impl Workspace {
     pub fn has_shelf(&self) -> bool {
         matches!(
             self.config.desktop.layout,
-            AppLayout::Shelf | AppLayout::Agents
+            AppLayout::Parallel | AppLayout::Crew
         )
     }
 
     pub fn draw_frame(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match self.config.desktop.layout {
-            AppLayout::Menu => self.draw_with_menu(window, cx),
-            AppLayout::Shelf | AppLayout::Agents => self.draw_with_shelf(window, cx),
+            AppLayout::Solo => self.draw_with_menu(window, cx),
+            AppLayout::Parallel | AppLayout::Crew => self.draw_with_shelf(window, cx),
         }
     }
 
@@ -45,9 +45,9 @@ impl Workspace {
     pub fn below_panes(&self) -> f32 {
         let status = self.theme.size.row;
         match self.config.desktop.layout {
-            AppLayout::Menu => status,
-            AppLayout::Shelf => status + self.shelf_height(),
-            AppLayout::Agents => status + self.shelf_height() + self.result_line(),
+            AppLayout::Solo => status,
+            AppLayout::Parallel => status + self.shelf_height(),
+            AppLayout::Crew => status + self.shelf_height() + self.result_line(),
         }
     }
 
@@ -153,8 +153,8 @@ impl Workspace {
 /// Small windows, in the menu and in the title bar.
 fn image(of: AppLayout) -> (&'static str, &'static str) {
     match of {
-        AppLayout::Menu => ("simple", "simple-big"),
-        AppLayout::Shelf => ("shelf", "shelf-big"),
-        AppLayout::Agents => ("panes", "panes-big"),
+        AppLayout::Solo => ("simple", "simple-big"),
+        AppLayout::Parallel => ("shelf", "shelf-big"),
+        AppLayout::Crew => ("panes", "panes-big"),
     }
 }

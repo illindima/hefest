@@ -47,7 +47,7 @@ fn the_layout_changes_and_everything_stays(cx: &mut TestAppContext) {
     });
     press("menu-1", cx);
     view.read_with(cx, |w, _| {
-        assert_eq!(w.config.desktop.layout, AppLayout::Shelf);
+        assert_eq!(w.config.desktop.layout, AppLayout::Parallel);
         assert!(w.menu.is_none());
     });
     assert!(cx.debug_bounds("shelf").is_some());
@@ -203,7 +203,7 @@ fn agents_of_other_sessions_answer_from_their_cards(cx: &mut TestAppContext) {
     assert_eq!(web.read_with(cx, |w, cx| w.sessions(cx).len()), 2);
     // A new look goes along.
     web.update_in(cx, |w, window, cx| {
-        let menu = hefest_core::config::desktop::AppLayout::Menu;
+        let menu = hefest_core::config::desktop::AppLayout::Solo;
         w.set_layout(menu, window, cx);
     });
     cx.simulate_keystrokes("cmd-alt-2");
@@ -270,7 +270,7 @@ fn the_menu_of_a_card_stays_on_it(cx: &mut TestAppContext) {
     let view = opened(dir.path(), &web, cx);
     std::fs::write(web.join("a.rs"), "fn changed() {}\n").unwrap();
     let cx = &mut window(cx);
-    for layout in AppLayout::ALL.into_iter().filter(|l| *l != AppLayout::Menu) {
+    for layout in AppLayout::ALL.into_iter().filter(|l| *l != AppLayout::Solo) {
         view.update_in(cx, |w, window, cx| w.set_layout(layout, window, cx));
         agent(AgentStatus::Done, &view, cx);
         agent(AgentStatus::Done, &view, cx);
@@ -282,4 +282,53 @@ fn the_menu_of_a_card_stays_on_it(cx: &mut TestAppContext) {
             assert!(menu.right() < card.right(), "{layout:?}, {wide} wide");
         }
     }
+}
+
+#[gpui::test]
+fn a_card_has_all_agents_to_click(cx: &mut TestAppContext) {
+    use hefest_core::config::desktop::AppLayout;
+    let dir = tempfile::tempdir().unwrap();
+    let [web, ..] = repos(dir.path());
+    let view = opened(dir.path(), &web, cx);
+    let cx = &mut window(cx);
+    cx.simulate_resize(gpui::size(px(1800.), px(1100.)));
+    view.update_in(cx, |w, window, cx| {
+        w.set_layout(AppLayout::Parallel, window, cx)
+    });
+    let high = |cx: &mut VisualTestContext| cx.debug_bounds("card-0").unwrap().size.height;
+    let line = |i: usize| -> &'static str { format!("line-{i}").leak() };
+    let mut before = px(0.);
+    for i in 0..12 {
+        agent(AgentStatus::Working, &view, cx);
+        let card = cx.debug_bounds("card-0").unwrap();
+        // Up to four need no more room than two.
+        match i {
+            1 => before = high(cx),
+            2..4 => assert_eq!(high(cx), before),
+            _ => {}
+        }
+        let shown = (0..=i).filter(|i| cx.debug_bounds(line(*i)).is_some());
+        let shown: Vec<usize> = shown.collect();
+        let want = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 9, 9][i];
+        assert_eq!(shown.len(), want, "of {}", i + 1);
+        for l in shown {
+            let at = cx.debug_bounds(line(l)).unwrap();
+            assert!(card.contains(&at.origin) && at.bottom() < card.bottom() - px(20.));
+        }
+        assert_eq!(cx.debug_bounds("card-beyond").is_some(), i > 9);
+    }
+    // Each leads to its agent, and keeps its place whatever it does.
+    let at = cx.debug_bounds(line(6)).unwrap();
+    press(line(6), cx);
+    let front = |cx: &VisualTestContext| {
+        view.read_with(cx, |w, _| match w.current() {
+            Some(Item::Terminal(v)) => w.agents.of(v).map(|a| a.id),
+            _ => None,
+        })
+    };
+    assert_eq!(front(cx), Some(6));
+    assert_eq!(cx.debug_bounds(line(6)).unwrap(), at);
+    // The rest are in the menu.
+    press("card-beyond", cx);
+    view.read_with(cx, |w, _| assert!(w.menu.is_some()));
 }

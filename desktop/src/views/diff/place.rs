@@ -290,8 +290,8 @@ impl DiffView {
         };
         let mut path = self.files[f].path.clone();
         // An agent that works elsewhere finds it, too.
-        if let DiffTarget::Tree(folder) = &self.target {
-            path = folder.join(&path).display().to_string();
+        if let Some(abs) = self.abs(&path) {
+            path = abs.display().to_string();
         }
         let (mut about, label) = match (lines(true), lines(false)) {
             (Some((a, b)), _) if a == b => (format!("@{path}#L{a}"), lines_label(a, b)),

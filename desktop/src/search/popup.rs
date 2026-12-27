@@ -264,7 +264,10 @@ impl Workspace {
                     self.turn_search(which, cx);
                 }
             }
-            "p" if m.alt && !m.platform && !m.control => self.only_here(false, cx),
+            "p" if m.alt && !m.platform && !m.control => {
+                let next = s.next_folder();
+                self.search_in(next, false, cx);
+            }
             "f" if m.alt && !m.platform && !m.control => self.only_here(true, cx),
             _ => return,
         }
@@ -322,6 +325,39 @@ impl Workspace {
         div().w_full().px_2().child(line).into_any_element()
     }
 
+    /// Each of several folders, and all of them.
+    fn folder_scopes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (s, t) = (&self.search, self.theme);
+        let several = !s.folders.is_empty();
+        let all = several.then_some(None).into_iter();
+        let all = all.chain(s.folders.iter().cloned().map(Some));
+        let one = |folder: Option<String>| {
+            let on = s.file.is_none()
+                && match &folder {
+                    None => s.only.is_empty(),
+                    Some(name) => s.only.contains(name),
+                };
+            let (text, about) = match &folder {
+                None => ("All folders".to_string(), "Every open folder".to_string()),
+                Some(name) => (
+                    name.clone(),
+                    keys(&format!("Only in {name}. With ⌘, in this one, too")),
+                ),
+            };
+            let called = format!("scope-{}", folder.as_deref().unwrap_or("all"));
+            let id = SharedString::from(called.clone());
+            scope(id, text, on, t)
+                .debug_selector(move || called)
+                .tooltip(tip(about, "⌥P", t))
+                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                    let more = e.modifiers().secondary(cx);
+                    this.search_in(folder.clone(), more, cx);
+                }))
+                .into_any_element()
+        };
+        all.map(one).collect()
+    }
+
     pub fn draw_find(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let s = &self.search;
@@ -331,20 +367,17 @@ impl Workspace {
         let only = s.file.is_some();
         let tabs = tab_strip(Tab::Text, t, cx, Self::find_tab);
         let scope = |id: &'static str, text: &'static str, keys, on: bool, only: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .h(px(24.))
-                .px_2()
-                .rounded(px(5.))
-                .text_color(if on { t.text } else { t.dim })
-                .when(on, |d| d.bg(t.active))
-                .when(!on, |d| d.hover(|d| d.bg(t.hover)))
+            scope(id, text, on, t)
                 .tooltip(tip(text, keys, t))
-                .child(text)
                 .on_click(cx.listener(move |this, _, _, cx| this.only_here(only, cx)))
         };
+        let whole = s
+            .folders
+            .is_empty()
+            .then(|| scope("all", "Whole folder", "⌥P", !only, false));
+        let here = p.here.is_some() || only;
+        let here = here.then(|| scope("here", "This file", "⌥F", only, true));
+        let scopes = self.folder_scopes(cx);
         let head = div()
             .flex()
             .flex_none()
@@ -361,7 +394,7 @@ impl Workspace {
                     .text_color(t.dim)
                     .child(s.summary(cx)),
             )
-            .when(p.here.is_some() || only, |d| {
+            .when(p.here.is_some() || only || !s.folders.is_empty(), |d| {
                 d.child(
                     div()
                         .flex()
@@ -372,8 +405,9 @@ impl Workspace {
                         .rounded_md()
                         .border_1()
                         .border_color(t.line)
-                        .child(scope("all", "Whole folder", "⌥P", !only, false))
-                        .child(scope("here", "This file", "⌥F", only, true)),
+                        .children(whole)
+                        .children(scopes)
+                        .children(here),
                 )
             })
             .child(
@@ -472,7 +506,7 @@ impl Workspace {
         .bg(t.plate)
         .font_family(t.size.mono)
         .text_size(px(t.size.small));
-        let hints = [
+        let mut hints = vec![
             ("↩", "open"),
             ("⌘↩", "open in a tab"),
             ("⌥↩", "keep in the side panel"),
@@ -480,6 +514,9 @@ impl Workspace {
             ("⌥M", "file mask"),
             ("⇥", "next tab"),
         ];
+        if !s.folders.is_empty() {
+            hints.insert(5, ("⌥P", "next folder"));
+        }
         let panel = popup(t)
             .key_context("Find")
             .capture_key_down(cx.listener(Self::find_key))
@@ -507,6 +544,10 @@ impl Workspace {
                         "Type to search the text of every file. The mask (⌥M) narrows it: *.rs, \
                          src/**, !*.lock"
                     }
+                    false if !s.only.is_empty() => {
+                        "Only some of the open folders were searched. ⌥P goes on to the next, and \
+                         then to all of them."
+                    }
                     false => "Case (⌥C), whole words (⌥W) and the mask (⌥M) can leave files out.",
                 };
                 d.child(div().px_4().py_3().text_color(t.dim).child(keys(hint)))
@@ -525,11 +566,37 @@ impl Workspace {
     }
 }
 
+/// One of the places to look in.
+fn scope(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<SharedString>,
+    on: bool,
+    t: Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(24.))
+        .px_2()
+        .rounded(px(5.))
+        .text_color(if on { t.text } else { t.dim })
+        .when(on, |d| d.bg(t.active))
+        .when(!on, |d| d.hover(|d| d.bg(t.hover)))
+        .child(text.into())
+}
+
 /// A line of the file around the selected hit, every match in it marked.
 pub fn preview_row(s: &Search, p: &Preview, i: usize, size: f32, t: Theme) -> AnyElement {
     let (f, h) = match s.rows.get(s.selected) {
         Some(Row::Hit(f, h)) => (*f, *h),
         Some(Row::File(f)) => (*f, 0),
+        Some(Row::Folder(_)) => {
+            let first = s.near().map(|h| &h.rel);
+            let at = s.found.iter().position(|f| Some(&f.0) == first);
+            (at.unwrap_or(usize::MAX), 0)
+        }
         None => (usize::MAX, 0),
     };
     let (Some(line), Some((_, hits))) = (p.lines.get(i), s.found.get(f)) else {

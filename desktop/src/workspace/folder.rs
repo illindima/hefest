@@ -3,14 +3,13 @@
 use super::*;
 
 impl Workspace {
-    /// Opens a folder in this window, or a file (with its folder, in an empty window).
+    /// Opens a folder in this window, or a file (with its folder, in an empty window). With one
+    /// open already, another folder comes to it, and a worktree gets a session.
     pub fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if path.is_dir() {
-            if self.root.is_some() && self.has_shelf() {
-                crate::workspace::sessions::open(path, |_, _, _| (), window, cx);
-            } else if self.root.is_some() {
-                crate::open_window(Some(path), cx);
+            if self.root.is_some() {
+                self.go_to_folder(path, window, cx);
             } else {
                 self.open_folder(path, true, window, cx);
             }

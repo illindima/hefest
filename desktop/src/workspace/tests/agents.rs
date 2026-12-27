@@ -242,7 +242,7 @@ fn each_agent_has_a_pane_and_their_result_one_too(cx: &mut TestAppContext) {
     let second = agent(AgentStatus::Done, &view, cx);
     assert_eq!(of(&first, cx), of(&second, cx));
     view.update_in(cx, |w, window, cx| {
-        w.set_layout(AppLayout::Agents, window, cx)
+        w.set_layout(AppLayout::Crew, window, cx)
     });
     cx.run_until_parked();
     assert_ne!(of(&first, cx), of(&second, cx));
@@ -254,7 +254,7 @@ fn each_agent_has_a_pane_and_their_result_one_too(cx: &mut TestAppContext) {
         assert!(!matches!(w.current(), Some(Item::Result(_))));
         assert_eq!(w.items().count(), 7);
     });
-    // From the fourth on they need the room.
+    // However many there are, it stays.
     let add = |cx: &mut VisualTestContext| {
         let item = agent(AgentStatus::Working, &view, cx);
         view.update_in(cx, |w, window, cx| w.fit_result(window, cx));
@@ -264,33 +264,47 @@ fn each_agent_has_a_pane_and_their_result_one_too(cx: &mut TestAppContext) {
     let third = add(cx);
     assert!(shown(cx));
     let fourth = add(cx);
-    assert!(!shown(cx) && cx.debug_bounds("result-line").is_some());
+    assert!(shown(cx) && cx.debug_bounds("result-line").is_none());
     let mut all = [&first, &second, &third, &fourth].map(|i| of(i, cx).0);
     all.sort_unstable();
     assert!(all.windows(2).all(|p| p[0] != p[1]), "{all:?}");
-    // Unless you want to see it; closed by hand it stays closed.
-    press("show-result", cx);
-    assert!(shown(cx));
     let fifth = add(cx);
     assert!(shown(cx));
+    // Not in a window where nobody else fits either.
+    cx.simulate_resize(gpui::size(px(1000.), px(600.)));
+    let sixth = add(cx);
+    assert!(shown(cx));
+    view.update_in(cx, |w, window, cx| w.remove(&sixth, window, cx));
+    cx.simulate_resize(gpui::size(px(2600.), px(1400.)));
+    // Nor behind an agent when there are fewer panes than that.
+    view.update_in(cx, |w, window, cx| {
+        w.arrange(hefest_core::Arrange::Grid, 4, window, cx);
+        assert_eq!(w.main_panes(), 4);
+    });
+    cx.run_until_parked();
+    assert!(shown(cx));
+    // Closed by hand it stays closed, and is a line.
     view.update_in(cx, |w, window, cx| {
         let result = Item::Result(w.together.view.clone().unwrap());
         w.close_items(vec![result], window, cx);
     });
     cx.run_until_parked();
+    assert!(cx.debug_bounds("result-line").is_some());
     for item in [fifth, fourth, third] {
         view.update_in(cx, |w, window, cx| w.remove(&item, window, cx));
         cx.run_until_parked();
     }
     assert!(!shown(cx));
-    // Without a wish it comes back as soon as there is room.
+    press("show-result", cx);
+    assert!(shown(cx));
+    // Without a wish it is there, too.
     view.update_in(cx, |w, window, cx| {
         w.together.wish = None;
         w.fit_result(window, cx);
     });
     cx.run_until_parked();
     let more = [add(cx), add(cx)];
-    assert!(!shown(cx));
+    assert!(shown(cx));
     for item in more {
         view.update_in(cx, |w, window, cx| w.remove(&item, window, cx));
         cx.run_until_parked();
@@ -314,7 +328,7 @@ fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContex
     let cx = &mut window(cx);
     cx.simulate_resize(gpui::size(px(1800.), px(1000.)));
     view.update_in(cx, |w, window, cx| {
-        w.set_layout(AppLayout::Agents, window, cx)
+        w.set_layout(AppLayout::Crew, window, cx)
     });
     for _ in 0..2 {
         agent(AgentStatus::Working, &view, cx);
@@ -408,7 +422,7 @@ fn the_shelf_s_hints_are_never_cut_off(cx: &mut TestAppContext) {
     use hefest_core::config::desktop::AppLayout;
     let (view, mut cx) = four_tabs("hints", cx);
     let cx = &mut cx;
-    for to in [AppLayout::Shelf, AppLayout::Agents] {
+    for to in [AppLayout::Parallel, AppLayout::Crew] {
         view.update_in(cx, |w, window, cx| w.set_layout(to, window, cx));
         for wide in [700., 900., 1000., 1080., 1200., 1440., 2400.] {
             cx.simulate_resize(gpui::size(px(wide), px(744.)));
@@ -433,7 +447,7 @@ fn agents_are_put_on_the_shelf_and_lifted_up(cx: &mut TestAppContext) {
         view.update_in(cx, |w, window, cx| w.set_layout(to, window, cx));
         cx.run_until_parked();
     };
-    lay(AppLayout::Shelf, cx);
+    lay(AppLayout::Parallel, cx);
     let item = agent(AgentStatus::Working, &view, cx);
     let of = |cx: &VisualTestContext| view.read_with(cx, |w, _| w.pane_of(&item));
     let count = |cx: &VisualTestContext| view.read_with(cx, |w, _| panes(w).len());
@@ -472,7 +486,7 @@ fn agents_are_put_on_the_shelf_and_lifted_up(cx: &mut TestAppContext) {
     drag(handle, shelf.center(), cx);
     assert_eq!(of(cx), Some(SHELF));
     // The frame without a shelf leaves none on it.
-    lay(AppLayout::Menu, cx);
+    lay(AppLayout::Solo, cx);
     assert!(of(cx).is_some_and(|p| p != SHELF));
     view.read_with(cx, |w, _| {
         assert!(!w.groups.contains_key(&SHELF) && w.items().count() == 5);
@@ -485,7 +499,7 @@ fn a_card_answers_and_can_wait_for_later(cx: &mut TestAppContext) {
     let (view, mut cx) = four_tabs("card", cx);
     let cx = &mut cx;
     view.update_in(cx, |w, window, cx| {
-        w.set_layout(AppLayout::Shelf, window, cx)
+        w.set_layout(AppLayout::Parallel, window, cx)
     });
     agent(AgentStatus::NeedsYou, &view, cx);
     let ask = |what: &str, cx: &mut VisualTestContext| {
@@ -529,5 +543,50 @@ fn a_comment_can_be_written_and_dropped(cx: &mut TestAppContext) {
         assert!(w.comment.is_none());
         let text = w.editor().unwrap().read(cx).doc().text().to_string();
         assert!(text.contains('z') && !text.contains("why"), "{text}");
+    });
+}
+
+#[gpui::test]
+fn a_search_and_files_open_beside_the_result(cx: &mut TestAppContext) {
+    use hefest_core::config::desktop::AppLayout;
+    let dir = tempfile::tempdir().unwrap();
+    let [web, ..] = repos(dir.path());
+    let view = opened(dir.path(), &web, cx);
+    let cx = &mut window(cx);
+    cx.simulate_resize(gpui::size(px(2600.), px(1400.)));
+    view.update_in(cx, |w, window, cx| {
+        w.set_layout(AppLayout::Crew, window, cx)
+    });
+    for _ in 0..4 {
+        agent(AgentStatus::Working, &view, cx);
+        view.update_in(cx, |w, window, cx| w.fit_result(window, cx));
+        cx.run_until_parked();
+    }
+    let at = view.read_with(cx, |w, _| (w.result_pane(), w.main_panes()));
+    press("rail-search", cx);
+    view.update_in(cx, |w, window, cx| {
+        assert!(matches!(w.current(), Some(Item::Search(_))) && w.result_shown());
+        assert_eq!((w.result_pane(), w.main_panes()), (at.0, at.1 + 1));
+        // A file goes there, too, also from the result itself.
+        let search = w.pane_of(&w.current().cloned().unwrap());
+        w.focus_pane(at.0.unwrap(), window, cx);
+        w.open_file(&web.join("a.rs"), window, cx);
+        assert_eq!(Some(w.focused), search);
+        assert_eq!(w.main_panes(), at.1 + 1);
+        // With them their pane goes.
+        let items = w.groups[&w.focused].items.clone();
+        assert_eq!(items.len(), 2);
+        for item in &items {
+            w.remove(item, window, cx);
+        }
+        assert_eq!(w.main_panes(), at.1);
+    });
+    // Too small to be shared, it has them as tabs.
+    cx.simulate_resize(gpui::size(px(1300.), px(800.)));
+    cx.run_until_parked();
+    press("rail-search", cx);
+    view.read_with(cx, |w, _| {
+        assert_eq!((Some(w.focused), w.main_panes()), at);
+        assert_eq!(w.groups[&w.focused].items.len(), 2);
     });
 }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use hefest_core::config::AgentsConfig;
 use hefest_core::model::agent::{self, AgentInfo, is_session_id};
-use hefest_sys::shells::which;
+use hefest_sys::{caps, shells::which};
 use hefest_term::Spawn;
 use serde_json::Value;
 
@@ -114,6 +114,9 @@ impl Start<'_> {
         let mut env = vec![("HEFEST_AGENT_PANE".to_string(), self.pane.to_string())];
         let own = hefest_sys::process::NOT_FROM_HERE.iter();
         env.extend(own.map(|(k, v)| (k.to_string(), v.to_string())));
+        // The terminal shows them. Set for other programs, or by whoever started Hefest, these
+        // would leave an agent black and white.
+        env.extend(caps::COLOR_VARS.map(|k| (k.to_string(), String::new())));
         let mut tell = |name: &str, path: &Path| {
             env.push((name.to_string(), path.display().to_string()));
         };
@@ -266,7 +269,11 @@ mod tests {
                 report: false,
                 pane: 1,
             };
-            let mut args = start.spawn().unwrap().args;
+            let spawn = start.spawn().unwrap();
+            // Whatever this computer says of colors, agents have them.
+            let empty = |k: &&str| spawn.env.contains(&(k.to_string(), String::new()));
+            assert!(["NO_COLOR", "FORCE_COLOR"].iter().all(empty));
+            let mut args = spawn.args;
             args.retain(|a| a.starts_with("--add-dir"));
             args
         };

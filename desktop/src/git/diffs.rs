@@ -2,17 +2,50 @@
 
 use std::path::PathBuf;
 
+use std::path::Path;
+
 use gpui::{Context, Entity, Window, prelude::*};
 use hefest_core::DiffTarget;
 use hefest_core::config::DiffConfig;
+use hefest_core::model::files::Places;
 use hefest_core::model::git::Side;
 use hefest_editor::review::ReviewFile;
-use hefest_git::{Repo, Version};
+use hefest_git::{GitError, Repo, TreeDiff, Version};
 
 use crate::panes::Item;
 use crate::views::diff::{Content, DiffEvent, DiffView, Land};
 use crate::views::log::{LogEvent, LogView, PAGE};
 use crate::workspace::Workspace;
+
+/// What a worktree changed; or all of `all`, in one, with the files as they are called there.
+pub fn diff_of(
+    folder: &Path,
+    all: Option<(Vec<PathBuf>, Places)>,
+) -> Result<Option<Result<TreeDiff, GitError>>, GitError> {
+    let Some((all, places)) = all else {
+        return Ok(Repo::discover_as(folder, false)?.map(|r| r.tree_diff()));
+    };
+    let (mut files, mut titles) = (Vec::new(), Vec::new());
+    for folder in all {
+        let Some(repo) = Repo::discover_as(&folder, false)? else {
+            continue;
+        };
+        let mut d = match repo.tree_diff() {
+            Ok(d) => d,
+            Err(e) => return Ok(Some(Err(e))),
+        };
+        let named = |path: &str| places.show(&repo.abs(path));
+        for f in &mut d.files {
+            (f.old_path, f.new_path) = (named(&f.old_path), named(&f.new_path));
+        }
+        files.append(&mut d.files);
+        if !titles.contains(&d.title) {
+            titles.push(d.title);
+        }
+    }
+    let title = titles.join("; ");
+    Ok((!titles.is_empty()).then_some(Ok(TreeDiff { title, files })))
+}
 
 impl Workspace {
     /// Shows a diff. Looking through files or commits reuses one tab.
@@ -145,12 +178,24 @@ impl Workspace {
         );
     }
 
+    /// The folders of all repositories, if this is where they are open together: what is said of
+    /// the main one is then said of all.
+    pub fn all_repos(&self, folder: &Path) -> Option<(Vec<PathBuf>, Places)> {
+        let several = self.root.as_deref() == Some(folder) && self.repos().count() > 1;
+        several.then(|| {
+            let all = self.repos().map(|(_, g)| g.folder.clone());
+            (all.collect(), self.index.places().clone())
+        })
+    }
+
     /// Of any worktree: it need not be in the repository that is open.
     fn load_tree_diff(&mut self, folder: PathBuf, view: Entity<DiffView>, cx: &mut Context<Self>) {
         let asked = DiffTarget::Tree(folder.clone());
+        let all = self.all_repos(&folder);
+        let places = all.as_ref().map(|(_, places)| places.clone());
         self.job(
             // Looking is all this does, for which nobody has to be trusted.
-            move || match Repo::discover_as(&folder, false).map(|r| r.map(|r| r.tree_diff())) {
+            move || match diff_of(&folder, all) {
                 Ok(Some(Ok(d))) if d.files.is_empty() => {
                     Content::Error(format!("{}: nothing has changed", d.title))
                 }
@@ -164,6 +209,7 @@ impl Workspace {
             move |_, content, _, cx| {
                 view.update(cx, |v, cx| {
                     if v.target == asked {
+                        v.places = places;
                         v.show(content, cx);
                     }
                 });
@@ -174,7 +220,11 @@ impl Workspace {
 
     /// These worktrees are not as they were: their diffs that are open follow.
     pub fn reload_tree_diffs(&mut self, changed: &[PathBuf], cx: &mut Context<Self>) {
-        let is_it = |t: &DiffTarget| matches!(t, DiffTarget::Tree(p) if changed.contains(p));
+        let one = |p: &PathBuf| match self.all_repos(p) {
+            Some((all, _)) => all.iter().any(|f| changed.contains(f)),
+            None => changed.contains(p),
+        };
+        let is_it = |t: &DiffTarget| matches!(t, DiffTarget::Tree(p) if one(p));
         let open: Vec<_> = self
             .items()
             .filter_map(|i| match i {
@@ -290,10 +340,7 @@ impl Workspace {
                 self.restyle_diffs(cx);
             }
             DiffEvent::Open(path, line) => {
-                let tree = match &view.read(cx).target {
-                    DiffTarget::Tree(folder) => Some(folder.join(path)),
-                    _ => None,
-                };
+                let tree = view.read(cx).abs(path);
                 if let Some(path) = tree.or_else(|| Some(self.git.repo.as_ref()?.abs(path))) {
                     self.push_nav(cx);
                     self.open_at(&path, *line, 0, window, cx);

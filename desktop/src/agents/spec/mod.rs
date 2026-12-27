@@ -127,24 +127,41 @@ impl Workspace {
             return self.begin_spec(text, None, true, cx);
         }
         let (here, apart) = (text.clone(), text.clone());
-        let choices = vec![
+        let roots = self.repo_folders();
+        let several = roots.len() > 1;
+        let mut choices = vec![
             Choice::new("file-text", "Here, beside the others", move |w, _, cx| {
                 w.begin_spec(here.clone(), None, true, cx);
             })
             .detail("An agent of its own, in the same files"),
             Choice::new("trees", "In a worktree of its own", move |w, _, cx| {
-                w.spec_apart(apart.clone(), cx);
+                w.spec_apart(apart.clone(), &[], cx);
             })
-            .detail("Nothing the others do can break it"),
+            .detail(match several {
+                true => "One in every repository. Nothing the others do can break it",
+                false => "Nothing the others do can break it",
+            }),
         ];
+        for root in roots.iter().filter(|_| several) {
+            let mut out = roots.clone();
+            out.retain(|r| r != root);
+            let place = self.index.places().of(root);
+            let name = place.map_or_else(|| root.display().to_string(), |p| p.name.clone());
+            let (text, title) = (text.clone(), format!("In a worktree of {name} alone"));
+            let only = Choice::new("trees", title, move |w, _, cx| {
+                w.spec_apart(text.clone(), &out, cx);
+            });
+            choices.push(only.detail("The other repositories have no part in it"));
+        }
         let ask = format!("“{}”", one_line(&text));
         self.open_picker(ask, Source::Choices(choices), window, cx);
     }
 
-    fn spec_apart(&mut self, text: String, cx: &mut Context<Self>) {
+    fn spec_apart(&mut self, text: String, out: &[PathBuf], cx: &mut Context<Self>) {
         let (from, program) = (self.home(), self.agents.program.clone());
         self.session_for(
             text,
+            out,
             move |w, text, _, cx| {
                 w.agents.program = program;
                 if let Err(e) = specs::carry(&from, &w.home()) {

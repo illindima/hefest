@@ -457,7 +457,9 @@ impl Workspace {
         if let Some(name) = &self.called {
             return name.clone();
         }
-        let branch = self.git.status.as_ref().map(|s| s.head.label());
+        // Of the main folder: it is not called otherwise because of the file in front.
+        let main = self.repos().next();
+        let branch = main.and_then(|(_, g)| Some(g.status.as_ref()?.head.label()));
         let branch = branch.filter(|_| self.linked);
         branch
             .or_else(|| self.project())
@@ -466,8 +468,7 @@ impl Workspace {
 
     /// It has opened its folder.
     pub fn session_opened(&mut self, root: &Path, window: &mut Window, cx: &mut App) {
-        // Only the folder of a worktree says elsewhere where its repository is.
-        self.linked = root.join(".git").is_file();
+        self.linked = hefest_git::is_linked(root);
         self.called = self.paths.as_ref().and_then(|p| read(p).names.remove(root));
         if !self.behind {
             opened(window, cx);
@@ -522,13 +523,13 @@ impl Workspace {
     }
 
     /// Whether work in this folder belongs into a session of its own: another worktree, or a
-    /// folder that is open in one already.
+    /// folder that is open in one already. Any other folder is opened here with the rest.
     pub fn is_apart(&self, folder: &Path, window: &Window, cx: &App) -> bool {
         let own = self.folders();
         if !self.has_shelf() || host(window).is_none() || own.iter().any(|f| f == folder) {
             return false;
         }
-        folder.join(".git").exists()
+        self.is_tree(folder)
             || !own.iter().any(|f| folder.starts_with(f))
                 && self
                     .beside(cx)
@@ -553,9 +554,19 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A branch and a worktree of its own, with an agent if one is wanted.
+    /// The folders of the open repositories, that of the main folder first.
+    pub fn repo_folders(&self) -> Vec<PathBuf> {
+        let main = self.repo_of(&self.home());
+        let mut all: Vec<_> = self.repos().map(|(id, g)| (id, g.folder.clone())).collect();
+        all.sort_by_key(|(id, _)| Some(*id) != main);
+        all.into_iter().map(|(_, folder)| folder).collect()
+    }
+
+    /// A branch and a worktree of its own, with an agent if one is wanted. With several
+    /// repositories open, in each of them.
     pub fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.git.repo.is_none() {
+        let repos = self.repos().count();
+        if repos == 0 {
             let what = match self.root {
                 Some(_) => "This folder is in no git repository. Open one that is, beside it",
                 None => "Open a folder first",
@@ -567,32 +578,88 @@ impl Workspace {
             "What is it for?",
             "",
             0..0,
-            "Such as: Discounts in the cart. It gets a branch and a worktree of its own, with its \
-             own files, panes, terminals and agents",
-            |this, text, window, cx| {
-                let make = |image, title: String, agent: Option<String>| {
-                    let text = text.clone();
-                    Choice::new(image, title, move |w, _, cx| {
-                        w.make_session(text.clone(), agent.clone(), cx);
-                    })
-                };
-                let all = this.programs().into_iter();
-                let mut choices: Vec<Choice> = all
-                    .map(|(name, image, title)| make(image, format!("With {title}"), Some(name)))
-                    .collect();
-                choices.push(make("folder", "Without an agent".into(), None));
-                let ask = format!("Session for “{text}”");
-                this.open_picker(ask, Source::Choices(choices), window, cx);
+            match repos {
+                1 => {
+                    "Such as: Discounts in the cart. It gets a branch and a worktree of its own, \
+                     with its own files, panes, terminals and agents"
+                }
+                _ => {
+                    "Such as: Discounts in the cart. It gets a branch and a worktree in each \
+                     repository you choose next, with its own panes, terminals and agents"
+                }
             },
+            |this, text, window, cx| this.ask_session(text, Vec::new(), None, window, cx),
             window,
             cx,
         );
     }
 
-    fn make_session(&mut self, text: String, agent: Option<String>, cx: &mut Context<Self>) {
+    /// Asks who works in a new session and, with several repositories, which of them get a
+    /// worktree: all but those that are `out`. `at`: the one that was just changed.
+    fn ask_session(
+        &mut self,
+        text: String,
+        out: Vec<PathBuf>,
+        at: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let make = |image, title: String, agent: Option<String>| {
+            let (text, out) = (text.clone(), out.clone());
+            Choice::new(image, title, move |w, _, cx| {
+                w.make_session(text.clone(), &out, agent.clone(), cx);
+            })
+        };
+        let mut choices = Vec::new();
+        let roots = self.repo_folders();
+        let left = roots.iter().filter(|r| !out.contains(r)).count();
+        for (i, root) in roots.iter().enumerate().filter(|_| roots.len() > 1) {
+            let on = !out.contains(root);
+            let mut other = out.clone();
+            match on {
+                true if left > 1 => other.push(root.clone()),
+                // One has to stay.
+                true => {}
+                false => other.retain(|r| r != root),
+            }
+            let place = self.index.places().of(root);
+            let name = place.map_or_else(|| root.display().to_string(), |p| p.name.clone());
+            let (image, about) = match on {
+                true if left == 1 => ("done", "Gets a worktree. One is needed"),
+                true => ("done", "Gets a worktree"),
+                false => ("todo", "Not in this session"),
+            };
+            let again = text.clone();
+            let turn = Choice::new(image, name, move |w, window, cx| {
+                w.ask_session(again.clone(), other.clone(), Some(i), window, cx);
+            });
+            choices.push(turn.detail(about));
+        }
+        let first = choices.len();
+        let all = self.programs().into_iter();
+        choices.extend(
+            all.map(|(name, image, title)| make(image, format!("With {title}"), Some(name))),
+        );
+        choices.push(make("folder", "Without an agent".into(), None));
+        let ask = match first {
+            0 => format!("Session for “{text}”"),
+            _ => format!("“{text}”: in which repositories, and who works there?"),
+        };
+        let at = at.unwrap_or(first);
+        self.open_picker_at(at, ask, Source::Choices(choices), window, cx);
+    }
+
+    fn make_session(
+        &mut self,
+        text: String,
+        out: &[PathBuf],
+        agent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let named = branch_of(&text) != text.trim();
         self.session_for(
             text,
+            out,
             move |w, text, window, cx| {
                 if let Some(agent) = agent {
                     // It reads what it is for; the user sends it.
@@ -605,9 +672,11 @@ impl Workspace {
     }
 
     /// A branch, a worktree and a session that are called after a text; `then` is done in it.
+    /// Repositories that are `out` have no part in it.
     pub fn session_for(
         &mut self,
         text: String,
+        out: &[PathBuf],
         then: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -617,22 +686,41 @@ impl Workspace {
         }
         let named = branch != text.trim();
         self.say(format!("Making a worktree for {branch}…"), cx);
-        let root = self.git.folder.clone();
-        self.in_new_tree(
-            &root,
-            branch,
-            named,
-            move |_, path, window, cx| {
-                let begin = move |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    if named {
-                        w.call_session(text.clone(), cx);
-                    }
-                    then(w, text, window, cx);
-                };
-                open(path, begin, window, cx);
-            },
-            cx,
-        );
+        let begin = move |path, others: Vec<PathBuf>, window: &mut Window, cx: &mut App| {
+            let begin = move |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                // They are kept with it already, unless nothing can be kept.
+                let here = w.folders();
+                for other in others.iter().filter(|f| !here.contains(f)) {
+                    w.add_folder(other, window, cx);
+                }
+                if named {
+                    w.call_session(text.clone(), cx);
+                }
+                then(w, text, window, cx);
+            };
+            open(path, begin, window, cx);
+        };
+        let mut roots = self.repo_folders();
+        roots.retain(|r| !out.contains(r));
+        let mut more = self.folders();
+        more.retain(|f| self.repo_of(f).is_none());
+        match roots.as_slice() {
+            [one] if more.is_empty() => self.in_new_tree(
+                one,
+                branch,
+                named,
+                |_, path, window, cx| begin(path, Vec::new(), window, cx),
+                cx,
+            ),
+            _ => self.in_new_trees(
+                roots,
+                more,
+                branch,
+                named,
+                |_, path, others, window, cx| begin(path, others, window, cx),
+                cx,
+            ),
+        }
     }
 
     /// The sessions of this window by name, in order; a click goes there.
@@ -673,6 +761,19 @@ impl Workspace {
             window,
             cx,
         );
+    }
+
+    /// The folder of another session is open here from now on, and that session ends, unless its
+    /// user keeps it for what is unsaved or at work there.
+    pub fn take_in(
+        &mut self,
+        view: &Entity<Workspace>,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_folder(&root, window, cx);
+        close(view.clone(), window, cx);
     }
 
     pub fn close_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {

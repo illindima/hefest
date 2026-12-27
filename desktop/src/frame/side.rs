@@ -34,7 +34,7 @@ impl Section {
     pub fn look(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Section::Files => ("folder-big", "Files", "⇧⌘E"),
-            Section::Search => ("search-big", "Search", "⇧⌘F"),
+            Section::Search => ("search-big", "Search", "⌥⇧⌘F"),
             Section::Git => ("changes-big", "Changes", "⌃⇧G"),
             Section::Trees => ("trees-big", "Worktrees", "⌥⌘W"),
             Section::Agents => ("agent-big", "Agents", "⇧⌘A"),
@@ -49,7 +49,7 @@ impl Workspace {
         self.show_side();
         self.section = section;
         self.tried(match section {
-            Section::Search => "FindInFiles",
+            Section::Search => "SearchInTab",
             Section::Brain => "ShowBrain",
             Section::Tasks => "ShowTasks",
             Section::Git => "ShowGit",

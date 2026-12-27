@@ -232,16 +232,29 @@ fn two_repositories_in_one_window(cx: &mut TestAppContext) {
         assert!(w.change_of("api/new.rs").is_none());
         assert!(w.change_of("web/new.rs").is_some());
     });
-    // Clicked: the other one is shown, with a message of its own.
-    let tab = cx.debug_bounds("repo-web").unwrap().center();
-    cx.simulate_click(tab, gpui::Modifiers::default());
-    view.read_with(cx, |w, _| {
-        assert_eq!(w.branch_label().as_deref(), Some("web"))
-    });
-    cx.run_until_parked();
-    // A question about one is still about it when another one is shown.
+    // Both are there, each with its branch, and nothing to switch. What is done in one is done
+    // to that one.
+    for there in ["repo-web", "branch-web", "repo-api", "branch-api"] {
+        assert!(cx.debug_bounds(there).is_some(), "{there}");
+    }
     let ids: Vec<u64> = view.read_with(cx, |w, _| w.repos().map(|r| r.0).collect());
     view.update_in(cx, |w, window, cx| {
+        assert_eq!(w.branches_label().as_deref(), Some("web, api"));
+        w.at_repo(ids[0], |w| w.commit(window, cx));
+        assert_eq!(w.branch_label().as_deref(), Some("api"), "still in front");
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Add web");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(git(&web, &["log", "-1", "--format=%s"]).trim(), "Add web");
+    assert_eq!(git(&api, &["log", "-1", "--format=%s"]).trim(), "Add main");
+    // Folded, only its name is left.
+    press("repo-web", cx);
+    view.read_with(cx, |w, _| assert!(w.git_folded(ids[0])));
+    // A question about one is still about it when another one is shown.
+    view.update_in(cx, |w, window, cx| {
+        w.show_repo(ids[0], cx);
         w.new_branch(window, cx);
         w.show_repo(ids[1], cx);
     });
@@ -307,4 +320,281 @@ fn a_change_and_who_wrote_it_are_of_its_repository(cx: &mut TestAppContext) {
     });
     assert!(api.join("a.rs").exists());
     assert!(workplaces::others(&list, &web).is_empty());
+}
+
+#[gpui::test]
+fn folders_are_open_together_and_only_worktrees_are_sessions(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cart, mut cx) = hosted(dir.path(), cx);
+    let cx = &mut cx;
+    let web = view.read_with(cx, |w, _| w.root.clone().unwrap());
+    let [api, docs] = ["api", "docs"].map(|n| web.with_file_name(n));
+    // Another repository, and a folder that is none: here, with this one, in any layout.
+    for path in [&api, &docs] {
+        view.update_in(cx, |w, window, cx| w.open(path, window, cx));
+        cx.run_until_parked();
+        if cx.has_pending_prompt() {
+            cx.simulate_prompt_answer("Trust");
+        }
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |w, cx| {
+        assert_eq!(w.folders(), [web.clone(), api.clone(), docs.clone()]);
+        assert_eq!((labels(w).len(), w.sessions(cx).len()), (2, 1));
+        assert!(!w.is_tree(&docs) && w.is_tree(&cart));
+    });
+    assert_eq!(cx.windows().len(), 1);
+    view.update_in(cx, |w, _, cx| {
+        w.trusts.say(&web, true).unwrap();
+        w.find_repo_of(&web, cx);
+    });
+    cx.run_until_parked();
+    // The same again changes nothing.
+    view.update_in(cx, |w, window, cx| w.open(&api, window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |w, _| w.folders().len()), 3);
+    // A session has a worktree in each, all of them open together.
+    view.update(cx, |w, cx| {
+        w.session_for("Warm coffee".into(), &[], |_, _, _, _| (), cx)
+    });
+    let tree = |of: &str| {
+        let trees = web.with_file_name(format!("{of}.worktrees"));
+        trees.join("warm-coffee")
+    };
+    wait_for(&view, "the session", cx, &|_, cx| {
+        crate::workspace::sessions::all(cx).len() == 2
+    });
+    while cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Trust");
+        cx.run_until_parked();
+    }
+    cx.run_until_parked();
+    let other = in_front(cx);
+    other.read_with(cx, |w, cx| {
+        assert_eq!(w.folders(), [tree("web"), tree("api"), docs.clone()]);
+        assert_eq!(labels(w), ["warm-coffee", "warm-coffee"]);
+        assert_eq!(w.branches_label().as_deref(), Some("warm-coffee"));
+        // Not both by the name of the branch.
+        let called: Vec<_> = w.repos().map(|(_, g)| w.repo_name(g)).collect();
+        assert_eq!(called, ["web", "api"]);
+        assert_eq!(w.index.places().title(), "web + api + docs");
+        assert!(w.linked && w.sessions(cx).len() == 2);
+    });
+    // One that cannot be made in the second leaves none in the first.
+    std::fs::create_dir_all(web.with_file_name("api.worktrees").join("tea")).unwrap();
+    view.update(cx, |w, cx| {
+        w.session_for("tea".into(), &[], |_, _, _, _| (), cx)
+    });
+    cx.run_until_parked();
+    assert!(!web.with_file_name("web.worktrees").join("tea").exists());
+    assert_eq!(git(&web, &["branch", "--list", "tea"]), "");
+}
+
+#[gpui::test]
+fn the_changes_of_all_repositories_are_one_result(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [web, api, _] = repos(dir.path());
+    let list = workplaces::file(&dir.path().join("data"));
+    workplaces::keep(&list, &web, std::slice::from_ref(&api)).unwrap();
+    let view = opened(dir.path(), &web, cx);
+    let cx = &mut window(cx);
+    cx.simulate_resize(gpui::size(px(1800.), px(1000.)));
+    view.update_in(cx, |w, window, cx| {
+        for folder in [&web, &api] {
+            w.trusts.say(folder, true).unwrap();
+            w.find_repo_of(folder, cx);
+        }
+        w.set_layout(hefest_core::config::desktop::AppLayout::Crew, window, cx);
+    });
+    agent(AgentStatus::Done, &view, cx);
+    let told = dir.path().join("told");
+    view.update_in(cx, |w, window, cx| {
+        w.config.agents.notify = false;
+        w.agents.pretend_reports(0, told.clone());
+        w.open_result(window, cx);
+    });
+    let edited = api.join("new.rs");
+    report(
+        &told,
+        &[
+            serde_json::json!({"hook_event_name": "PostToolUse", "edits": [[edited, 1, 0]], "at": 2}),
+        ],
+    );
+    view.update_in(cx, |w, window, cx| w.look_at_agents(window, cx));
+    wait_for(&view, "what git says", cx, &|w, _| {
+        w.together.facts.files.len() == 2
+    });
+    view.read_with(cx, |w, cx| {
+        let files = w.together.facts.files.iter();
+        let files: Vec<_> = files.map(|f| (f.path.as_str(), f.by.len())).collect();
+        assert_eq!(files, [("web/new.rs", 0), ("api/new.rs", 1)]);
+        let diff = w.together.view.as_ref().unwrap().read(cx).diff.read(cx);
+        assert_eq!(diff.abs("api/new.rs"), Some(edited.clone()));
+        assert_eq!(diff.shown_files(), ["web/new.rs", "api/new.rs"]);
+    });
+    // Accepted: staged in each.
+    press("result-accept", cx);
+    if cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Accept");
+    }
+    cx.run_until_parked();
+    for repo in [&web, &api] {
+        assert_eq!(
+            git(repo, &["diff", "--cached", "--name-only"]).trim(),
+            "new.rs"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_folder_that_was_a_session_comes_to_the_others(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, _, mut cx) = hosted(dir.path(), cx);
+    let cx = &mut cx;
+    let web = view.read_with(cx, |w, _| w.root.clone().unwrap());
+    let api = web.with_file_name("api");
+    // As an older version kept it.
+    let there = api.clone();
+    cx.update(|window, cx| {
+        crate::workspace::sessions::open(there, |_, _, _| (), window, cx);
+    });
+    cx.run_until_parked();
+    let other = in_front(cx);
+    assert!(other != view && other.read_with(cx, |w, _| !w.linked));
+    other.update(cx, |w, cx| w.go_to_session(0, cx));
+    cx.run_until_parked();
+    assert_eq!(in_front(cx), view);
+    view.update_in(cx, |w, window, cx| {
+        w.take_in(&other, api.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    while cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Trust");
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |w, cx| {
+        assert_eq!(w.folders(), [web.clone(), api.clone()]);
+        assert_eq!(w.sessions(cx).len(), 1);
+    });
+}
+
+/// `web` and `api` open together, one session each folder of its own in `dir`.
+fn both(dir: &Path, cx: &mut TestAppContext) -> (Entity<Workspace>, [PathBuf; 2]) {
+    let [web, api, _] = repos(dir);
+    let list = workplaces::file(&dir.join("data"));
+    workplaces::keep(&list, &web, std::slice::from_ref(&api)).unwrap();
+    let view = opened(dir, &web, cx);
+    (view, [web, api])
+}
+
+#[gpui::test]
+fn a_search_keeps_the_folders_apart(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, _) = both(dir.path(), cx);
+    let cx = &mut window(cx);
+    cx.simulate_resize(gpui::size(px(1800.), px(1000.)));
+    let found = |cx: &mut VisualTestContext| {
+        settle_search(cx);
+        view.read_with(cx, |w, _| {
+            let mut rels: Vec<_> = w.search.found.iter().map(|f| f.0.clone()).collect();
+            rels.sort();
+            rels
+        })
+    };
+    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_input("fn");
+    let all = ["api/a.rs", "api/new.rs", "web/a.rs", "web/new.rs"];
+    assert_eq!(found(cx), all);
+    // A click looks in one alone, the key goes on to the next, and then to all again.
+    press("scope-web", cx);
+    assert_eq!(found(cx), all[2..]);
+    cx.simulate_keystrokes("alt-p");
+    assert_eq!(found(cx), all[..2]);
+    cx.simulate_keystrokes("alt-p");
+    assert_eq!(found(cx), all);
+    cx.simulate_keystrokes("alt-p cmd-enter");
+    settle_search(cx);
+    // The tab goes on in that folder. Its results are below the folders they are in.
+    let tab = view.read_with(cx, |w, _| w.search_tabs().remove(0));
+    let rows = |cx: &mut VisualTestContext| {
+        settle_search(cx);
+        tab.read_with(cx, |v, _| {
+            let s = &v.search;
+            let folder = |r: &Row| match r {
+                Row::Folder(p) => Some(s.folders[*p].clone()),
+                _ => None,
+            };
+            (
+                s.rows.iter().filter_map(folder).collect::<Vec<_>>(),
+                s.rows.len(),
+            )
+        })
+    };
+    use crate::search::Row;
+    assert_eq!(rows(cx), (vec!["web".to_string()], 5));
+    press("look-in-all", cx);
+    let names = vec!["web".to_string(), "api".to_string()];
+    assert_eq!(rows(cx), (names.clone(), 10));
+    // A folder folds with all that is in it, and goes from the list with it.
+    press("found-0", cx);
+    assert_eq!(rows(cx), (names, 6));
+    tab.update(cx, |v, _| {
+        assert_eq!(v.search.near().unwrap().rel.split('/').next(), Some("web"));
+        v.search.take_off(0);
+    });
+    assert_eq!(rows(cx), (vec!["api".to_string()], 5));
+    // Taken out, it is not asked for any more.
+    press("look-in-api", cx);
+    let api = view.read_with(cx, |w, _| w.folders()[1].clone());
+    view.update_in(cx, |w, window, cx| w.remove_folder(&api, window, cx));
+    settle_search(cx);
+    tab.read_with(cx, |v, _| {
+        assert!(v.search.folders.is_empty() && v.search.only.is_empty());
+        assert_eq!(v.search.rows.len(), 4);
+    });
+}
+
+#[gpui::test]
+fn a_new_session_takes_the_repositories_one_chooses(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, _, mut cx) = hosted(dir.path(), cx);
+    let cx = &mut cx;
+    let web = view.read_with(cx, |w, _| w.root.clone().unwrap());
+    let api = web.with_file_name("api");
+    view.update_in(cx, |w, window, cx| {
+        for folder in [&web, &api] {
+            w.trusts.say(folder, true).unwrap();
+        }
+        w.add_folder(&api, window, cx);
+        w.find_repo_of(&web, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |w, window, cx| w.new_session(window, cx));
+    cx.simulate_input("Only the api");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |w, cx| {
+            let picker = w.picker.as_ref().unwrap().0.read(cx);
+            picker.titles()[..2].to_vec()
+        })
+    };
+    assert_eq!(shown(cx), ["web", "api"]);
+    // Who works there is chosen at first. Two up is the first repository: it stays out.
+    cx.simulate_keystrokes("up up enter");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), ["web", "api"]);
+    // The last one cannot be left out, too. Then without an agent, which is the last row.
+    cx.simulate_keystrokes("down enter up up enter");
+    wait_for(&view, "the session", cx, &|_, cx| {
+        crate::workspace::sessions::all(cx).len() == 2
+    });
+    cx.run_until_parked();
+    let tree = |of: &str| {
+        web.with_file_name(format!("{of}.worktrees"))
+            .join("only-the-api")
+    };
+    in_front(cx).read_with(cx, |w, _| assert_eq!(w.folders(), [tree("api")]));
+    assert!(!tree("web").exists());
+    assert_eq!(git(&web, &["branch", "--list", "only-the-api"]), "");
 }

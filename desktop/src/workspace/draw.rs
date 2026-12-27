@@ -21,8 +21,9 @@ impl Workspace {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: true,
-            multiple: false,
-            prompt: Some("Open".into()),
+            // With one open, more of them come to it.
+            multiple: self.root.is_some(),
+            prompt: Some(if self.root.is_some() { "Add" } else { "Open" }.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {

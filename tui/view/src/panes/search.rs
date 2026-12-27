@@ -21,6 +21,8 @@ pub struct SearchPane {
     whole_word: bool,
     /// File mask carried over from the Find in Files popup.
     mask: String,
+    /// Only in these of several folders.
+    folders: Vec<String>,
     in_results: bool,
     places: Option<Places>,
     hits: Vec<Hit>,
@@ -50,6 +52,7 @@ impl SearchPane {
             case_sensitive: self.case_sensitive,
             whole_word: self.whole_word,
             mask: self.mask.clone(),
+            folders: self.folders.clone(),
         }
     }
 
@@ -73,6 +76,11 @@ impl SearchPane {
                     Some(true) => Some(false),
                     Some(false) => None,
                 }
+            }
+            KeyCode::Char('p') if key.mods.alt => {
+                let now = self.folders.first().map(String::as_str);
+                let next = self.places.as_ref().and_then(|p| p.after(now));
+                self.folders = next.into_iter().collect();
             }
             KeyCode::Char('u') if key.mods.ctrl => self.query.clear(),
             KeyCode::Char(c) if !key.mods.ctrl && !key.mods.alt => self.query.push(c),
@@ -167,14 +175,35 @@ impl Pane for SearchPane {
         let input_w = input.width() as u16;
         self.input_area = Rect::new(area.x, area.y, area.width, 1);
         input.render(self.input_area, buf);
-        let flags = Line::from(vec![
+        let some = self.places.as_ref().map(|p| p.some_of(&self.folders));
+        let some = some.unwrap_or_default();
+        let several = self.places.as_ref().is_some_and(Places::many);
+        let names: Vec<&str> = some.iter().map(|p| p.name.as_str()).collect();
+        let mut flags = vec![
             flag(self.regex, ".*"),
             Span::raw(" "),
             flag(self.case_sensitive == Some(true), "Aa"),
             Span::raw(" "),
             flag(self.whole_word, "W"),
             Span::styled(" alt+r alt+c alt+w", t.dimmed()),
-        ]);
+        ];
+        if several {
+            let (text, style) = match names.is_empty() {
+                true => ("all folders".into(), Style::new().fg(t.dim)),
+                false => {
+                    let on = Style::new().fg(t.badge_fg).bg(t.accent);
+                    (format!("in {}", names.join(", ")), on)
+                }
+            };
+            flags.splice(
+                0..0,
+                [
+                    Span::styled(text, style),
+                    Span::styled(" alt+p  ", t.dimmed()),
+                ],
+            );
+        }
+        let flags = Line::from(flags);
         if area.width > input_w + flags.width() as u16 + 2 {
             flags
                 .right_aligned()
@@ -294,6 +323,7 @@ impl Pane for SearchPane {
                 self.case_sensitive = query.case_sensitive;
                 self.whole_word = query.whole_word;
                 self.mask = query.mask;
+                self.folders = query.folders;
                 self.hits = hits;
                 self.selected = 0;
                 self.scroll = 0;
@@ -368,6 +398,23 @@ mod tests {
             col: 0,
             text: "x".into(),
             ranges: vec![0..1],
+        }
+    }
+
+    #[test]
+    fn one_folder_can_be_searched_alone() {
+        let mut p = SearchPane::new();
+        let two = Places::new("/web".into(), vec!["/api".into()]);
+        let index = hefest_core::model::files::FileIndex::of(two);
+        p.on_message(PaneMsg::Index(std::sync::Arc::new(index)));
+        p.handle_paste("fn");
+        for want in [vec!["web"], vec!["api"], vec![]] {
+            p.handle_key(Key::new(KeyCode::Char('p'), hefest_core::Mods::ALT));
+            let asked = p.handle_key(Key::plain(KeyCode::Enter));
+            let PaneOutcome::Request(Request::Search(q)) = asked else {
+                panic!("nothing asked")
+            };
+            assert_eq!(q.folders, want);
         }
     }
 

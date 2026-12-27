@@ -281,7 +281,11 @@ impl Workspace {
             BoardEvent::Diff(path, file) => {
                 self.open_diff(DiffTarget::Tree(path.clone()), window, cx);
                 if let (Some(Item::Diff(d)), Some(file)) = (self.current().cloned(), file) {
-                    d.update(cx, |d, cx| d.go_to_file(file, cx));
+                    let file = match self.all_repos(path) {
+                        Some((_, places)) => places.show(&path.join(file)),
+                        None => file.clone(),
+                    };
+                    d.update(cx, |d, cx| d.go_to_file(&file, cx));
                 }
             }
             BoardEvent::Open(path) => self.go_to_folder(path.clone(), window, cx),

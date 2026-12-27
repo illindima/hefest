@@ -9,22 +9,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{Context, Entity, Pixels, Point, Window, prelude::*};
 use hefest_agents::checks::{self, Checks, Outcome};
 use hefest_agents::together::{self, Did, Tested, Verdict, Went};
+use hefest_core::model::files::Places;
 use hefest_core::{AgentStatus, Axis, DiffTarget, PaneId};
 use hefest_editor::review::ReviewFile;
-use hefest_git::{Repo, TreeDiff};
+use hefest_git::TreeDiff;
 
 use crate::agents::Agent;
 use crate::base::ui::{program_icon, program_name};
 use crate::frame::side::Section;
+use crate::git::diff_of;
 use crate::panes::Item;
 use crate::views::diff::Content;
 use crate::views::result::*;
 use crate::workspace::Workspace;
 use crate::workspace::picker::Choice;
 use hefest_sys::now;
-/// From so many agents on the result is one line, and they have the window.
-const MANY: usize = 4;
-/// A window less wide has no room for it beside them.
+/// In a window less wide it does not open by itself: it has no room beside them.
 const WIDE: f32 = 1180.;
 /// The part of the width that is left to the agents.
 const AGENTS: f32 = 0.64;
@@ -36,9 +36,9 @@ pub struct Together {
     pub facts: Facts,
     /// Whether the user wants to see it. `None`: as it fits.
     pub wish: Option<bool>,
-    /// How many agents have room beside it, if it had to give way to one more.
-    pub crowded: Option<usize>,
     changes: Option<TreeDiff>,
+    /// If they are of several repositories: what their files are called.
+    places: Option<Places>,
     command: Option<String>,
     /// While what was open comes back.
     pub hold: bool,
@@ -143,7 +143,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// In the layout for agents it is beside them as long as they are few; else it is a line.
+    /// In the layout for agents it is beside them, however many they are; closed, it is a line.
     pub fn fit_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agents = self.team().len();
         self.together.fitted = agents;
@@ -153,40 +153,29 @@ impl Workspace {
         if agents == 0 {
             self.together.wish = None;
         }
-        self.together.crowded.take_if(|n| agents <= *n);
-        let wide = f32::from(window.viewport_size().width) >= WIDE;
-        // A spec has that place.
-        let few = (1..MANY).contains(&agents)
-            && self.together.crowded.is_none()
-            && self.spec_pane().is_none();
-        let fits = few && wide;
         let open = self.result_pane().is_some();
+        // Once there it stays.
+        let room = open || f32::from(window.viewport_size().width) >= WIDE;
+        // A spec has that place.
+        let fits = agents > 0 && room && self.spec_pane().is_none();
         match self.together.wish.unwrap_or(fits) {
             true if !open && agents > 0 => {
                 let pane = self.pane_for_result();
                 self.add_result(pane, window, cx);
                 self.look_at_changes(cx);
             }
-            false if self.fold_result() => {
-                // There is room for those that had to share.
-                self.spread_agents();
-            }
-            _ => {}
+            false => self.fold_result(),
+            true => {}
         }
         self.look_at_result(window, cx);
         cx.notify();
     }
 
-    /// Takes it away, to be a line. Whether it was there.
-    pub fn fold_result(&mut self) -> bool {
-        let Some(view) = self.together.view.clone() else {
-            return false;
-        };
-        let open = self.result_pane().is_some();
-        if open {
+    /// Takes it away, to be a line.
+    fn fold_result(&mut self) {
+        if let Some(view) = self.together.view.clone() {
             self.take(&Item::Result(view));
         }
-        open
     }
 
     // ---- what is known -----------------------------------------------------------------
@@ -202,17 +191,24 @@ impl Workspace {
         }
         self.together.looking = true;
         let data = self.agents.data_dir();
+        let all = self.all_repos(&root);
+        let places = all.as_ref().map(|(_, places)| places.clone());
         self.job(
             move || {
                 // Looking is all this does, for which nobody has to be trusted.
-                let repo = Repo::discover_as(&root, false).ok().flatten();
-                let diff = repo.and_then(|r| r.tree_diff().ok());
+                let diff = diff_of(&root, all).ok().flatten();
+                let diff = diff.and_then(Result::ok);
                 let command = data.and_then(|d| checks::command(&checks::file(&d), &root));
                 (diff, command)
             },
-            |this, (diff, command), window, cx| {
+            move |this, (diff, command), window, cx| {
                 this.together.looking = false;
                 this.together.command = command;
+                if let Some(view) = &this.together.view {
+                    let diff = view.read(cx).diff.clone();
+                    diff.update(cx, |d, _| d.places.clone_from(&places));
+                }
+                this.together.places = places;
                 if this.together.changes != diff {
                     this.together.changes = diff;
                     this.show_changes(cx);
@@ -236,6 +232,8 @@ impl Workspace {
             return;
         };
         let diff = view.read(cx).diff.clone();
+        let places = self.together.places.clone();
+        diff.update(cx, |d, _| d.places = places);
         // Coloring is slow.
         self.job(
             move || Content::Commit {
@@ -245,6 +243,14 @@ impl Workspace {
             move |_, content, _, cx| diff.update(cx, |v, cx| v.show(content, cx)),
             cx,
         );
+    }
+
+    /// Where a file of the result is.
+    fn changed_file(&self, path: &str) -> PathBuf {
+        match &self.together.places {
+            Some(places) => places.abs(path),
+            None => self.home().join(path),
+        }
     }
 
     fn facts(&self) -> Facts {
@@ -260,7 +266,8 @@ impl Workspace {
         let root = self.home();
         let own: Vec<&[(String, usize, usize)]> = team.iter().map(|a| a.files()).collect();
         let by = |rel: &str| -> Vec<Named> {
-            let all = together::authors(&root, rel, &own).into_iter();
+            let file = self.changed_file(rel).display().to_string();
+            let all = together::authors(&root, &file, &own).into_iter();
             all.map(|i| named(team[i])).collect()
         };
         let files: Vec<Changed> = match &self.together.changes {
@@ -375,7 +382,7 @@ impl Workspace {
             ResultEvent::Files => self.show_section(Section::Files, window, cx),
             ResultEvent::Link(to) => self.follow_answer(to, window, cx),
             ResultEvent::Read(path) => {
-                let path = self.home().join(path);
+                let path = self.changed_file(path);
                 self.read_text(&path, window, cx);
             }
         }
@@ -515,10 +522,9 @@ impl Workspace {
     /// Stages all of it and goes to the message. Nothing is committed yet.
     pub(super) fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let take = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            // The one it is about, whichever is shown now.
-            if let Some(id) = this.repo_of(&this.home()) {
-                this.show_repo(id, cx);
-                this.stage_all(true, cx);
+            let all: Vec<u64> = this.repos().map(|(id, _)| id).collect();
+            for id in all {
+                this.at_repo(id, |this| this.stage_all(true, cx));
             }
             this.show_section(Section::Git, window, cx);
         };

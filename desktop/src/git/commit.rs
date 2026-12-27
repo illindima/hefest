@@ -22,6 +22,7 @@ impl Workspace {
 
     /// Commits, or goes to the message if there is none yet.
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git.folded = false;
         let empty = self.git.message.read(cx).text().trim().is_empty();
         if empty || self.section != crate::frame::side::Section::Git {
             self.show_section(crate::frame::side::Section::Git, window, cx);
