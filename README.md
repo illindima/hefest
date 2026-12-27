@@ -11,7 +11,7 @@ window. Fast, keyboard-first, written in Rust, for Windows, macOS and Linux.
 
 **In its own window** (`hefest ui`, macOS and Windows):
 
-![Hefest in its own window: three agents at work on one task, each in a pane, beside them what they made together, and below them the other sessions](docs/images/app.png)
+![Hefest in its own window: two agents side by side, Claude done with its task and Codex asking whether it may run the tests](docs/images/app.png)
 
 *Hefest* (Гефест) is Hephaestus, the Greek god of the forge, as he is spelled in Ukrainian.
 In the *Iliad* he works with golden helpers who think, speak and know their craft, and
@@ -46,6 +46,8 @@ mistake. Hefest is built for that, not for writing code by vibes:
   and language servers cover both, and each keeps its own git.
 - **Folders come back.** Tabs, splits, terminals and agents (with their conversations)
   reopen as you left them, or as a folder's `.hefest.yaml` describes.
+- **Your colours.** Thirteen themes for the window, the code and the terminals, from Forge and Nord
+  to Paper and Rosé Pine Dawn. Both versions have them.
 - **Light.** One binary, ~0% CPU when idle, a full 200×60 frame drawn in about 0.3 ms.
 
 ## A closer look
@@ -646,7 +648,7 @@ The app also lists them in the side panel, beside your work. A click opens one: 
 commit, what would conflict, and its files; a click on a file shows what changed in it. The
 panel's button with the four squares shows all of them as cards.
 
-![The worktrees in the side panel, one of them open with its conflict and its files, beside its changes compared with main](docs/images/app-panel.png)
+![The worktrees in the side panel, one of them open with its last commit, that it merges cleanly, and its files, beside its changes compared with main](docs/images/app-panel.png)
 
 The app shows the agents of all its windows and sessions, the terminal version those of its own window. Agents
 come back to their worktree when you open the folder again.

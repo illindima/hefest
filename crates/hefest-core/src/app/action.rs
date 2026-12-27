@@ -209,6 +209,8 @@ pub enum Action {
     AttachToAgent,
     /// Changes when the computer is kept awake.
     KeepAwake(KeepAwake),
+    /// Shows everything in these colors from now on.
+    SetTheme(crate::config::ThemeName),
     /// Shows the brain pane.
     OpenBrain,
     /// Makes a brain for the open folder (`.hefest/brain/`) and tells Claude Code about it.
@@ -321,6 +323,8 @@ pub enum PaneCommand {
 pub enum Effect {
     /// `awake:` in the settings has changed: keep that.
     KeepAwake,
+    /// So has `ui.theme`: draw with it, and keep it.
+    Theme,
     /// Read the folder's setup and apply it.
     OpenSetup,
     AnswerSetup(SetupAnswer),

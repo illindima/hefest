@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, FontStyle, FontWeight, HighlightStyle,
+    AnyElement, ClipboardItem, Context, Div, Entity, FontStyle, FontWeight, HighlightStyle,
     InteractiveText, SharedString, StrikethroughStyle, StyledText, UnderlineStyle, div, img,
     prelude::*, px, relative,
 };
@@ -62,6 +62,43 @@ impl Doc {
     }
 }
 
+/// A view with Markdown in it.
+pub trait Reads: Sized + 'static {
+    /// A picture the text shows.
+    fn picture(&mut self, file: &str, width: Option<u32>, cx: &mut Context<Self>) -> Beside;
+    /// A link was clicked.
+    fn follow(&mut self, to: &str, cx: &mut Context<Self>);
+}
+
+/// All of a text, as part of another view. `name` tells it from the others there.
+pub fn draw_all<V: Reads>(
+    view: &mut V,
+    doc: &Doc,
+    name: usize,
+    t: Theme,
+    cx: &mut Context<V>,
+) -> Div {
+    let mut pen = Pen {
+        t,
+        text: t.size.text,
+        tight: true,
+        doc,
+        view: cx.entity(),
+        item: name,
+        n: 0,
+    };
+    let blocks = doc.blocks.iter().map(|(_, b)| pen.block(b, view, cx));
+    let blocks: Vec<_> = blocks.collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .min_w_0()
+        .text_size(px(t.size.text))
+        .line_height(relative(1.5))
+        .children(blocks)
+}
+
 /// Block `i`, in the middle of the pane.
 pub fn draw(view: &mut PreviewView, i: usize, cx: &mut Context<PreviewView>) -> AnyElement {
     let doc = view.doc.clone();
@@ -73,6 +110,7 @@ pub fn draw(view: &mut PreviewView, i: usize, cx: &mut Context<PreviewView>) -> 
     let mut pen = Pen {
         t,
         text: t.size.code + 1.,
+        tight: false,
         doc: &doc,
         view: cx.entity(),
         item: i,
@@ -104,41 +142,35 @@ pub fn draw(view: &mut PreviewView, i: usize, cx: &mut Context<PreviewView>) -> 
         .into_any_element()
 }
 
-struct Pen<'a> {
+struct Pen<'a, V> {
     t: Theme,
     text: f32,
+    /// Among other things, where headings are not to be larger than those.
+    tight: bool,
     doc: &'a Doc,
-    view: Entity<PreviewView>,
+    view: Entity<V>,
     item: usize,
     /// Counts what needs a name of its own.
     n: usize,
 }
 
-impl Pen<'_> {
+impl<V: Reads> Pen<'_, V> {
     fn id(&mut self, what: &str) -> SharedString {
         self.n += 1;
         format!("{what}-{}-{}", self.item, self.n).into()
     }
 
-    fn all(
-        &mut self,
-        blocks: &[Block],
-        view: &mut PreviewView,
-        cx: &mut Context<PreviewView>,
-    ) -> Vec<AnyElement> {
+    fn all(&mut self, blocks: &[Block], view: &mut V, cx: &mut Context<V>) -> Vec<AnyElement> {
         blocks.iter().map(|b| self.block(b, view, cx)).collect()
     }
 
-    fn block(
-        &mut self,
-        block: &Block,
-        view: &mut PreviewView,
-        cx: &mut Context<PreviewView>,
-    ) -> AnyElement {
+    fn block(&mut self, block: &Block, view: &mut V, cx: &mut Context<V>) -> AnyElement {
         let t = self.t;
         match block {
             Block::Heading { level, text, .. } => {
                 let size = match level {
+                    1 if self.tight => 1.15,
+                    _ if self.tight => 1.,
                     1 => 1.75,
                     2 => 1.4,
                     3 => 1.2,
@@ -150,7 +182,7 @@ impl Pen<'_> {
                     .line_height(relative(1.3))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(*level > 5, |d| d.text_color(t.dim))
-                    .when(*level < 3, |d| {
+                    .when(*level < 3 && !self.tight, |d| {
                         d.pb(px(8.)).border_b_1().border_color(t.line)
                     })
                     .child(self.words(text))
@@ -226,7 +258,7 @@ impl Pen<'_> {
                     .into_any_element()
             }
             Block::Table { align, rows } => self.table(align, rows),
-            Block::Picture { file, alt, width } => match view.beside(file, *width, cx) {
+            Block::Picture { file, alt, width } => match view.picture(file, *width, cx) {
                 Beside::Here(image, w, h) => img(image)
                     .id(self.id("picture"))
                     .w(px(w))
@@ -424,8 +456,12 @@ impl Pen<'_> {
     }
 }
 
-impl PreviewView {
-    /// A link was clicked. Those that do something else than lead somewhere do nothing.
+impl Reads for PreviewView {
+    fn picture(&mut self, file: &str, width: Option<u32>, cx: &mut Context<Self>) -> Beside {
+        self.beside(file, width, cx)
+    }
+
+    /// Those that do something else than lead somewhere do nothing.
     fn follow(&mut self, to: &str, cx: &mut Context<Self>) {
         if hefest_sys::outside::is_web(to) {
             return cx.emit(PreviewEvent::Web(to.to_string()));

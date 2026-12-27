@@ -2,6 +2,9 @@
 //! whether the tests pass, which files changed and by whom, and the changes themselves. It is made
 //! of what git says and what the agents report, and says so where that is not enough.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Pixels,
     Point, SharedString, Window, div, prelude::*, px, relative,
@@ -9,11 +12,14 @@ use gpui::{
 use hefest_agents::together::{Tested, Verdict, Went};
 use hefest_core::AgentStatus;
 use hefest_core::model::agent::ago;
+use hefest_core::model::preview::Preview;
 
 use crate::base::sizes::EDGE;
 use crate::base::theme::Theme;
-use crate::base::ui::{button, empty, heat, icon, icon_label, tip, tool_button};
+use crate::base::ui::{button, empty, heat, icon, icon_button, icon_label, tip, tool_button};
 use crate::views::diff_view::DiffView;
+use crate::views::markdown_view::{Doc, Reads, draw_all};
+use crate::views::preview::Beside;
 use hefest_sys::now;
 
 /// An agent, as the result names it.
@@ -43,7 +49,7 @@ pub struct Changed {
     pub by: Vec<Named>,
 }
 
-/// What an agent that changed nothing has to say, such as after a review.
+/// What an agent that is done has to say: what it did, or found in a review.
 #[derive(Clone, PartialEq)]
 pub struct Remark {
     pub by: Named,
@@ -88,6 +94,14 @@ impl Default for Facts {
 }
 
 impl Facts {
+    /// What was asked and answered.
+    fn texts(&self) -> Vec<&str> {
+        let asked = self.asked.iter().map(|a| a.text.as_str());
+        asked
+            .chain(self.remarks.iter().map(|r| r.text.as_str()))
+            .collect()
+    }
+
     /// The tests in a word or two: their mark, its color, and whether there is something to do.
     pub fn tests(&self, t: Theme) -> (&'static str, Hsla, String) {
         match self.verdict {
@@ -145,6 +159,10 @@ pub enum ResultEvent {
     Pass(What, Point<Pixels>),
     Accept,
     Files,
+    /// A link in what somebody wrote.
+    Link(String),
+    /// A changed text, as its readers see it.
+    Read(String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -153,8 +171,17 @@ pub enum What {
     Failure,
 }
 
+/// A text of more letters or lines than this shows its beginning, so many lines of it.
+const LONG: usize = 700;
+const LINES: usize = 12;
+const SHOWN: f32 = 9.;
+
 pub struct ResultView {
     pub facts: Facts,
+    /// What was asked and answered, laid out, by its text.
+    docs: HashMap<String, Arc<Doc>>,
+    /// The long ones that are shown to their end.
+    whole: HashSet<String>,
     pub diff: Entity<DiffView>,
     theme: Theme,
 }
@@ -168,8 +195,50 @@ impl Focusable for ResultView {
 }
 
 impl ResultView {
-    pub fn new(facts: Facts, diff: Entity<DiffView>, theme: Theme) -> Self {
-        Self { facts, diff, theme }
+    pub fn new(facts: Facts, diff: Entity<DiffView>, theme: Theme, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
+            facts: Facts::default(),
+            docs: HashMap::new(),
+            whole: HashSet::new(),
+            diff,
+            theme,
+        };
+        view.show(facts, cx);
+        view
+    }
+
+    /// How many texts are.
+    #[cfg(test)]
+    pub fn laid_out(&self) -> usize {
+        self.docs.len()
+    }
+
+    pub fn show(&mut self, facts: Facts, cx: &mut Context<Self>) {
+        self.facts = facts;
+        let texts = self.facts.texts();
+        self.docs.retain(|k, _| texts.contains(&k.as_str()));
+        self.whole.retain(|k| texts.contains(&k.as_str()));
+        let known =
+            |t: &&str| self.docs.contains_key(*t) || t.len() > hefest_preview::markdown::MOST;
+        let new = texts.into_iter().filter(|t| !known(t)).map(str::to_string);
+        let new: Vec<String> = new.collect();
+        cx.notify();
+        if new.is_empty() {
+            return;
+        }
+        // Coloring their code takes a while.
+        let read = cx.background_executor().spawn(async move {
+            let each = new.into_iter().map(|t| (Arc::new(Doc::new(&t)), t));
+            each.collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.docs.extend(read.into_iter().map(|(doc, t)| (t, doc)));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn set_theme(&mut self, t: Theme, cx: &mut Context<Self>) {
@@ -214,18 +283,40 @@ impl ResultView {
             .into_any_element()
     }
 
-    fn draw_asked(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn draw_asked(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
-        if self.facts.asked.is_empty() {
+        let asked = self.facts.asked.clone();
+        if asked.is_empty() {
             return None;
         }
         let time = now();
         let one = |(i, a): (usize, &Asked)| {
             // An agent without a name of its own is called by what it was asked: once is enough.
             let again = a.text.starts_with(a.by.name.trim_end_matches('…'));
-            let mut by = a.by.clone();
+            let when = self
+                .small()
+                .flex_none()
+                .text_color(t.faint)
+                .child(ago(a.at, time));
             if again {
-                by.name = by.program.clone();
+                let id = a.by.id;
+                let who = div()
+                    .id(("asked", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(t.size.line + 2.))
+                    .child(icon(a.by.image, t.dim))
+                    .tooltip(tip(format!("Go to this {}", a.by.program), "", t))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ResultEvent::Go(id))));
+                let text = self.draw_text(&a.text, i, cx);
+                return div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(who)
+                    .child(div().flex_1().min_w_0().child(text))
+                    .child(when);
             }
             div()
                 .flex()
@@ -239,40 +330,13 @@ impl ResultView {
                         .gap_2()
                         // Its own padding is what the text below it has not.
                         .ml(px(-6.))
-                        .child(self.draw_named(&by, 900 + i, cx))
-                        .child(
-                            self.small()
-                                .flex_none()
-                                .text_color(t.faint)
-                                .child(ago(a.at, time)),
-                        ),
+                        .child(self.draw_named(&a.by, 900 + i, cx))
+                        .child(when),
                 )
-                .child(
-                    div()
-                        .line_height(px(t.size.line + 2.))
-                        .line_clamp(3)
-                        .text_color(t.text)
-                        .child(a.text.clone()),
-                )
+                .child(self.draw_text(&a.text, i, cx))
         };
-        let rows: Vec<_> = self.facts.asked.iter().enumerate().map(one).collect();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .p_3()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(t.edge)
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("You asked"),
-                )
-                .children(rows)
-                .into_any_element(),
-        )
+        let rows: Vec<_> = asked.iter().enumerate().map(one).collect();
+        Some(card("You asked", t).children(rows))
     }
 
     /// One thing that is known: its mark, what it is, and what can be done about it.
@@ -347,45 +411,108 @@ impl ResultView {
             .into_any_element()
     }
 
-    fn draw_remark(&self, r: &Remark, cx: &mut Context<Self>) -> AnyElement {
+    /// What somebody wrote, laid out. A long one shows its beginning until it is asked for.
+    fn draw_text(&mut self, text: &str, name: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let id = r.by.id;
-        let others = self.facts.agents > 1;
+        let long = text.chars().count() > LONG || text.lines().count() > LINES;
+        let whole = !long || self.whole.contains(text);
+        let body = match self.docs.get(text).cloned() {
+            Some(doc) => draw_all(self, &doc, name, t, cx),
+            // Reading it takes a moment.
+            None => div()
+                .line_height(px(t.size.line + 2.))
+                .child(text.to_string()),
+        };
+        let clear = t.plate.opacity(0.);
+        let shown = div().relative().child(body).when(!whole, |d| {
+            d.max_h(px(t.size.line * SHOWN)).overflow_hidden().child(
+                // It fades: there is more.
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(t.size.line * 2.))
+                    .bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(clear, 0.),
+                        gpui::linear_color_stop(t.plate, 1.),
+                    )),
+            )
+        });
+        let key = text.to_string();
         div()
             .flex()
-            .gap_2()
-            .py_1()
-            .child(icon("comment", t.dim))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .ml(px(-6.))
-                            .flex()
-                            .child(self.draw_named(&r.by, 800, cx)),
-                    )
-                    .child(
-                        div()
-                            .line_height(px(t.size.line + 2.))
-                            .line_clamp(4)
-                            .child(r.text.clone()),
-                    ),
-            )
-            .when(others, |d| {
-                let name = if r.sent { "Passed on" } else { "Give it to…" };
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .child(shown.w_full())
+            .when(long, |d| {
+                let name = if whole { "Show less" } else { "Show all" };
                 d.child(
-                    button(("pass", id as usize), name, false, t)
-                        .debug_selector(|| "result-pass".into())
-                        .when(r.sent, |d| d.text_color(t.faint))
-                        .tooltip(tip("All of it, into an agent's prompt", "", t))
-                        .on_click(cx.listener(move |_, e: &gpui::ClickEvent, _, cx| {
-                            cx.emit(ResultEvent::Pass(What::Remark(id), e.position()));
+                    self.small()
+                        .id(("whole", self.docs_name(text)))
+                        .debug_selector(|| "result-whole".into())
+                        .px_1p5()
+                        .ml(px(-6.))
+                        .rounded(px(4.))
+                        .text_color(t.steel)
+                        .hover(|d| d.bg(t.hover))
+                        .child(name)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.whole.remove(&key) {
+                                this.whole.insert(key.clone());
+                            }
+                            cx.notify();
                         })),
                 )
             })
             .into_any_element()
+    }
+
+    fn docs_name(&self, text: &str) -> usize {
+        let all = self.facts.texts();
+        all.iter().position(|t| *t == text).unwrap_or(0)
+    }
+
+    fn draw_remarks(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let t = self.theme;
+        let remarks = self.facts.remarks.clone();
+        if remarks.is_empty() {
+            return None;
+        }
+        let others = self.facts.agents > 1;
+        let one = |(i, r): (usize, &Remark)| {
+            let id = r.by.id;
+            let name = if r.sent { "Passed on" } else { "Give it to…" };
+            let pass = others.then(|| {
+                button(("pass", id as usize), name, false, t)
+                    .debug_selector(|| "result-pass".into())
+                    .when(r.sent, |d| d.text_color(t.faint))
+                    .tooltip(tip("All of it, into an agent's prompt", "", t))
+                    .on_click(cx.listener(move |_, e: &gpui::ClickEvent, _, cx| {
+                        cx.emit(ResultEvent::Pass(What::Remark(id), e.position()));
+                    }))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .when(i > 0, |d| d.pt_3().border_t_1().border_color(t.line))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .ml(px(-6.))
+                        .child(self.draw_named(&r.by, 800 + i, cx))
+                        .children(pass),
+                )
+                .child(self.draw_text(&r.text, 100 + i, cx))
+        };
+        let rows: Vec<_> = remarks.iter().enumerate().map(one).collect();
+        Some(card("They answered", t).children(rows))
     }
 
     fn draw_file(&self, i: usize, f: &Changed, cx: &mut Context<Self>) -> AnyElement {
@@ -414,6 +541,18 @@ impl ResultView {
             .child(div().min_w(px(60.)).truncate().child(name))
             .children(counts(f.added, f.removed, t))
             .child(div().flex_1())
+            .when(Preview::of(path.as_ref()) == Some(Preview::Markdown), |d| {
+                let path = path.clone();
+                d.child(
+                    icon_button(("read", i), "eye", t)
+                        .debug_selector(|| format!("result-read-{i}"))
+                        .tooltip(tip("Read it laid out", "", t))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(ResultEvent::Read(path.clone()));
+                        })),
+                )
+            })
             .children(by)
             .when(more > 0, |d| {
                 d.child(self.small().text_color(t.faint).child(format!("+{more}")))
@@ -479,6 +618,31 @@ impl ResultView {
     }
 }
 
+/// A titled group with an edge around it.
+fn card(title: &'static str, t: Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_3()
+        .p_3()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(t.edge)
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+}
+
+impl Reads for ResultView {
+    /// Nothing is fetched because an agent wrote it down.
+    fn picture(&mut self, _: &str, _: Option<u32>, _: &mut Context<Self>) -> Beside {
+        Beside::Missing
+    }
+
+    fn follow(&mut self, to: &str, cx: &mut Context<Self>) {
+        cx.emit(ResultEvent::Link(to.to_string()));
+    }
+}
+
 /// `+31 −4`, without what is nothing.
 pub fn counts(added: usize, removed: usize, t: Theme) -> Vec<AnyElement> {
     let one = |sign: &str, n: usize, color| {
@@ -503,8 +667,7 @@ impl Render for ResultView {
             .enumerate()
             .map(|(i, f)| self.draw_file(i, f, cx))
             .collect();
-        let remarks = self.facts.remarks.clone();
-        let remarks: Vec<_> = remarks.iter().map(|r| self.draw_remark(r, cx)).collect();
+        let (asked, remarks) = (self.draw_asked(cx), self.draw_remarks(cx));
         let top = div()
             .id("result-top")
             .flex()
@@ -519,8 +682,18 @@ impl Render for ResultView {
                 true => d.flex_1().min_h_0(),
                 false => d.max_h(relative(0.55)),
             })
-            .children(self.draw_asked(cx))
-            .child(div().child(self.draw_tests(cx)).children(remarks))
+            .child(
+                // Side by side where there is room for both.
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_3()
+                    .children(asked.map(|d| d.flex_1().flex_basis(px(300.)).min_w_0()))
+                    .children(remarks.map(|d| d.flex_1().flex_basis(px(420.)).min_w_0())),
+            )
+            .child(self.draw_tests(cx))
             .when(!none, |d| d.child(div().children(files)))
             .when(none, |d| {
                 d.child(

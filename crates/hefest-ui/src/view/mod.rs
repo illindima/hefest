@@ -171,6 +171,7 @@ pub fn render_with(
             render_leader(frame.buffer_mut(), body, state, theme, glyphs);
         }
     }
+    theme.fill(frame.buffer_mut());
     layout
 }
 

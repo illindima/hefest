@@ -60,6 +60,29 @@ pub fn leaves(workspace: &Path, path: &Path) -> bool {
     !real.is_some_and(|p| p.starts_with(root))
 }
 
+/// Changes one thing in `config.yaml`, which begins as the template. `by_hand` is what is left to
+/// do where `change` cannot.
+pub fn change_settings(
+    file: &Path,
+    change: impl FnOnce(&str) -> Option<String>,
+    by_hand: &str,
+) -> io::Result<()> {
+    let text = match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            hefest_core::config::Config::template().into()
+        }
+        read => read?,
+    };
+    let new = change(&text).ok_or_else(|| io::Error::other(by_hand.to_string()))?;
+    if new == text {
+        return Ok(());
+    }
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    write_whole(file, new.as_bytes())
+}
+
 /// Writes through a temporary file and a rename, so a crash never leaves half a file.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Renaming over a link would replace the link.

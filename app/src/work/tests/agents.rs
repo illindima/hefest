@@ -304,6 +304,7 @@ fn each_agent_has_a_pane_and_their_result_one_too(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContext) {
+    use crate::views::result_view::ResultEvent;
     use hefest_agents::together::{Verdict, Went};
     use hefest_core::config::mac::AppLayout;
     use serde_json::json;
@@ -336,7 +337,13 @@ fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContex
         &one,
         &[ask("Mend it"), edit(&web.join("a.rs"), 2), tests("run", 3)],
     );
-    report(&two, &[ask("Review it"), stop("One test is missing.")]);
+    report(
+        &two,
+        &[
+            ask("Review it"),
+            stop("## Review\n\nOne test is **missing**, see [cart](a.rs:1).\n\n- `a.rs` is right"),
+        ],
+    );
     let look = |cx: &mut VisualTestContext| {
         view.update_in(cx, |w, window, cx| w.look_at_agents(window, cx));
         cx.run_until_parked();
@@ -371,7 +378,8 @@ fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContex
     // The other one changes something: what passed is not what is there now.
     report(&two, &[edit(&web.join("b.rs"), 6)]);
     let facts = look(cx);
-    assert!(facts.verdict == Verdict::Old && facts.remarks.is_empty());
+    // Its answer stays, though it changed something itself.
+    assert!(facts.verdict == Verdict::Old && facts.remarks.len() == 1);
     for what in [
         "result-accept",
         "result-files",
@@ -386,6 +394,13 @@ fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContex
     view.read_with(cx, |w, _| {
         assert!(w.side_shown() && w.section == crate::panels::side::Section::Files);
     });
+    // The answer is laid out, and a link in it leads to the file.
+    let result = view.read_with(cx, |w, _| w.together.view.clone().unwrap());
+    assert_eq!(result.read_with(cx, |r, _| r.laid_out()), 3);
+    result.update(cx, |_, cx| cx.emit(ResultEvent::Link("a.rs:1".into())));
+    cx.run_until_parked();
+    let front = view.read_with(cx, |w, cx| w.file_in_front(cx));
+    assert_eq!(front, Some(web.join("a.rs")));
 }
 
 #[gpui::test]

@@ -286,6 +286,7 @@ impl Workspace {
     // ---- starting ----------------------------------------------------------------------
 
     pub fn new_agent(&mut self, program: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.tried("NewClaude");
         self.agents.program = program.into();
         self.start_new_agent(program, None, window, cx);
     }

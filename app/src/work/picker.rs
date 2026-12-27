@@ -9,6 +9,7 @@ use gpui::{
     ScrollStrategy, SharedString, StyledText, Subscription, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
+use hefest_core::config::ThemeName;
 use hefest_core::model::files::Places;
 use hefest_core::model::find::Hit;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -17,7 +18,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use crate::base::input::{Input, InputEvent};
 use crate::base::platform::keys;
 use crate::base::theme::Theme;
-use crate::base::ui::{icon, keys_hint, popup, tip, tool_button};
+use crate::base::ui::{icon, keys_hint, popup, swatch, tip, tool_button};
 use crate::code::search::{FAR, hit_text};
 use crate::work::Workspace;
 
@@ -47,6 +48,10 @@ pub struct Choice {
     pub words: String,
     /// One of a few, of which one is on: a menu marks it, and shows `detail` below each.
     pub on: Option<bool>,
+    /// Its colors stand where the icon would.
+    pub theme: Option<ThemeName>,
+    /// Shows what it would be like, while it is selected.
+    pub look: Option<Run>,
     pub run: Run,
 }
 
@@ -64,6 +69,8 @@ impl Choice {
             help: SharedString::default(),
             words: String::new(),
             on: None,
+            theme: None,
+            look: None,
             run: Rc::new(run),
         }
     }
@@ -85,6 +92,19 @@ impl Choice {
 
     pub fn on(mut self, on: bool) -> Self {
         self.on = Some(on);
+        self
+    }
+
+    pub fn theme(mut self, theme: ThemeName) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
+    pub fn look(
+        mut self,
+        look: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> Self {
+        self.look = Some(Rc::new(look));
         self
     }
 
@@ -176,6 +196,8 @@ fn split_line(query: &str) -> (&str, Option<usize>) {
 
 pub enum PickerEvent {
     Run(Run),
+    /// Another one is selected: what it would be like. It stays open.
+    Look(Run),
     /// A file, and the line to go to.
     Open(String, Option<usize>),
     /// Go to the search for text alone, with this text.
@@ -362,6 +384,7 @@ impl Picker {
         self.lay_out(cx);
         self.selected = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.look(cx);
         cx.notify();
     }
 
@@ -476,6 +499,23 @@ impl Picker {
         };
     }
 
+    /// Begins with this one selected.
+    pub fn at(mut self, i: usize) -> Self {
+        self.selected = i.min(self.found.len().saturating_sub(1));
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Center);
+        self
+    }
+
+    fn look(&self, cx: &mut Context<Self>) {
+        let what = self.found.get(self.selected).map(|f| f.what);
+        if let (Source::Choices(all), Some(What::Choice(at))) = (&self.from, what)
+            && let Some(look) = &all[at].look
+        {
+            cx.emit(PickerEvent::Look(look.clone()));
+        }
+    }
+
     fn accept(&mut self, i: usize, cx: &mut Context<Self>) {
         match &self.from {
             Source::Text(answer, _) => {
@@ -531,6 +571,7 @@ impl Picker {
         };
         self.scroll
             .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        self.look(cx);
         cx.stop_propagation();
         cx.notify();
     }
@@ -579,6 +620,10 @@ impl Picker {
             return div().px_2().w_full().child(line);
         }
         let mut tint = t.dim;
+        let theme = match (&self.from, f.what) {
+            (Source::Choices(c), What::Choice(at)) => c[at].theme,
+            _ => None,
+        };
         let (image, title, detail, hint, letters) = match (&self.from, f.what) {
             (Source::Everywhere { files, .. }, What::File(at)) => {
                 let path = &files[at];
@@ -617,7 +662,8 @@ impl Picker {
             _ => Default::default(),
         };
         let bold = HighlightStyle {
-            color: Some(t.steel),
+            // Its own color would be hard to read on the selected row's.
+            color: (i != self.selected).then_some(t.steel),
             font_weight: Some(gpui::FontWeight::SEMIBOLD),
             ..Default::default()
         };
@@ -628,24 +674,27 @@ impl Picker {
             .map(|(_, (at, c))| (at..at + c.len_utf8(), bold))
             .collect();
         div().px_2().w_full().child(
-            line.child(icon(image, tint))
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(420.))
-                        .truncate()
-                        .child(StyledText::new(title).with_highlights(marks)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(t.size.small))
-                        .text_color(t.dim)
-                        .child(detail),
-                )
-                .child(div().flex_none().text_color(t.dim).child(hint)),
+            line.map(|d| match theme {
+                Some(theme) => d.child(swatch(theme)),
+                None => d.child(icon(image, tint)),
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(420.))
+                    .truncate()
+                    .child(StyledText::new(title).with_highlights(marks)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(t.size.small))
+                    .text_color(t.dim)
+                    .child(detail),
+            )
+            .child(div().flex_none().text_color(t.dim).child(hint)),
         )
     }
 }

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use hefest_core::config::ThemeName;
 use hefest_editor::Hl;
 use hefest_preview::markdown::{self, Align, Block, Text};
 use ratatui::style::{Modifier, Style};
@@ -83,6 +84,7 @@ pub struct Row {
 #[derive(Debug, Default)]
 pub struct Laid {
     pub room: u16,
+    pub theme: ThemeName,
     pub rows: Vec<Row>,
     /// Where they lead, and the row they are in.
     pub links: Vec<(String, usize)>,
@@ -115,7 +117,12 @@ impl Laid {
                 links[link].1 = i;
             }
         }
-        Self { room, rows, links }
+        Self {
+            room,
+            theme: t.name,
+            rows,
+            links,
+        }
     }
 
     /// The first row of the block that shows this line.

@@ -75,6 +75,7 @@ impl Workspace {
         if self.config.mac.layout == to {
             return;
         }
+        self.tried("SwitchLayout");
         self.config.mac.layout = to;
         self.layout_changed(window, cx);
         let new = |text: &str| MacConfig::with_layout(text, to);
@@ -98,16 +99,20 @@ impl Workspace {
 
     fn mode_menu(&self) -> Vec<Choice> {
         let now = self.config.mac.layout;
-        AppLayout::ALL
-            .map(|to| {
-                let run = move |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    w.set_layout(to, window, cx);
-                };
-                Choice::new(image(to).0, to.title(), run)
-                    .detail(to.about())
-                    .on(now == to)
-            })
-            .into()
+        let modes = AppLayout::ALL.map(|to| {
+            let run = move |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                w.set_layout(to, window, cx);
+            };
+            Choice::new(image(to).0, to.title(), run)
+                .detail(to.about())
+                .on(now == to)
+        });
+        let theme = Choice::new("theme", "Theme…", |w, window, cx| {
+            w.pick_theme(window, cx)
+        });
+        let mut all = Vec::from(modes);
+        all.push(theme.hint(self.theme.name.title()));
+        all
     }
 
     /// Which way the window is, and the others.
@@ -132,7 +137,7 @@ impl Workspace {
             .child(icon("down-small", t.dim))
             // It would cover the menu.
             .when(self.menu.is_none(), |d| {
-                d.tooltip(tip("Mode of the window", "⌥⌘S", t))
+                d.tooltip(tip("Mode and theme", "⌥⌘S", t))
             })
             .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
                 let at = gpui::point(e.position().x, px(this.theme.size.bar - 4.));

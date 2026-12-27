@@ -72,6 +72,7 @@ impl App {
                 Effect::StartTask(task) => self.start_task(task),
                 Effect::RunAgain(pane) => self.run_again(pane),
                 Effect::KeepAwake => self.keep_awake_setting(),
+                Effect::Theme => self.keep_theme(),
                 Effect::AttachToAgent => self.attach_to_agent(),
                 Effect::AgentRenamed(pane) => self.agent_renamed(pane),
                 Effect::StopAgent(id) => self.stop_agent(id),

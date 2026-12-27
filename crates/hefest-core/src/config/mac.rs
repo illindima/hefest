@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::ThemeName;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MacConfig {
@@ -34,14 +36,42 @@ impl Default for MacConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MacTheme {
-    /// As the system is.
+    /// Dark or light, as the system is.
     #[default]
     Auto,
-    Dark,
-    Light,
+    Is(ThemeName),
+}
+
+impl MacTheme {
+    const AUTO: &str = "auto";
+
+    pub fn written(self) -> &'static str {
+        match self {
+            Self::Auto => Self::AUTO,
+            Self::Is(name) => name.written(),
+        }
+    }
+}
+
+impl Serialize for MacTheme {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.written())
+    }
+}
+
+impl<'de> Deserialize<'de> for MacTheme {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, IntoDeserializer};
+        let name = String::deserialize(from)?;
+        if name == Self::AUTO {
+            return Ok(Self::Auto);
+        }
+        let known: Result<_, serde::de::value::Error> =
+            ThemeName::deserialize(name.as_str().into_deserializer());
+        known.map(Self::Is).map_err(D::Error::custom)
+    }
 }
 
 /// What is around the panes.
@@ -116,6 +146,13 @@ impl MacConfig {
         })
     }
 
+    /// The same with another theme.
+    pub fn with_theme(text: &str, theme: MacTheme) -> Option<String> {
+        super::edit::set(text, &["app", "mac"], "theme", theme.written(), |c| {
+            c.mac.theme = theme;
+        })
+    }
+
     fn with(
         text: &str,
         key: &str,
@@ -180,6 +217,21 @@ mod tests {
                 Config::from_yaml(text).unwrap().0
             );
         }
+    }
+
+    #[test]
+    fn the_theme_is_changed_in_place() {
+        let all = ThemeName::ALL.map(MacTheme::Is);
+        for theme in all.into_iter().chain([MacTheme::Auto]) {
+            for text in [Config::template(), "", "ui:\n  theme: paper\n"] {
+                let new = MacConfig::with_theme(text, theme).unwrap();
+                let read = Config::from_yaml(&new).unwrap().0;
+                assert_eq!(read.mac.theme, theme);
+                assert_eq!(read.ui, Config::from_yaml(text).unwrap().0.ui);
+            }
+        }
+        let wrong = Config::from_yaml("app:\n  theme: neon\n").unwrap_err();
+        assert!(wrong.to_string().contains("tokyo_night"), "{wrong}");
     }
 
     #[test]

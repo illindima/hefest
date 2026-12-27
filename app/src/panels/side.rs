@@ -48,6 +48,15 @@ impl Workspace {
     pub fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.show_side();
         self.section = section;
+        self.tried(match section {
+            Section::Search => "FindInFiles",
+            Section::Brain => "ShowBrain",
+            Section::Tasks => "ShowTasks",
+            Section::Git => "ShowGit",
+            Section::Trees => "Worktrees",
+            Section::Agents => "ShowAgents",
+            Section::Files => "",
+        });
         match section {
             Section::Search => self.focus_search(window, cx),
             Section::Brain => {
@@ -479,6 +488,7 @@ impl Workspace {
 
     /// Opens any file of the folder by name.
     pub fn quick_open(&mut self, _: &QuickOpen, window: &mut Window, cx: &mut Context<Self>) {
+        self.tried("QuickOpen");
         self.search_everywhere(crate::work::picker::Tab::Files, "", window, cx);
     }
 }

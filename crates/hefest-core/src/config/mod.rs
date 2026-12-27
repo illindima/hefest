@@ -6,13 +6,16 @@ pub mod awake;
 mod edit;
 pub mod lsp;
 pub mod mac;
+mod palettes;
 pub mod setup;
+pub mod theme;
 pub mod trackers;
 
 pub use awake::{AwakeConfig, AwakeWhen};
 pub use lsp::LspConfig;
 pub use mac::MacConfig;
 pub use setup::Setup;
+pub use theme::{Palette, ThemeName};
 pub use trackers::{Connection, Listed, Service, Source, Trackers};
 
 use std::collections::BTreeMap;
@@ -303,14 +306,6 @@ impl Default for UiConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ThemeName {
-    #[default]
-    Dark,
-    Light,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum TabBar {
     /// Three rows: each tab a box with its number, name and its agents' marks (one row in
     /// windows under 20 rows).
@@ -389,7 +384,9 @@ const TEMPLATE: &str = r#"# Hefest configuration.
 # (or $XDG_CONFIG_HOME/hefest, or $HEFEST_CONFIG_DIR). Every key is optional.
 
 ui:
-  theme: dark          # dark | light
+  # dark | forge | contrast | nord | tokyo_night | catppuccin | gruvbox | rose_pine
+  # light | paper | catppuccin_latte | gruvbox_light | rose_pine_dawn
+  theme: dark
   icons: auto          # auto | nerd | ascii
   status_bar: true
   tabs: large          # large (number, name, agents' status) | compact (one line)
@@ -398,7 +395,7 @@ ui:
   check_updates: true  # look for a new release at every start; `hefest update` installs it
 
 app:                   # the app with its own window; a saved change shows at once
-  theme: auto          # auto (follows the system) | dark | light
+  theme: auto          # auto (dark or light, as the system is), or any of those above
   layout: menu         # menu (simple) | shelf (sessions below your work) | agents (side by side)
   # percent, 70 to 200: everything, code and terminals too; cmd or ctrl with plus, minus, 0, or
   # with the wheel

@@ -190,7 +190,7 @@ impl PreviewPane {
 
     fn draw_text(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderCtx<'_>) {
         let room = area.width.saturating_sub(4).min(LINE);
-        if self.laid.room != room || self.stale {
+        if (self.laid.room, self.laid.theme) != (room, ctx.theme.name) || self.stale {
             // The block in front stays there.
             let line = self.laid.line_at(self.top);
             let within = line.map_or(0, |l| self.top as isize - self.laid.row_of(l) as isize);

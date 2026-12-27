@@ -1,10 +1,11 @@
-//! Colors for light and dark appearance.
+//! The colors everything is drawn in, from the palette of a theme (`hefest_core::config::theme`).
 //!
 //! Soft, solid surfaces and crisp text, with little color: `ember` marks only what is live (the
 //! caret, unsaved work, an agent at work), `ask` what waits for you. What you press is green,
 //! `accent`; links are blue, `steel`.
 
 use gpui::{Hsla, WindowAppearance, rgb, rgba};
+use hefest_core::config::ThemeName;
 use hefest_core::config::mac::{MacConfig, MacTheme};
 use hefest_core::model::diagnostic::Severity;
 use hefest_core::model::git::Change;
@@ -14,6 +15,7 @@ use crate::base::sizes::Sizes;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
+    pub name: ThemeName,
     pub dark: bool,
     pub text: Hsla,
     pub dim: Hsla,
@@ -51,104 +53,81 @@ pub struct Theme {
     pub size: Sizes,
 }
 
-const DARK: [u32; 16] = [
-    0x3a3f45, 0xe08a84, 0x9cc29a, 0xd9b36c, 0x8fb4e0, 0xc9a6d8, 0x86bcc0, 0xc8ccd3, 0x737a84,
-    0xeaa19c, 0xb3d3b1, 0xe6c78c, 0xabc8ea, 0xd8bce4, 0xa0ced1, 0xf0f2f4,
-];
-const LIGHT: [u32; 16] = [
-    0x2a2d33, 0xa83a2c, 0x23633d, 0x80591a, 0x2f5f9a, 0x7a4a86, 0x1f6670, 0x6b727b, 0x5a6069,
-    0x96301f, 0x1d5a35, 0x744f14, 0x25528a, 0x6c3e78, 0x185a63, 0x868d95,
-];
+fn thin(color: u32, alpha: u32) -> Hsla {
+    rgba(color << 8 | alpha).into()
+}
 
 impl Theme {
     pub fn of(appearance: WindowAppearance, config: &MacConfig) -> Self {
+        let name = match config.theme {
+            MacTheme::Auto => Self::system(appearance),
+            MacTheme::Is(name) => name,
+        };
         Self {
             size: Sizes::of(config),
-            ..match config.theme {
-                MacTheme::Auto => Self::system(appearance),
-                MacTheme::Dark => Self::dark(),
-                MacTheme::Light => Self::light(),
-            }
+            ..Self::named(name)
         }
     }
 
-    fn system(appearance: WindowAppearance) -> Self {
+    fn system(appearance: WindowAppearance) -> ThemeName {
         #[cfg(feature = "drive")]
         if std::env::var_os("HEFEST_LIGHT").is_some() {
-            return Self::light();
+            return ThemeName::Light;
         }
         match appearance {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
-            _ => Self::light(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeName::Dark,
+            _ => ThemeName::Light,
         }
     }
 
+    pub fn named(name: ThemeName) -> Self {
+        let p = name.palette();
+        let solid = |c: u32| -> Hsla { rgb(c).into() };
+        let veil = |alpha: u32| thin(p.veil, alpha);
+        // How much of the veil lies over each: field, line, edge, hover, active, current line and
+        // thumb.
+        let [field, line, edge, hover, active, current, thumb] = match (p.strong, p.dark) {
+            (true, _) => [0x14, 0x4d, 0x80, 0x1f, 0x38, 0x14, 0x66],
+            (_, true) => [0x0a, 0x12, 0x26, 0x0d, 0x1a, 0x08, 0x30],
+            (_, false) => [0x08, 0x1c, 0x36, 0x0d, 0x1c, 0x09, 0x33],
+        };
+        Self {
+            name,
+            dark: p.dark,
+            text: solid(p.text),
+            dim: solid(p.dim),
+            faint: solid(p.faint),
+            ember: solid(p.ember),
+            steel: solid(p.steel),
+            accent: solid(p.accent),
+            on_accent: solid(p.on_accent),
+            window: solid(p.window),
+            plate: solid(p.plate),
+            well: solid(p.well),
+            popup: solid(p.popup),
+            field: veil(field),
+            line: veil(line),
+            edge: veil(edge),
+            hover: veil(hover),
+            active: veil(active),
+            selection: thin(p.accent, if p.dark { 0x40 } else { 0x30 }),
+            current_line: veil(current),
+            found: thin(p.found, if p.dark { 0x45 } else { 0x70 }),
+            thumb: veil(thumb),
+            added: solid(p.added),
+            modified: solid(p.modified),
+            removed: solid(p.removed),
+            ask: solid(p.ask),
+            ask_text: solid(p.ask_text),
+            ask_line: thin(p.ask_text, 0x33),
+            ansi: p.ansi,
+            size: Sizes::default(),
+        }
+    }
+
+    #[cfg(test)]
     pub fn dark() -> Self {
-        Self {
-            dark: true,
-            text: rgb(0xe4e6ea).into(),
-            dim: rgb(0xbcc2ca).into(),
-            faint: rgb(0x8d949e).into(),
-            ember: rgb(0xf08a4b).into(),
-            steel: rgb(0x8fb4e0).into(),
-            accent: rgb(0x7fb3a8).into(),
-            on_accent: rgb(0x10201c).into(),
-            window: rgb(0x15171a).into(),
-            plate: rgb(0x1c1e22).into(),
-            popup: rgb(0x25282d).into(),
-            field: rgba(0xffffff0a).into(),
-            line: rgba(0xffffff12).into(),
-            edge: rgba(0xffffff26).into(),
-            hover: rgba(0xffffff0d).into(),
-            active: rgba(0xffffff1a).into(),
-            selection: rgba(0x7fb3a840).into(),
-            current_line: rgba(0xffffff08).into(),
-            found: rgba(0xd9b36c45).into(),
-            thumb: rgba(0xffffff30).into(),
-            added: rgb(0x9cc29a).into(),
-            modified: rgb(0xd9b36c).into(),
-            removed: rgb(0xe08a84).into(),
-            well: rgb(0x191b1f).into(),
-            ask: rgb(0x322c1c).into(),
-            ask_text: rgb(0xead7a4).into(),
-            ask_line: rgba(0xead7a433).into(),
-            ansi: DARK,
-            size: Sizes::default(),
-        }
-    }
-
-    pub fn light() -> Self {
-        Self {
-            dark: false,
-            text: rgb(0x2a2d33).into(),
-            dim: rgb(0x4f555e).into(),
-            faint: rgb(0x6b727b).into(),
-            ember: rgb(0xc8550f).into(),
-            steel: rgb(0x2f5f9a).into(),
-            accent: rgb(0x2d6b5f).into(),
-            on_accent: rgb(0xffffff).into(),
-            window: rgb(0xeceeec).into(),
-            plate: rgb(0xfbfcfb).into(),
-            popup: rgb(0xffffff).into(),
-            field: rgba(0x20302808).into(),
-            line: rgba(0x2030281c).into(),
-            edge: rgba(0x20302836).into(),
-            hover: rgba(0x2030280d).into(),
-            active: rgba(0x2030281c).into(),
-            selection: rgba(0x2d6b5f30).into(),
-            current_line: rgba(0x20302809).into(),
-            found: rgba(0xe8c05a70).into(),
-            thumb: rgba(0x20302833).into(),
-            added: rgb(0x23633d).into(),
-            modified: rgb(0x80591a).into(),
-            removed: rgb(0xa83a2c).into(),
-            well: rgb(0xf5f7f5).into(),
-            ask: rgb(0xf8efd6).into(),
-            ask_text: rgb(0x5a430f).into(),
-            ask_line: rgba(0x5a430f33).into(),
-            ansi: LIGHT,
-            size: Sizes::default(),
-        }
+        Self::named(ThemeName::Dark)
     }
 
     pub fn change(&self, change: &Change) -> Hsla {
@@ -190,20 +169,19 @@ impl Theme {
     }
 
     pub fn syntax(&self, hl: Hl) -> Hsla {
-        let (dark, light) = match hl {
-            Hl::Keyword => (0xc9a6d8, 0x7a4a86),
-            Hl::Function | Hl::Heading => (0x8fb4e0, 0x2f5f9a),
-            Hl::Type | Hl::Constructor | Hl::Module => (0xd9b36c, 0x80591a),
-            Hl::String | Hl::Literal => (0x9cc29a, 0x3c6a39),
-            Hl::Number | Hl::Constant | Hl::Escape | Hl::Attribute | Hl::Label => {
-                (0xd8a583, 0x8f4a1c)
-            }
-            Hl::Comment => (0x99a1ab, 0x5f6670),
-            Hl::VariableBuiltin | Hl::Property | Hl::Tag => (0xdf9f9b, 0x9c403a),
-            Hl::Operator | Hl::Link => (0x86bcc0, 0x1f6670),
-            Hl::Punctuation => (0xa9b0b9, 0x5a6069),
-            Hl::Emphasis => (0xe4e6ea, 0x2a2d33),
-        };
-        rgb(if self.dark { dark } else { light }).into()
+        let p = self.name.palette();
+        rgb(match hl {
+            Hl::Keyword => p.keyword,
+            Hl::Function | Hl::Heading => p.function,
+            Hl::Type | Hl::Constructor | Hl::Module => p.kind,
+            Hl::String | Hl::Literal => p.string,
+            Hl::Number | Hl::Constant | Hl::Escape | Hl::Attribute | Hl::Label => p.number,
+            Hl::Comment => p.comment,
+            Hl::VariableBuiltin | Hl::Property | Hl::Tag => p.property,
+            Hl::Operator | Hl::Link => p.operator,
+            Hl::Punctuation => p.punctuation,
+            Hl::Emphasis => p.text,
+        })
+        .into()
     }
 }

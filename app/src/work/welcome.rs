@@ -1,5 +1,6 @@
-//! What an empty pane shows: where one is, the few things one starts with, and what one can go
-//! on with. Help explains all the rest, with the shortcuts worth learning.
+//! What an empty pane shows: where one is, the few things one starts with, what one can go on
+//! with, and a tour of what there is (`tour`). Help lists it all, with the shortcuts worth
+//! learning.
 
 use std::path::{Path, PathBuf};
 
@@ -13,12 +14,14 @@ use hefest_core::model::agent::{ago, place};
 
 use crate::agents::others;
 use crate::base::actions::*;
+use crate::base::icons::big;
 use crate::base::sizes::ROUND;
 use crate::base::theme::Theme;
 use crate::base::ui::program_icon;
 use crate::base::ui::{button, heat, icon, icon_label, key_cap, popup, tip};
 use crate::work::Workspace;
 use crate::work::commands::keys_of;
+use crate::work::tour::FEATURES;
 use hefest_sys::now;
 
 /// The terminal app's logo.
@@ -126,6 +129,13 @@ const GO_ON: usize = 5;
 const GO_ON_BLANK: usize = 3;
 const FOLDERS: usize = 6;
 const FOLDERS_BESIDE: usize = 3;
+
+/// How wide a pane has to be for the tour, and for it beside the rest; how wide the rest gets then,
+/// and the tour.
+const NARROW: f32 = 560.;
+const BESIDE: f32 = 860.;
+const START: f32 = 440.;
+const TOUR: f32 = 620.;
 
 /// Something to start with.
 struct Start {
@@ -290,6 +300,26 @@ impl Workspace {
             open,
             commands,
         ]
+    }
+
+    /// What else there is, with the first sentence about it.
+    fn more(&self, window: &Window) -> impl Iterator<Item = Start> {
+        const MORE: [&str; 9] = [
+            "NewSession",
+            "ShowAgents",
+            "ShowResult",
+            "SwitchLayout",
+            "TalkToAgent",
+            "AwakeAgents",
+            "TogglePreview",
+            "AddFolder",
+            "ChooseTheme",
+        ];
+        let rest = FEATURES.iter().filter(|f| MORE.contains(&f.by[0]));
+        rest.map(|f| {
+            let help = f.about.split_inclusive(". ").next().unwrap_or(f.about);
+            way(big(f.icon), f.name, help.trim(), (f.action)(), window)
+        })
     }
 
     fn has_brain(&self) -> bool {
@@ -482,12 +512,22 @@ impl Workspace {
 
     /// Arrows and ↩ choose a way to start; digits open a recent folder.
     pub fn welcome_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.modifiers.modified() || !self.welcoming(window) {
+        let m = e.keystroke.modifiers;
+        if e.keystroke.key == "space" && self.welcoming(window) && !self.help && self.has_tour() {
+            let others = m.control || m.alt || m.platform || m.function;
+            if !others {
+                self.step_tour(m.shift, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if m.modified() || !self.welcoming(window) {
             return;
         }
         // Those that are side by side, and all.
         let (tiles, mut runs): (usize, Vec<Run>) = if self.help {
-            (0, self.starts(window).into_iter().map(|s| s.run).collect())
+            let all = self.starts(window).into_iter().chain(self.more(window));
+            (0, all.map(|s| s.run).collect())
         } else {
             let all = self.ways(window, cx);
             let rows = all.lists.into_iter().flat_map(|l| l.1);
@@ -807,6 +847,19 @@ impl Workspace {
         let chosen = self.welcoming(window) && !self.help;
         let chosen = chosen.then_some(self.welcome_at);
         let Ways { first, lists } = self.ways(window, cx);
+        // Beside the rest where there is room for both, else below it.
+        let beside = width >= BESIDE;
+        let start_wide = START.min(width * 0.44);
+        let tour = (self.has_tour() && width >= NARROW).then(|| {
+            let room = if beside {
+                width - start_wide - 40.
+            } else {
+                width
+            };
+            self.draw_tour((room - 48.).min(TOUR), window, cx)
+        });
+        let beside = beside && tour.is_some();
+        let width = if beside { start_wide + 48. } else { width };
         // Side by side while each has room for its text.
         let across = match first.len() {
             n if width >= 160. * n as f32 => n,
@@ -862,32 +915,74 @@ impl Workspace {
                 Box::new(CreateSetup),
             )
         });
-        let quiet = |id, name: &str, a: Box<dyn Action>| {
-            let keys = keys_of(a.as_ref(), window);
-            button(id, name.to_string(), false, t)
+        let quiet = |id, name: &str, a: Option<Box<dyn Action>>| {
+            let keys = a.as_ref().map(|a| keys_of(a.as_ref(), window));
+            let b = button(id, name.to_string(), false, t)
                 .border_color(gpui::transparent_black())
                 .px(px(6.))
                 .text_color(t.dim)
-                .child(div().text_color(t.faint).child(keys))
-                .on_click(move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx))
+                .children(keys.map(|k| div().text_color(t.faint).child(k)));
+            match a {
+                Some(a) => {
+                    b.on_click(move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx))
+                }
+                None => b,
+            }
         };
-        let foot = div()
+        let way = |id, name, a: Box<dyn Action>| quiet(id, name, Some(a));
+        let links = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .children(brain)
-            .children(setup)
-            .child(div().flex_1())
-            .child(quiet(
+            // Their words begin where all the others do.
+            .ml(px(-7.))
+            .child(way(
                 "all-commands",
                 "All commands",
                 Box::new(CommandPalette),
             ))
-            .child(quiet("all-help", "Help and shortcuts", Box::new(ShowHelp)));
+            .child(way("all-help", "Help", Box::new(ShowHelp)))
+            .when(!self.has_tour(), |d| {
+                let show = quiet("show-tour", "Get to know Hefest", None);
+                d.child(
+                    show.debug_selector(|| "show-tour".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.show_tour(true, cx))),
+                )
+            });
+        let foot = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .when(brain.is_some() || setup.is_some(), |d| {
+                let offers = div().flex().flex_wrap().gap_2();
+                d.child(offers.children(brain).children(setup))
+            })
+            .child(links);
         // Whole pixels for each cell. Large where there is nothing else yet.
         let most = if blank { 6. } else { 3. };
         let cell = ((width - 48.) / COLUMNS).floor().clamp(2., most);
+        let start = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(24.))
+            .child(logo(cell, t))
+            .child(self.whereabouts(cx))
+            .child(first)
+            .children(lists.into_iter().flatten())
+            .child(foot);
+        let all = match beside {
+            true => div()
+                .flex()
+                .items_start()
+                .justify_center()
+                .gap(px(40.))
+                .w_full()
+                .child(start.flex_none().w(px(start_wide)))
+                .child(div().flex_1().min_w_0().max_w(px(TOUR)).children(tour)),
+            false => start.w_full().max_w(px(720.)).children(tour),
+        };
         div()
             .id("welcome")
             .size_full()
@@ -902,19 +997,7 @@ impl Workspace {
                     .w_full()
                     .px_6()
                     .py_6()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .max_w(px(720.))
-                            .gap(px(24.))
-                            .child(logo(cell, t))
-                            .child(self.whereabouts(cx))
-                            .child(first)
-                            .children(lists.into_iter().flatten())
-                            .child(foot),
-                    ),
+                    .child(all),
             )
             .into_any_element()
     }
@@ -923,7 +1006,8 @@ impl Workspace {
     fn explained(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let wide = width >= 800.;
-        let starts = self.starts(window).into_iter().enumerate();
+        let starts = self.starts(window).into_iter().chain(self.more(window));
+        let starts = starts.enumerate();
         let starts: Vec<_> = starts
             .map(|(i, s)| self.start_row(i, s, self.welcome_at == i, cx))
             .collect();

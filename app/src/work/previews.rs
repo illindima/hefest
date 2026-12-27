@@ -124,6 +124,20 @@ impl Workspace {
         self.open_text(&path, window, cx);
     }
 
+    /// Markdown as its readers see it, anything else as it opens.
+    pub fn read_text(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if Preview::of(path) != Some(Preview::Markdown) {
+            return self.open_file(path, window, cx);
+        }
+        match self.preview_of(path, cx) {
+            Some(open) => self.show(&open, window, cx),
+            None => {
+                let pane = self.main_pane();
+                self.add_preview(path, pane, window, cx);
+            }
+        }
+    }
+
     fn follow_link(
         &mut self,
         from: &Entity<PreviewView>,

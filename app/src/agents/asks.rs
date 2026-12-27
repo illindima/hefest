@@ -111,6 +111,7 @@ pub fn respond(action: &str, cx: &mut App) -> bool {
 
 impl Workspace {
     pub fn answer(&mut self, request: &Request, said: Answer, cx: &mut Context<Self>) {
+        self.tried("AllowAgent");
         match answer(request, said, cx) {
             Ok(()) => {
                 self.agents.answered(request);

@@ -1024,8 +1024,9 @@ impl Workspace {
             _ if loud => None,
             [] => None,
             [w] => Some(icon(program_icon(w.program()), t.faint).into_any_element()),
+            // Its buttons need the room.
+            _ if wide < 340. => None,
             // Which programs, at a glance.
-            _ if self.lays_agents() && wide < 340. => None,
             all if self.lays_agents() => Some(
                 div()
                     .flex()
@@ -1090,8 +1091,17 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .gap_1p5()
-                    .children(self.card_buttons(c, loud, columns, cx))
-                    .child(div().flex_1())
+                    // Whatever there is no room for, the menu beside them has it, too.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .items_center()
+                            .gap_1p5()
+                            .children(self.card_buttons(c, loud, columns, cx)),
+                    )
                     .children(who)
                     .child(
                         icon_button("card-more", "more", t)

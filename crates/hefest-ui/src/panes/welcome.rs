@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use hefest_core::config::{AwakeWhen, ThemeName};
 use hefest_core::model::agent;
 use hefest_core::{
     Action, AppState, COMMANDS, Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind,
@@ -179,6 +180,10 @@ impl Entry {
         self
     }
 }
+
+/// Rows that only a screen of this many lines has room for.
+const ROOMY: u16 = 34;
+const SET_ONCE: [&str; 3] = ["Tests for agents", "Stay awake", "Next theme"];
 
 /// The "Start" rows, with what the state knows about each.
 fn start(state: &AppState) -> Vec<Entry> {
@@ -413,6 +418,44 @@ fn start(state: &AppState) -> Vec<Entry> {
     out.push(
         Entry::command(
             state,
+            "agent.tests",
+            "Tests for agents",
+            "An agent is only done when they pass; if they fail, it goes on working.",
+        )
+        .detail("what has to pass before one is done", Tone::Dim),
+    );
+    let on = state.config.awake.when == AwakeWhen::Agents;
+    out.push(
+        Entry::command(
+            state,
+            "awake.agents",
+            "Stay awake",
+            "Keeps the computer awake for as long as an agent works, and no longer.",
+        )
+        .detail(
+            if on {
+                "while an agent works"
+            } else {
+                "turn it on for long work"
+            },
+            if on { Tone::Good } else { Tone::Dim },
+        ),
+    );
+    let theme = state.config.ui.theme;
+    let next = ThemeName::ALL.iter().cycle().skip_while(|t| **t != theme);
+    let next = next.copied().nth(1).unwrap_or_default();
+    let mut themes = Entry::command(
+        state,
+        "",
+        "Next theme",
+        "Shows it at once and keeps it. In the command list, type “theme” to see them all.",
+    )
+    .detail(format!("now {}", theme.title()), Tone::Dim);
+    themes.action = Action::SetTheme(next);
+    out.push(themes);
+    out.push(
+        Entry::command(
+            state,
             "workspace.open",
             "Open folder…",
             "Opens another folder; this one's layout is saved.",
@@ -632,7 +675,11 @@ impl Pane for WelcomePane {
         };
 
         // The rows that run something.
-        let start = start(state);
+        let mut start = start(state);
+        // On a small screen the recent folders matter more than what one sets once.
+        if area.height < ROOMY {
+            start.retain(|e| !SET_ONCE.contains(&e.label.as_str()));
+        }
         self.recent_from = start.len();
         self.entries = start;
         self.entries.extend(recent(state));

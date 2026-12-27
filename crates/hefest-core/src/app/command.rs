@@ -1,7 +1,7 @@
 //! The static command registry. The palette lists these and the keymap binds to their ids.
 
 use crate::app::action::{Action, KeepAwake, PaneCommand};
-use crate::config::AwakeWhen;
+use crate::config::{AwakeWhen, ThemeName};
 use crate::model::agent::Answer;
 use crate::model::find::FindRequest;
 use crate::model::layout::{Arrange, Axis, Dir, PaneKind};
@@ -140,6 +140,19 @@ commands! {
         Action::KeepAwake(KeepAwake::When(AwakeWhen::Open));
     "awake.off", "Awake: let the computer sleep" => Action::KeepAwake(KeepAwake::When(AwakeWhen::Off));
     "awake.screen", "Awake: keep the screen on too, or let it turn off" => Action::KeepAwake(KeepAwake::Screen);
+    "theme.dark", "Theme: Hefest Dark" => Action::SetTheme(ThemeName::Dark);
+    "theme.forge", "Theme: Forge" => Action::SetTheme(ThemeName::Forge);
+    "theme.contrast", "Theme: High Contrast" => Action::SetTheme(ThemeName::Contrast);
+    "theme.nord", "Theme: Nord" => Action::SetTheme(ThemeName::Nord);
+    "theme.tokyo_night", "Theme: Tokyo Night" => Action::SetTheme(ThemeName::TokyoNight);
+    "theme.catppuccin", "Theme: Catppuccin Mocha" => Action::SetTheme(ThemeName::Catppuccin);
+    "theme.gruvbox", "Theme: Gruvbox" => Action::SetTheme(ThemeName::Gruvbox);
+    "theme.rose_pine", "Theme: Rosé Pine" => Action::SetTheme(ThemeName::RosePine);
+    "theme.light", "Theme: Hefest Light" => Action::SetTheme(ThemeName::Light);
+    "theme.paper", "Theme: Paper" => Action::SetTheme(ThemeName::Paper);
+    "theme.catppuccin_latte", "Theme: Catppuccin Latte" => Action::SetTheme(ThemeName::CatppuccinLatte);
+    "theme.gruvbox_light", "Theme: Gruvbox Light" => Action::SetTheme(ThemeName::GruvboxLight);
+    "theme.rose_pine_dawn", "Theme: Rosé Pine Dawn" => Action::SetTheme(ThemeName::RosePineDawn);
     "brain.open", "Brain: notes and search" => Action::OpenBrain;
     "brain.create", "Brain: create a brain for this folder (and tell Claude Code)" => Action::CreateBrain;
     "brain.note", "Brain: new note from the selection" => Action::NoteFromSelection;

@@ -458,3 +458,71 @@ fn a_click_on_the_frame_leaves_the_keyboard_where_it_was(cx: &mut TestAppContext
         assert_eq!(w.search.input.read(cx).text(), "one");
     });
 }
+
+#[gpui::test]
+fn the_tour_shows_one_thing_after_the_other_and_ticks_off_what_is_used(cx: &mut TestAppContext) {
+    use crate::work::tour::FEATURES;
+    let (view, mut cx) = four_tabs("tour", cx);
+    let cx = &mut cx;
+    cx.simulate_resize(gpui::size(px(4600.), px(1000.)));
+    agent(AgentStatus::Idle, &view, cx);
+    cx.dispatch_action(SplitRight);
+    cx.run_until_parked();
+    let at = |cx: &VisualTestContext| view.read_with(cx, |w, _| w.tour.at());
+    assert!(cx.debug_bounds("tour").is_some());
+    let first = at(cx);
+    cx.simulate_keystrokes("space space shift-space");
+    assert_eq!(at(cx), first + 1);
+    // Every picture can be drawn, wide and narrow.
+    for width in [4600., 3000.] {
+        cx.simulate_resize(gpui::size(px(width), px(1000.)));
+        for (i, f) in FEATURES.iter().enumerate() {
+            view.update(cx, |w, cx| w.go_in_tour(i, cx));
+            cx.run_until_parked();
+            let name = f.name;
+            let shown = cx.debug_bounds("tour-go").is_some();
+            assert!(shown, "{name}, {width} wide: {:?}", cx.debug_bounds("tour"));
+        }
+        // The last row has a gap, and its names are as wide as those above.
+        let wide = |id, cx: &mut VisualTestContext| cx.debug_bounds(id).unwrap().size.width;
+        let (last, above) = (wide("tour-14", cx), wide("tour-12", cx));
+        assert!(
+            (last - above).abs() < px(1.),
+            "{last} and {above}, {width} wide"
+        );
+    }
+    let has = |action: &str, cx: &VisualTestContext| {
+        let f = FEATURES.iter().find(|f| f.by.contains(&action)).unwrap();
+        view.read_with(cx, |w, _| w.tour.has(f))
+    };
+    assert!(!has("ShowGit", cx));
+    cx.dispatch_action(ShowGit);
+    assert!(has("ShowGit", cx) && !has("AddFolder", cx));
+    press("hide-tour", cx);
+    assert!(cx.debug_bounds("tour").is_none());
+    press("show-tour", cx);
+    assert!(cx.debug_bounds("tour").is_some());
+}
+
+#[gpui::test]
+fn a_theme_is_seen_before_it_is_chosen(cx: &mut TestAppContext) {
+    use hefest_core::config::ThemeName;
+    use hefest_core::config::mac::MacTheme;
+    let (view, mut cx) = four_tabs("themes", cx);
+    let cx = &mut cx;
+    let now =
+        |cx: &VisualTestContext| view.read_with(cx, |w, _| (w.theme.name, w.config.mac.theme));
+    let (before, _) = now(cx);
+    cx.dispatch_action(ChooseTheme);
+    cx.simulate_keystrokes("n o r d");
+    assert_eq!(now(cx), (ThemeName::Nord, MacTheme::Auto));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(now(cx), (before, MacTheme::Auto));
+    cx.dispatch_action(ChooseTheme);
+    cx.simulate_keystrokes("p a p e r enter");
+    assert_eq!(now(cx), (ThemeName::Paper, MacTheme::Is(ThemeName::Paper)));
+    // Again, it begins at that one.
+    cx.dispatch_action(ChooseTheme);
+    cx.simulate_keystrokes("down");
+    assert_eq!(now(cx).0, ThemeName::CatppuccinLatte);
+}

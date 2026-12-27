@@ -42,7 +42,8 @@ fn the_layout_changes_and_everything_stays(cx: &mut TestAppContext) {
     view.read_with(cx, |w, _| {
         let (_, menu) = w.menu.as_ref().unwrap();
         let on: Vec<_> = menu.iter().map(|c| c.on).collect();
-        assert_eq!(on, [Some(true), Some(false), Some(false)]);
+        assert_eq!(on, [Some(true), Some(false), Some(false), None]);
+        assert_eq!(menu[3].title, "Theme…");
     });
     press("menu-1", cx);
     view.read_with(cx, |w, _| {
@@ -255,5 +256,27 @@ fn every_command_and_button_is_there_in_every_layout(cx: &mut TestAppContext) {
             .filter(|b| cx.debug_bounds(b).is_none());
         let gone: Vec<_> = gone.collect();
         assert!(gone.is_empty(), "{gone:?} in {layout:?}");
+    }
+}
+
+#[gpui::test]
+fn the_menu_of_a_card_stays_on_it(cx: &mut TestAppContext) {
+    use hefest_core::config::mac::AppLayout;
+    let dir = tempfile::tempdir().unwrap();
+    let [web, ..] = repos(dir.path());
+    let view = opened(dir.path(), &web, cx);
+    std::fs::write(web.join("a.rs"), "fn changed() {}\n").unwrap();
+    let cx = &mut window(cx);
+    for layout in AppLayout::ALL.into_iter().filter(|l| *l != AppLayout::Menu) {
+        view.update_in(cx, |w, window, cx| w.set_layout(layout, window, cx));
+        agent(AgentStatus::Done, &view, cx);
+        agent(AgentStatus::Done, &view, cx);
+        for wide in [1100., 1280., 1700.] {
+            cx.simulate_resize(gpui::size(px(wide), px(821.)));
+            cx.run_until_parked();
+            let card = cx.debug_bounds("card-0").unwrap();
+            let menu = cx.debug_bounds("card-more").unwrap();
+            assert!(menu.right() < card.right(), "{layout:?}, {wide} wide");
+        }
     }
 }

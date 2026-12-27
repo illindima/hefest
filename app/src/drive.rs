@@ -2,7 +2,8 @@
 //!
 //! One step a line: `key cmd-p`, `type text`, `click x y [count]`, `jump x y` (⌘ held), `menu x y`
 //! (right click), `hover x y`, `drag x y x y`, `hold x y x y` (a drag not let go),
-//! `shift` (twice), `scroll x y dy`, `zoom x y dy` (the same, ⌘ held), `wait ms`, `shot file.png`, `frames n` (redraw n times and print how
+//! `shift` (twice), `scroll x y dy`, `zoom x y dy` (the same, ⌘ held), `wait ms`, `shot file.png`,
+//! `sharp file` (twice as sharp, in quarters: `file-0.png` to `file-3.png`), `frames n` (redraw n times and print how
 //! long each took), `expect text` (in the terminal), `open folder` (in a new window),
 //! `window n` (the next steps go to it), `yes` (to every question from here on), `quit`.
 
@@ -10,8 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AsyncApp, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Window, point, px,
+    App, AsyncApp, Div, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Styled, Window, point,
+    px, relative,
 };
 
 /// The window the steps go to, by the order they were opened.
@@ -19,6 +21,17 @@ static FRONT: AtomicUsize = AtomicUsize::new(0);
 
 fn front() -> usize {
     FRONT.load(Ordering::Relaxed)
+}
+
+/// The quarter of the window that is drawn at its top left: a picture has the size of the screen's
+/// pixels, so one that is twice as sharp is taken in four.
+static PART: AtomicUsize = AtomicUsize::new(0);
+
+pub fn shifted(all: Div) -> Div {
+    let part = PART.load(Ordering::Relaxed);
+    all.relative()
+        .left(relative(-0.5 * (part % 2) as f32))
+        .top(relative(-0.5 * (part / 2) as f32))
 }
 
 /// Questions are answered with yes after the step `yes`, and printed.
@@ -190,6 +203,22 @@ async fn step(line: &str, cx: &mut AsyncApp) -> Result<(), String> {
                 let image = w.render_to_image().map_err(|e| e.to_string())?;
                 image.save(path).map_err(|e| e.to_string())
             })??;
+        }
+        "sharp" => {
+            wait(cx, 120).await;
+            for part in 0..4 {
+                PART.store(part, Ordering::Relaxed);
+                on_window(cx, |w, cx| {
+                    w.set_scale_factor(2.);
+                    w.draw(cx).clear(cx);
+                    let image = w.render_to_image().map_err(|e| e.to_string())?;
+                    image
+                        .save(format!("{rest}-{part}.png"))
+                        .map_err(|e| e.to_string())
+                })??;
+            }
+            PART.store(0, Ordering::Relaxed);
+            on_window(cx, |w, _| w.set_scale_factor(1.))?;
         }
         "frames" => {
             let n = nums[0] as usize;

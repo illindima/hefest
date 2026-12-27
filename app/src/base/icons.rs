@@ -33,7 +33,7 @@ icons!(
     "doing" "done" "down" "edit" "error" "eye" "file-code" "file-image" "file-text" "files"
     "fold" "folder" "globe" "grip" "history" "keyboard" "keys" "kiro" "layout" "left" "mic" "minus" "more" "note"
     "panes" "pin" "play" "plug" "plus" "pull" "refresh" "right" "search" "shelf" "sidebar" "simple" "sliders" "split" "split-down" "stop" "tasks"
-    "terminal" "todo" "trash" "trees" "undo" "unfold" "up" "user" "voice" "warning" "working" "zoom"
+    "terminal" "theme" "todo" "trash" "trees" "undo" "unfold" "up" "user" "voice" "warning" "working" "zoom"
 );
 
 #[cfg(test)]

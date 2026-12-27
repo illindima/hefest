@@ -7,6 +7,7 @@ use gpui::{
     div, prelude::*, px, svg,
 };
 use hefest_core::AgentStatus;
+use hefest_core::config::ThemeName;
 use hefest_core::model::agent::program;
 
 use crate::base::icons::big;
@@ -117,6 +118,25 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla, t: Theme) -> Div {
         .text_color(color)
         .bg(color.opacity(0.14))
         .child(text.into())
+}
+
+/// What a theme looks like: its ground, and what is written, pressed and live on it.
+pub fn swatch(name: ThemeName) -> Div {
+    let t = Theme::named(name);
+    let dot = |color| div().size(px(5.)).rounded_full().bg(color);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .w(px(28.))
+        .h(px(18.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.plate)
+        .children([t.text, t.accent, t.ember].map(dot))
 }
 
 /// The top of the side panel: its name and its buttons.

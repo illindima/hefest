@@ -11,7 +11,7 @@
 use std::io;
 use std::path::Path;
 
-use hefest_core::config::{AwakeConfig, Config};
+use hefest_core::config::AwakeConfig;
 
 /// The computer stays awake until this is dropped, or this program ends, however it does.
 #[derive(Debug)]
@@ -94,19 +94,8 @@ impl Keeper {
 
 /// Writes it into `config.yaml`, where all else stays as it is.
 pub fn keep_setting(file: &Path, awake: AwakeConfig) -> io::Result<()> {
-    let text = match std::fs::read_to_string(file) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Config::template().into(),
-        read => read?,
-    };
-    let by_hand = || io::Error::other("set awake.when and awake.screen in config.yaml by hand");
-    let new = awake.written(&text).ok_or_else(by_hand)?;
-    if new == text {
-        return Ok(());
-    }
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    crate::files::write_whole(file, new.as_bytes())
+    let by_hand = "set awake.when and awake.screen in config.yaml by hand";
+    crate::files::change_settings(file, |text| awake.written(text), by_hand)
 }
 
 #[cfg(unix)]

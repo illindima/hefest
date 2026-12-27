@@ -404,10 +404,16 @@ Open: Kiro and Copilot with the real programs; everything of the above on Window
 
 Open: the server is not set up yet; the Mac's build at Codemagic; the voice modes with real accounts and a microphone; Windows.
 
+## After 0.11.0 ✅
+- [x] A tour of fifteen features on the app's welcome screen, with ticks for what was used
+- [x] Thirteen themes for both versions, and a list in the app that shows each one before it is chosen
+- [x] The agents' answers in the result as the Markdown they are
+- [x] Fixed: on a narrow card of the shelf, the number of agents pushed its menu out of sight
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source
-- Themes, full keymap customization UI
+- Full keymap customization UI
 - [x] Releases from a tag (`.github/workflows/release.yml`): static Linux (x86_64, arm64),
   macOS (arm64, x86_64), Windows x64 archives with checksums; `install.sh` / `install.ps1`
   one-liners (see `docs/RELEASING.md`)

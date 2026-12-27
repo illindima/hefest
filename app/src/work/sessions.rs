@@ -37,7 +37,10 @@ impl Host {
 
 impl Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.front.clone())
+        let all = div().size_full().child(self.front.clone());
+        #[cfg(feature = "drive")]
+        let all = crate::drive::shifted(all);
+        all
     }
 }
 

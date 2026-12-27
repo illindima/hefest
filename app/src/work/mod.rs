@@ -14,6 +14,7 @@ pub mod session;
 pub mod sessions;
 pub mod settings;
 pub mod tasks;
+pub mod tour;
 pub mod updates;
 pub mod welcome;
 
@@ -186,6 +187,9 @@ pub struct Workspace {
     pub help: bool,
     /// The chosen way to start on it.
     pub welcome_at: usize,
+    pub tour: crate::work::tour::Tour,
+    /// A theme is only being looked at.
+    pub looking: bool,
     /// When shift was last pressed alone.
     shift: Option<Instant>,
     toasts: Vec<Toast>,
@@ -318,6 +322,8 @@ impl Workspace {
             };
         }
         let theme = Theme::of(window.appearance(), &config.mac);
+        let data = paths.as_ref().map(|p| p.data_dir.as_path());
+        let tour = crate::work::tour::Tour::new(data);
         let first = PaneId(1);
         let mut tree = Node::leaf(first);
         let wide = SIDE_WIDTH / f32::from(AREA.width);
@@ -389,6 +395,8 @@ impl Workspace {
             comment: None,
             help: false,
             welcome_at: 0,
+            tour,
+            looking: false,
             shift: None,
             toasts: Vec::new(),
             next_toast: 0,
@@ -1045,13 +1053,16 @@ impl Workspace {
             None => window.focused(cx),
         };
         let events = cx.subscribe_in(&picker, window, move |this, _, event, window, cx| {
-            if let PickerEvent::Peek(text) = event {
-                return this.peek(text.clone(), cx);
+            match event {
+                PickerEvent::Peek(text) => return this.peek(text.clone(), cx),
+                PickerEvent::Look(look) => return look(this, window, cx),
+                _ => {}
             }
             this.peek(String::new(), cx);
             this.close_picker(window, cx);
+            this.end_look(window, cx);
             match event {
-                PickerEvent::Close | PickerEvent::Peek(_) => {}
+                PickerEvent::Close | PickerEvent::Peek(_) | PickerEvent::Look(_) => {}
                 PickerEvent::Run(run) => {
                     this.answered(of, |this| run(this, window, cx));
                 }
@@ -1862,7 +1873,10 @@ impl Render for Workspace {
         let this = cx.entity();
         macro_rules! on {
             ($d:expr, $($action:ident => |$this:ident, $w:ident, $c:ident| $body:expr;)*) => {
-                $d$(.on_action(cx.listener(|$this: &mut Self, _: &$action, $w, $c| { $body; })))*
+                $d$(.on_action(cx.listener(|$this: &mut Self, _: &$action, $w, $c| {
+                    $this.tried(stringify!($action));
+                    $body;
+                })))*
             };
         }
         let root = div()
@@ -1951,6 +1965,7 @@ impl Render for Workspace {
             RenameSession => |this, w, cx| this.rename_session(w, cx);
             CloseSession => |this, w, cx| this.close_session(w, cx);
             SwitchLayout => |this, w, cx| this.set_layout(this.config.mac.layout.other(), w, cx);
+            ChooseTheme => |this, w, cx| this.pick_theme(w, cx);
             EvenPanes => |this, _w, cx| { this.tree.even_out(); cx.notify() };
             ZoomPane => |this, _w, cx| { this.zoomed = !this.zoomed; cx.notify() };
             FocusLeft => |this, w, cx| this.focus_dir(Dir::Left, w, cx);

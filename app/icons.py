@@ -267,6 +267,7 @@ ICONS = {
     "voice": lambda p: [p.line(f"M{x} -{h}V{h}") for x, h in zip(small(p, (-7, -3.5, 0, 3.5, 7), (-6, -3, 0, 3, 6)), (1, 4, 7, 4, 1))],
     "stop": lambda p: p.path("M-4 -4H4V4H-4Z", soft=True),
     "bug": lambda p: (p.box(-3, -4, 3, 6, 3, True), p.line("M-7 1H-3M3 1H7M0 -1V6"), p.path("M-6 -4L-3 -2M6 -4L3 -2M-6 6L-3 4M6 6L3 4M-2 -7L-1 -5M2 -7L1 -5", 1.1)),
+    "theme": lambda p: p.path("M0 -7Q5 -1 5 2A5<-5 2Q-5 -1 0 -7Z", 1.1, soft=True),
     "sliders": lambda p: (
         p.line("M-7 -4H0M4 -4H7M-7 4H-4M0 4H7"),
         p.ring(2, -4, 2, soft=True),

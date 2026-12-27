@@ -1,13 +1,20 @@
 //! Colors and glyph sets. Themes adapt to the terminal: true color where available,
 //! the 16 ANSI colors otherwise (which also respects the user's terminal palette).
 
-use hefest_core::config::{IconMode, ThemeName};
+use hefest_core::config::theme::mix;
+use hefest_core::config::{IconMode, Palette, ThemeName};
 use hefest_editor::Hl;
+use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 
 #[derive(Debug, Clone)]
 pub struct Theme {
+    pub name: ThemeName,
+    /// The terminal shows any color, not only its 16.
+    pub truecolor: bool,
+    /// What lies behind everything. `Reset`: whatever the terminal has.
+    pub bg: Color,
     pub fg: Color,
     pub dim: Color,
     pub accent: Color,
@@ -112,10 +119,17 @@ impl SyntaxColors {
     };
 }
 
+fn rgb(c: u32) -> Color {
+    Color::from_u32(c)
+}
+
 impl Theme {
     pub fn new(name: ThemeName, truecolor: bool) -> Self {
         match (name, truecolor) {
             (ThemeName::Dark, true) => Self {
+                name,
+                truecolor,
+                bg: Color::Reset,
                 fg: Color::Rgb(0xd8, 0xde, 0xe9),
                 dim: Color::Rgb(0x7a, 0x84, 0x96),
                 accent: Color::Rgb(0xf5, 0x9e, 0x42),
@@ -150,6 +164,9 @@ impl Theme {
                 removed_word_bg: Color::Rgb(0x6a, 0x2c, 0x35),
             },
             (ThemeName::Light, true) => Self {
+                name,
+                truecolor,
+                bg: Color::Reset,
                 fg: Color::Rgb(0x2e, 0x34, 0x40),
                 dim: Color::Rgb(0x6b, 0x72, 0x80),
                 accent: Color::Rgb(0xc2, 0x5e, 0x00),
@@ -183,9 +200,13 @@ impl Theme {
                 added_word_bg: Color::Rgb(0xb9, 0xe6, 0xbf),
                 removed_word_bg: Color::Rgb(0xf4, 0xbf, 0xc5),
             },
-            (name, false) => {
-                let dark = name == ThemeName::Dark;
+            (_, true) => Self::of(name),
+            (_, false) => {
+                let dark = name.palette().dark;
                 Self {
+                    name,
+                    truecolor,
+                    bg: Color::Reset,
                     fg: Color::Reset,
                     dim: if dark { Color::DarkGray } else { Color::Gray },
                     accent: Color::Yellow,
@@ -225,6 +246,80 @@ impl Theme {
                     added_word_bg: Color::Green,
                     removed_word_bg: Color::Red,
                 }
+            }
+        }
+    }
+
+    /// One of the palettes that the app has too. They bring their own background: most would not
+    /// be legible on that of just any terminal.
+    fn of(name: ThemeName) -> Self {
+        let p: &Palette = name.palette();
+        let on = |color: u32, part: f32| rgb(mix(p.plate, color, part));
+        let (line, word) = if p.dark { (0.16, 0.36) } else { (0.14, 0.32) };
+        Self {
+            name,
+            truecolor: true,
+            bg: rgb(p.plate),
+            fg: rgb(p.text),
+            dim: rgb(p.faint),
+            accent: rgb(p.ember),
+            border: on(p.text, if p.strong { 0.6 } else { 0.26 }),
+            border_focused: rgb(p.ember),
+            bar_bg: rgb(p.window),
+            bar_fg: rgb(p.dim),
+            tab_active_bg: on(p.text, 0.14),
+            tab_active_fg: rgb(p.text),
+            badge_fg: rgb(p.plate),
+            badge_normal: rgb(p.accent),
+            badge_palette: rgb(p.keyword),
+            badge_pending: rgb(p.ember),
+            info: rgb(p.steel),
+            warn: rgb(p.modified),
+            error: rgb(p.removed),
+            selection_bg: on(p.accent, 0.28),
+            popup_bg: rgb(p.popup),
+            matched: rgb(p.ember),
+            syntax: SyntaxColors {
+                keyword: rgb(p.keyword),
+                function: rgb(p.function),
+                type_: rgb(p.kind),
+                string: rgb(p.string),
+                number: rgb(p.number),
+                comment: rgb(p.comment),
+                property: rgb(p.property),
+                operator: rgb(p.operator),
+                punctuation: rgb(p.punctuation),
+                attribute: rgb(p.number),
+                tag: rgb(p.property),
+                module: rgb(p.kind),
+                builtin: rgb(p.property),
+            },
+            gutter: on(p.text, 0.4),
+            gutter_active: rgb(p.dim),
+            search_bg: on(p.found, 0.3),
+            current_match_bg: on(p.found, 0.5),
+            occurrence_bg: on(p.steel, 0.2),
+            added: rgb(p.added),
+            removed: rgb(p.removed),
+            modified: rgb(p.modified),
+            added_bg: on(p.added, line),
+            removed_bg: on(p.removed, line),
+            added_word_bg: on(p.added, word),
+            removed_word_bg: on(p.removed, word),
+        }
+    }
+
+    /// Lays its background under all that was drawn without one.
+    pub fn fill(&self, buf: &mut Buffer) {
+        if self.bg == Color::Reset {
+            return;
+        }
+        for cell in &mut buf.content {
+            if cell.bg == Color::Reset {
+                cell.bg = self.bg;
+            }
+            if cell.fg == Color::Reset {
+                cell.fg = self.fg;
             }
         }
     }
@@ -372,6 +467,29 @@ impl Glyphs {
             expanded: "v",
             collapsed: ">",
             check: "ok",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_theme_brings_its_own_background() {
+        let area = ratatui::layout::Rect::new(0, 0, 2, 1);
+        for name in ThemeName::ALL {
+            let theme = Theme::new(name, true);
+            let mut buf = Buffer::empty(area);
+            buf[(1, 0)].bg = Color::Red;
+            theme.fill(&mut buf);
+            // The first two are as they always were: on what the terminal has.
+            let own = !matches!(name, ThemeName::Dark | ThemeName::Light);
+            assert_eq!(buf[(0, 0)].bg != Color::Reset, own, "{name:?}");
+            assert_eq!(buf[(0, 0)].fg != Color::Reset, own);
+            assert_eq!(buf[(1, 0)].bg, Color::Red);
+            // Few colors: those of the terminal, whichever theme it is.
+            assert_eq!(Theme::new(name, false).bg, Color::Reset);
         }
     }
 }

@@ -1,15 +1,18 @@
 //! `config.yaml`: opening it, and following what is saved in it. The app writes to it only
-//! when asked: `⌘,` creates it, and `⌘+`, `⌘-` and the wheel with `⌘` change the zoom in it.
+//! when asked: `⌘,` creates it, `⌘+`, `⌘-` and the wheel with `⌘` change the zoom in it, and a
+//! theme that is chosen is kept there.
 
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use gpui::{Context, ScrollEvent, Window};
-use hefest_core::config::{Config, MacConfig};
+use gpui::{Context, ScrollEvent, Window, prelude::*};
+use hefest_core::config::mac::MacTheme;
+use hefest_core::config::{Config, MacConfig, ThemeName};
 
 use crate::base::theme::Theme;
 use crate::work::panes::Item;
+use crate::work::picker::{Choice, Picker, Source};
 use crate::work::{Workspace, read_config, read_plugins};
 
 const LOOK: Duration = Duration::from_millis(700);
@@ -81,6 +84,63 @@ impl Workspace {
         if let Some(up) = self.turns.turn(e.delta) {
             self.zoom_by(Some(up), window, cx);
         }
+    }
+
+    /// Every theme, with what it looks like. Going through them shows each in the whole window.
+    pub fn pick_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let all = [MacTheme::Auto].into_iter();
+        let all: Vec<_> = all.chain(ThemeName::ALL.map(MacTheme::Is)).collect();
+        let now = self.config.mac.theme;
+        let at = all.iter().position(|t| *t == now).unwrap_or(0);
+        let choices = all.into_iter().map(|to| {
+            let (title, about) = match to {
+                MacTheme::Auto => ("As the system is", "Hefest Dark or Hefest Light"),
+                MacTheme::Is(name) => (name.title(), name.about()),
+            };
+            let choice = Choice::new("theme", title, move |w, window, cx| {
+                w.set_theme(to, window, cx);
+            });
+            let choice = choice
+                .detail(about)
+                .words(about)
+                .look(move |w, window, cx| {
+                    w.look_at_theme(to, window, cx);
+                });
+            let choice = choice.hint(if to == now { "now" } else { "" });
+            match to {
+                MacTheme::Auto => choice,
+                MacTheme::Is(name) => choice.theme(name),
+            }
+        });
+        let (from, theme) = (Source::Choices(choices.collect()), self.theme);
+        let picker = cx.new(|cx| Picker::new("Choose a theme", from, theme, cx).at(at));
+        self.show_picker(picker, window, cx);
+    }
+
+    /// Only as long as the list is open.
+    fn look_at_theme(&mut self, to: MacTheme, window: &Window, cx: &mut Context<Self>) {
+        self.looking = true;
+        let was = std::mem::replace(&mut self.config.mac.theme, to);
+        self.restyle(window, cx);
+        self.config.mac.theme = was;
+    }
+
+    /// Nothing was chosen, or it is about to be.
+    pub fn end_look(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.looking) {
+            self.restyle(window, cx);
+        }
+    }
+
+    pub fn set_theme(&mut self, to: MacTheme, window: &Window, cx: &mut Context<Self>) {
+        self.tried("ChooseTheme");
+        if self.config.mac.theme == to {
+            return;
+        }
+        self.config.mac.theme = to;
+        self.restyle(window, cx);
+        let new = |text: &str| MacConfig::with_theme(text, to);
+        self.keep_in_file("The theme", "app.theme", new, cx);
     }
 
     fn zoomed(&mut self, new: bool, say: String, window: &mut Window, cx: &mut Context<Self>) {

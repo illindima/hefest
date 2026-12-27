@@ -27,6 +27,11 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
 
 - **Welcome:** an empty pane shows where you are (branch, changes, agents), four ways to start, and what you can go on
   with: agents that are there, earlier conversations and other folders. Arrows and `↩` choose, digits open a folder.
+  Beside that a **tour** shows fifteen things Hefest does, each with a small drawing, its keys and a button that does
+  it. `Space` goes on, `⇧Space` back. What you have used gets a tick. Its close button hides it for good; "Get to know
+  Hefest" brings it back.
+- **Themes:** thirteen, eight dark and five light. "Theme…" in the View menu or the mode button lists them, and the
+  window shows each one while you go through the list; `esc` leaves things as they were.
 - **Help** (`⇧⌘/`): everything there is, with what it does, and the shortcuts worth learning.
 - **Three modes**, with the same panes, panels and shortcuts. Switch with the mode button in the title bar, `⌥⌘S`, or
   with `app.layout` in `config.yaml`; everything open stays open.
@@ -40,6 +45,7 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
   - **The result** is a pane beside them: what you asked each one, whether the tests pass, which files changed and
     which agent changed them, and the changes themselves. Tests count only if nothing changed after they began. A
     file that a command or you changed says so: nobody knows which agent it was.
+  - Answers are shown as the Markdown they are: headings, lists, tables and code. A link to a file opens the file.
   - What an agent has to say without changing anything, such as a review, can be given to another one. It lands in
     that one's prompt, for you to read and send. A comment on a line goes to the agent that wrote it.
   - **Accept** stages all of it and takes you to the message. Nothing is committed by itself.
@@ -149,7 +155,8 @@ change shows at once, and a mistake in the file changes nothing until it is fixe
 
 ```yaml
 app:
-  theme: auto          # auto (follows the system) | dark | light
+  theme: auto          # auto (follows the system) | dark | forge | contrast | nord | tokyo_night | catppuccin |
+                       # gruvbox | rose_pine | light | paper | catppuccin_latte | gruvbox_light | rose_pine_dawn
   layout: menu         # menu (simple) | shelf (sessions below your work) | agents (side by side)
   zoom: 100            # percent, 70 to 200: all text and rows
   text_size: 12        # menus, tabs, panels
@@ -203,7 +210,7 @@ The app's own icon, an H cut from one hot block, is `assets/app-icon.svg`; `./ic
 
 `cargo test` covers unsaved-file questions, saving, panes, comments, keys and what the hooks
 report. With `--features drive` the app follows a script and saves pictures of its real
-window; the steps are listed in `src/drive.rs`:
+window (`shot`, or `sharp` for one with twice the pixels); the steps are listed in `src/drive.rs`:
 
 ```sh
 HEFEST_DRIVE=steps.txt cargo run --features drive -- ~/some/project

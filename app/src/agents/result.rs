@@ -93,7 +93,7 @@ impl Workspace {
         let target = DiffTarget::Tree(self.home());
         let diff = self.lone_diff(target, window, cx);
         let facts = self.together.facts.clone();
-        let view = cx.new(|_| ResultView::new(facts, diff, theme));
+        let view = cx.new(|cx| ResultView::new(facts, diff, theme, cx));
         let events = cx.subscribe_in(&view, window, Self::on_result);
         self.subscriptions.push(events);
         self.together.view = Some(view.clone());
@@ -299,8 +299,7 @@ impl Workspace {
         let remarks = team.iter().filter_map(|a| {
             let (number, text) = a.answers();
             let done = a.info.status == AgentStatus::Done && number > 0;
-            let only_said = a.files().is_empty() && !text.trim().is_empty();
-            (done && only_said && team.len() > 1).then(|| Remark {
+            (done && !text.trim().is_empty()).then(|| Remark {
                 by: named(a),
                 number,
                 text: text.trim().to_string(),
@@ -346,10 +345,7 @@ impl Workspace {
             return;
         }
         if let Some(view) = &self.together.view {
-            view.update(cx, |v, cx| {
-                v.facts = facts.clone();
-                cx.notify();
-            });
+            view.update(cx, |v, cx| v.show(facts.clone(), cx));
         }
         self.together.facts = facts;
         cx.notify();
@@ -371,6 +367,26 @@ impl Workspace {
             ResultEvent::Pass(what, at) => self.pass_on(*what, *at, cx),
             ResultEvent::Accept => self.accept(window, cx),
             ResultEvent::Files => self.show_section(Section::Files, window, cx),
+            ResultEvent::Link(to) => self.follow_answer(to, window, cx),
+            ResultEvent::Read(path) => {
+                let path = self.home().join(path);
+                self.read_text(&path, window, cx);
+            }
+        }
+    }
+
+    /// Goes where a link in an answer leads: to the web, or to a file of this folder and a line.
+    fn follow_answer(&mut self, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if hefest_sys::outside::is_web(to) {
+            return cx.open_url(to);
+        }
+        let Some((path, line)) = place_in(&self.home(), to) else {
+            return self.say(format!("{to} is not in this folder"), cx);
+        };
+        match line {
+            _ if !path.is_file() => self.say(format!("There is no {to}"), cx),
+            Some(line) => self.open_at(&path, line, 0, window, cx),
+            None => self.read_text(&path, window, cx),
         }
     }
 
@@ -522,8 +538,55 @@ impl Workspace {
     }
 }
 
+/// `src/a.rs:12`, `src/a.rs#L12` or the same from the root of the disk: the file, if it is inside
+/// of `root`, and the line, counted from 0.
+fn place_in(root: &std::path::Path, link: &str) -> Option<(PathBuf, Option<usize>)> {
+    let (link, anchor) = link.split_once('#').unwrap_or((link, ""));
+    let number = |s: &str| s.parse::<usize>().ok();
+    let mut line = anchor.strip_prefix('L').and_then(|l| {
+        let end = l.find(|c: char| !c.is_ascii_digit()).unwrap_or(l.len());
+        number(&l[..end])
+    });
+    let mut path = link;
+    // `a.rs:12:5`, too.
+    while let Some((before, n)) = path
+        .rsplit_once(':')
+        .and_then(|(p, n)| Some((p, number(n)?)))
+    {
+        (path, line) = (before, Some(n));
+    }
+    let inside = std::path::Path::new(path).strip_prefix(root);
+    let path = match inside {
+        Ok(rest) => rest.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"),
+        Err(_) => path.to_string(),
+    };
+    let (to, _) = hefest_preview::markdown::beside(&root.join("answer"), root, &path)?;
+    Some((to, line.map(|l| l.saturating_sub(1))))
+}
+
 /// Where the tests that you start for a folder keep what they have to know.
 fn own_folder(state_dir: PathBuf, root: &std::path::Path) -> PathBuf {
     let key = hefest_brain::store::project_key(root);
     state_dir.join("tests").join(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_in_an_answer_stays_in_the_folder() {
+        let root = std::env::temp_dir().join("shop");
+        let at = |link: &str| place_in(&root, link);
+        let file = |line| Some((root.join("src").join("a.rs"), line));
+        assert_eq!(at("src/a.rs"), file(None));
+        assert_eq!(at("src/a.rs:12"), file(Some(11)));
+        assert_eq!(at("src/a.rs:12:5"), file(Some(11)));
+        assert_eq!(at("src/a.rs#L7-L9"), file(Some(6)));
+        let whole = root.join("src").join("a.rs");
+        assert_eq!(at(&format!("{}:3", whole.display())), file(Some(2)));
+        assert_eq!(at("../secret"), None);
+        assert_eq!(at("src/../../secret:1"), None);
+        assert_eq!(at("javascript:alert(1)"), None);
+    }
 }

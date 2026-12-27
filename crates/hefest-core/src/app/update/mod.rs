@@ -355,6 +355,10 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             fx.push(Effect::KeepAwake);
         }
+        Action::SetTheme(name) => {
+            state.config.ui.theme = name;
+            fx.push(Effect::Theme);
+        }
         Action::AttachToAgent => fx.push(Effect::AttachToAgent),
         Action::CreateBrain => fx.push(Effect::CreateBrain),
         Action::OpenBrain => {

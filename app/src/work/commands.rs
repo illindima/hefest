@@ -216,6 +216,8 @@ pub fn all() -> Vec<Command> {
             "Its folder stays, and what is open in it comes back with it.";
         "layout" "View: Switch mode" SwitchLayout
             "Simple, with your sessions below your work, or with your agents side by side.";
+        "theme" "View: Choose a theme…" ChooseTheme
+            "Dark, light or as the system is. Each is shown as you go through the list.";
         "sidebar" "View: Show or hide the sidebar" ToggleSidebar
             "More room for your code.";
         "plus" "View: Zoom in" ZoomIn

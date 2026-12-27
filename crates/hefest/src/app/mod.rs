@@ -39,6 +39,7 @@ mod tasks;
 mod term;
 #[cfg(test)]
 mod tests;
+mod theme;
 pub mod tickets;
 pub mod trees;
 use git::GitService;

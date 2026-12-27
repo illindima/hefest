@@ -86,6 +86,8 @@ app/              the application: state and the only code that changes it
 config/           the YAML schema
   mod.rs          Config, ProjectConfig, parsing with warnings, the commented template
   setup.rs        Setup → LayoutSnapshot
+  theme.rs        ThemeName, and Palette: the colors of a theme, for both versions
+  palettes.rs     the thirteen palettes; a test measures that every text can be read
 plugin/           what is known about languages and tools: `plugin.yaml` (docs/PLUGINS.md)
   mod.rs          Plugin, Plugins (those in use), the built-in ones from `plugins/`
   projects.rs     finding projects, and the commands that run, test and build them
@@ -118,7 +120,7 @@ pane.rs          the Pane trait, PaneOutcome, Request, PaneMsg
 panes/           one file per pane: editor, file_tree, search, git, diff, log, terminal,
                  agents, worktrees, tickets, brain, preview, welcome, help, scratch
 finder.rs find.rs  the go-to-file and Find in Files overlays
-theme.rs         colours and glyph sets
+theme.rs         a palette as terminal colours, and glyph sets
 ```
 
 ### The app (`app/`, a workspace of its own)
@@ -129,7 +131,8 @@ base/            colors, sizes, icons, buttons and fields, shortcuts, files; kno
 views/           what shows one thing: editor, diff, log, terminal, preview, Markdown, the agents'
                  result. A view tells what happens to it as events
 work/            Workspace (one session: a folder with all that is open in it), its panes, sessions in
-                 a window, saving and restoring, settings, commands, the popup, the welcome screen
+                 a window, saving and restoring, settings, commands, the popup, the welcome screen and its
+                 tour (`tour/`: what it shows, and the drawings)
 frame/           what is around the panes: the bar on the left, the title bar, and the three modes
 agents/          agents in panes, their questions, the voice, those in the background, the result
 code/            git, language servers, searching
