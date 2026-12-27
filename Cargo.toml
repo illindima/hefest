@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["shared/*", "tui/*"]
 
 [workspace.package]
 version = "0.11.0"
@@ -10,22 +10,23 @@ license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/illindima/hefest"
 
 [workspace.dependencies]
-hefest-core = { path = "crates/hefest-core" }
-hefest-ui = { path = "crates/hefest-ui" }
-hefest-sys = { path = "crates/hefest-sys" }
-hefest-editor = { path = "crates/hefest-editor" }
-hefest-fs = { path = "crates/hefest-fs" }
-hefest-diff = { path = "crates/hefest-diff" }
-hefest-git = { path = "crates/hefest-git" }
-hefest-term = { path = "crates/hefest-term" }
-hefest-store = { path = "crates/hefest-store" }
-hefest-brain = { path = "crates/hefest-brain" }
-hefest-lsp = { path = "crates/hefest-lsp" }
-hefest-plugins = { path = "crates/hefest-plugins" }
-hefest-update = { path = "crates/hefest-update" }
-hefest-agents = { path = "crates/hefest-agents" }
-hefest-preview = { path = "crates/hefest-preview" }
-hefest-tracker = { path = "crates/hefest-tracker" }
+hefest-core = { path = "shared/core" }
+hefest-diff = { path = "shared/diff" }
+hefest-editor = { path = "shared/editor" }
+hefest-agents = { path = "shared/agents" }
+hefest-brain = { path = "shared/brain" }
+hefest-fs = { path = "shared/fs" }
+hefest-git = { path = "shared/git" }
+hefest-lsp = { path = "shared/lsp" }
+hefest-plugins = { path = "shared/plugins" }
+hefest-preview = { path = "shared/preview" }
+hefest-sys = { path = "shared/sys" }
+hefest-term = { path = "shared/term" }
+hefest-tracker = { path = "shared/tracker" }
+hefest-update = { path = "shared/update" }
+hefest-tui-state = { path = "tui/state" }
+hefest-tui-view = { path = "tui/view" }
+hefest-tui-store = { path = "tui/store" }
 
 ratatui = "0.30"
 crossterm = { version = "0.29", features = ["event-stream"] }

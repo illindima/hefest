@@ -1,0 +1,15 @@
+---
+source: tui/view/tests/snapshots.rs
+assertion_line: 156
+expression: "h.draw(70, 10)"
+---
+" 1:main.rs                                                     hefest "
+"# main.rs ======================================================= x =#"
+"|    1 fn main() {                                                   |"
+"|    2     let greeting = "héllo, 世界";                           < |" Hidden by multi-width symbols: [(35, " "), (37, " ")]
+"|    3     println!("{greeting}");                                 | |"
+"|    4 }                                                             |"
+"|    5                                                               |"
+"|  Find: greet  1/2                  ^   v   Aa   W   .*   All   x   |"
+"#====================================================================#"
+" NORMAL                  Ln 2, Col 11 · UTF-8 · LF · Spaces: 4 · Rust "

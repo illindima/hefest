@@ -1,0 +1,30 @@
+[package]
+name = "hefest-tui-view"
+description = "The terminal version of Hefest as it is drawn: panes, popups, themes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hefest-core.workspace = true
+hefest-editor.workspace = true
+hefest-diff.workspace = true
+hefest-preview.workspace = true
+hefest-term.workspace = true
+hefest-tui-state.workspace = true
+ratatui.workspace = true
+nucleo.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "render"
+harness = false
+
+[lints]
+workspace = true

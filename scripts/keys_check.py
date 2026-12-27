@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Presses every default key binding in the real `hefest` binary and checks it ran.
 
-Every binding in DEFAULT_BINDINGS (crates/hefest-core/src/keymap.rs) is sent as the bytes a
+Every binding in DEFAULT_BINDINGS (tui/state/src/keymap.rs) is sent as the bytes a
 terminal really sends, in both keyboard encodings:
 
   * legacy: what every terminal sends (ctrl+] is byte 0x1d, arrows are ESC [ C, ...);

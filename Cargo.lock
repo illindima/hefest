@@ -3077,11 +3077,12 @@ dependencies = [
  "hefest-lsp",
  "hefest-plugins",
  "hefest-preview",
- "hefest-store",
  "hefest-sys",
  "hefest-term",
  "hefest-tracker",
- "hefest-ui",
+ "hefest-tui-state",
+ "hefest-tui-store",
+ "hefest-tui-view",
  "hefest-update",
  "ratatui",
  "ropey",
@@ -3130,7 +3131,6 @@ name = "hefest-core"
 version = "0.11.0"
 dependencies = [
  "hefest-diff",
- "nucleo-matcher",
  "regex",
  "serde",
  "serde_ignored",
@@ -3274,14 +3274,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hefest-store"
-version = "0.11.0"
-dependencies = [
- "rusqlite",
- "tempfile",
-]
-
-[[package]]
 name = "hefest-sys"
 version = "0.11.0"
 dependencies = [
@@ -3323,7 +3315,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "hefest-ui"
+name = "hefest-tui-state"
+version = "0.11.0"
+dependencies = [
+ "hefest-core",
+ "nucleo-matcher",
+ "serde_json",
+]
+
+[[package]]
+name = "hefest-tui-store"
+version = "0.11.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
+]
+
+[[package]]
+name = "hefest-tui-view"
 version = "0.11.0"
 dependencies = [
  "criterion",
@@ -3332,6 +3341,7 @@ dependencies = [
  "hefest-editor",
  "hefest-preview",
  "hefest-term",
+ "hefest-tui-state",
  "insta",
  "nucleo",
  "ratatui",

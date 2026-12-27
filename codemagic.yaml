@@ -14,7 +14,7 @@ workflows:
       cache_paths:
         - $HOME/.cargo/registry
         - $CM_BUILD_DIR/target
-        - $CM_BUILD_DIR/app/target
+        - $CM_BUILD_DIR/desktop/target
     triggering:
       events: [tag]
       tag_patterns:

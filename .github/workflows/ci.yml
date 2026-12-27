@@ -73,7 +73,7 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: app
+        working-directory: desktop
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -82,7 +82,7 @@ jobs:
         run: rustup show active-toolchain && rustup component add clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: app
+          workspaces: desktop
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       # The window tests press the Mac's shortcuts.
@@ -93,10 +93,10 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-darwin
-          ./bundle.sh --target aarch64-apple-darwin
+          scripts/bundle.sh --target aarch64-apple-darwin
           lipo -archs target/Hefest.app/Contents/MacOS/Hefest | grep -qx arm64
           codesign --verify --deep --strict target/Hefest.app
-          ./bundle.sh
+          scripts/bundle.sh
           target/Hefest.app/Contents/MacOS/Hefest --version
       - name: Build Hefest.exe
         if: runner.os == 'Windows'

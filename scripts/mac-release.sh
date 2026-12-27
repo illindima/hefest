@@ -29,14 +29,14 @@ pack() { # <archive> <folder> <what>
 
 for target in $targets; do
   (cd $root && rustup target add $target && cargo build --release --locked -p hefest --target $target)
-  (cd $root/app && rustup target add $target && ./bundle.sh --target $target)
+  (cd $root/desktop && rustup target add $target && scripts/bundle.sh --target $target)
   bin=$root/target/$target/release/hefest
   cpu=${target%%-*}
   lipo -archs $bin | grep -qx ${cpu/aarch64/arm64}
-  codesign --verify --deep --strict $root/app/target/Hefest.app
+  codesign --verify --deep --strict $root/desktop/target/Hefest.app
   name=hefest-$target
   mkdir $work/$name
   cp $bin $root/README.md $root/LICENSE $work/$name/
   pack $name.tar.gz $work $name
-  pack hefest-app-$target.tar.gz $root/app/target Hefest.app
+  pack hefest-app-$target.tar.gz $root/desktop/target Hefest.app
 done

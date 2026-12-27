@@ -1,0 +1,16 @@
+[package]
+name = "hefest-tui-store"
+description = "What the terminal version of Hefest had open in each folder, in SQLite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

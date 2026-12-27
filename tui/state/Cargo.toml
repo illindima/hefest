@@ -1,0 +1,17 @@
+[package]
+name = "hefest-tui-state"
+description = "The terminal version of Hefest without its terminal: its state, what changes it, its keys and commands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hefest-core.workspace = true
+nucleo-matcher.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
