@@ -143,11 +143,6 @@ impl History {
         }
         steps
     }
-
-    /// Number of branches at the current node (more than one means an undo tree fork).
-    pub fn branches_here(&self) -> usize {
-        self.nodes[self.current].children.len()
-    }
 }
 
 #[cfg(test)]
@@ -204,7 +199,6 @@ mod tests {
         edit(&mut h, &mut rope, 0, 0, "y", false);
         assert_eq!(rope.to_string(), "y");
         run(&mut rope, h.undo());
-        assert_eq!(h.branches_here(), 2);
         // Redo follows the most recent branch ("y"); the "x" branch is still in the tree.
         run(&mut rope, h.redo());
         assert_eq!(rope.to_string(), "y");

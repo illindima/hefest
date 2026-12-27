@@ -229,7 +229,7 @@ fn agents_that_cannot_start_leave_the_panes_as_they_were(cx: &mut TestAppContext
 
 #[gpui::test]
 fn each_agent_has_a_pane_and_their_result_one_too(cx: &mut TestAppContext) {
-    use hefest_core::config::mac::AppLayout;
+    use hefest_core::config::desktop::AppLayout;
     let (view, mut cx) = four_tabs("team", cx);
     let cx = &mut cx;
     cx.simulate_resize(gpui::size(px(2600.), px(1400.)));
@@ -306,7 +306,7 @@ fn each_agent_has_a_pane_and_their_result_one_too(cx: &mut TestAppContext) {
 fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContext) {
     use crate::views::result::ResultEvent;
     use hefest_agents::together::{Verdict, Went};
-    use hefest_core::config::mac::AppLayout;
+    use hefest_core::config::desktop::AppLayout;
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let [web, ..] = repos(dir.path());
@@ -406,7 +406,7 @@ fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContex
 #[gpui::test]
 fn agents_are_put_on_the_shelf_and_lifted_up(cx: &mut TestAppContext) {
     use crate::panes::SHELF;
-    use hefest_core::config::mac::AppLayout;
+    use hefest_core::config::desktop::AppLayout;
     let (view, mut cx) = four_tabs("shelf", cx);
     let cx = &mut cx;
     let lay = |to, cx: &mut VisualTestContext| {
@@ -461,7 +461,7 @@ fn agents_are_put_on_the_shelf_and_lifted_up(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_card_answers_and_can_wait_for_later(cx: &mut TestAppContext) {
-    use hefest_core::config::mac::AppLayout;
+    use hefest_core::config::desktop::AppLayout;
     let (view, mut cx) = four_tabs("card", cx);
     let cx = &mut cx;
     view.update_in(cx, |w, window, cx| {

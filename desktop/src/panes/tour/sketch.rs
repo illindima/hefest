@@ -3,7 +3,7 @@
 
 use gpui::{AnyElement, Context, Div, Hsla, div, prelude::*, px, relative};
 use hefest_core::config::ThemeName;
-use hefest_core::config::mac::{AppLayout, MacTheme};
+use hefest_core::config::desktop::{AppLayout, DesktopTheme};
 
 use crate::base::sizes::ROUND;
 use crate::base::theme::Theme;
@@ -251,7 +251,7 @@ pub fn result(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
 }
 
 pub fn modes(w: &Workspace, t: Theme, cx: &mut Cx) -> AnyElement {
-    let now = w.config.mac.layout;
+    let now = w.config.desktop.layout;
     let part = |color: Hsla| div().rounded(px(3.)).bg(color);
     let quiet = t.text.opacity(0.12);
     let live = t.ember.opacity(0.7);
@@ -760,9 +760,9 @@ pub fn folders(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
 }
 
 pub fn themes(w: &Workspace, t: Theme, cx: &mut Cx) -> AnyElement {
-    let now = match w.config.mac.theme {
-        MacTheme::Is(name) => Some(name),
-        MacTheme::Auto => None,
+    let now = match w.config.desktop.theme {
+        DesktopTheme::Is(name) => Some(name),
+        DesktopTheme::Auto => None,
     };
     let one = |name: ThemeName| {
         let on = now.map_or(t.name == name, |n| n == name);
@@ -781,7 +781,7 @@ pub fn themes(w: &Workspace, t: Theme, cx: &mut Cx) -> AnyElement {
             .child(swatch(name))
             .child(div().min_w_0().truncate().child(name.title()))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.set_theme(MacTheme::Is(name), window, cx);
+                this.set_theme(DesktopTheme::Is(name), window, cx);
             }))
     };
     div()

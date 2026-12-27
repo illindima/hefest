@@ -4074,7 +4074,9 @@ name = "hefest-lsp"
 version = "0.11.0"
 dependencies = [
  "hefest-core",
+ "hefest-diff",
  "hefest-sys",
+ "ropey",
  "serde",
  "serde_json",
  "tracing",
@@ -4139,7 +4141,6 @@ version = "0.11.0"
 dependencies = [
  "hefest-core",
  "hefest-sys",
- "serde",
  "serde_json",
  "tempfile",
 ]

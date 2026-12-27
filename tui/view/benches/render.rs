@@ -1,4 +1,4 @@
-//! Full-frame render cost for a busy layout. Run with `cargo bench -p hefest-ui`.
+//! Full-frame render cost for a busy layout. Run with `cargo bench -p hefest-tui-view`.
 
 use std::hint::black_box;
 

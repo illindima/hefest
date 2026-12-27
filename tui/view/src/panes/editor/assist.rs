@@ -7,7 +7,6 @@ use std::path::Path;
 use hefest_core::model::assist::{More, Part, SuggestionKind};
 use hefest_core::{Key, KeyCode, Mouse, MouseButton, MouseKind};
 use hefest_editor::complete::{Accepted, Press, finish};
-use hefest_editor::editor::word_at;
 use hefest_editor::graphemes::visual_col;
 use hefest_editor::syntax::highlight_code;
 use hefest_editor::{Document, Hl, Typing};
@@ -180,17 +179,7 @@ impl EditorPane {
 
     /// What a place is about: a word, and what is wrong there.
     fn thing_at(&self, at: usize, doc: &Document) -> Option<(Range<usize>, Option<usize>)> {
-        let rope = doc.text();
-        let at = at.min(rope.len_chars());
-        let line = rope.char_to_line(at);
-        let here = (line, at - rope.line_to_char(line));
-        let problem = self
-            .diags
-            .iter()
-            .position(|d| d.start <= here && (here < d.end || here == d.start));
-        let word = word_at(rope, at).map(|(from, to)| from..to);
-        let chars = word.or_else(|| problem.map(|_| at..at + 1))?;
-        Some((chars, problem))
+        hefest_editor::editor::thing_at(doc.text(), at, &self.diags)
     }
 
     fn show(&mut self, chars: Range<usize>, problem: Option<usize>, by_key: bool, said: Vec<Part>) {

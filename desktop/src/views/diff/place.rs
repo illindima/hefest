@@ -1,6 +1,7 @@
 //! Where things are in a diff: scrolling, folding, choosing lines, stepping through the changes.
 
 use super::*;
+use hefest_editor::review;
 
 impl DiffView {
     /// The first row that is seen, wholly or in part.
@@ -370,16 +371,7 @@ impl DiffView {
     /// The selected lines, as they are now; removed ones only by themselves.
     pub fn copied(&self) -> String {
         let lines = self.picked_rows().flat_map(|r| self.lines_of(r));
-        let lines: Vec<_> = lines.map(|(f, i)| &self.files[f].review.lines[i]).collect();
-        let gone = lines.iter().all(|l| l.kind == LineKind::Removed);
-        let mut text = String::new();
-        for l in lines {
-            if gone || l.kind != LineKind::Removed {
-                text.push_str(&l.text);
-                text.push('\n');
-            }
-        }
-        text
+        review::copied(lines.map(|(f, i)| &self.files[f].review.lines[i]))
     }
 
     pub fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {

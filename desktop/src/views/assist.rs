@@ -12,7 +12,6 @@ use gpui::{
 };
 use hefest_core::model::assist::{More, Part, Suggestion, SuggestionKind};
 use hefest_editor::complete::{Accepted, finish};
-use hefest_editor::editor::word_at;
 use hefest_editor::{Hl, Typing};
 
 use crate::base::theme::Theme;
@@ -161,16 +160,7 @@ impl EditorView {
 
     /// What a place in the text is about: a problem's range, or a word.
     fn thing_at(&self, at: usize) -> Option<(Range<usize>, Option<usize>)> {
-        let rope = self.rope();
-        let line = rope.char_to_line(at.min(rope.len_chars()));
-        let here = (line, at - rope.line_to_char(line));
-        let over = |d: &hefest_core::model::diagnostic::Diagnostic| {
-            d.start <= here && (here < d.end || here == d.start)
-        };
-        let problem = self.problems.iter().position(over);
-        let word = word_at(&rope, at).map(|(from, to)| from..to);
-        let chars = word.or_else(|| problem.map(|_| at..at + 1))?;
-        Some((chars, problem))
+        hefest_editor::editor::thing_at(&self.rope(), at, &self.problems)
     }
 
     /// The pointer moved: rests on a name, or leaves one.

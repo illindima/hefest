@@ -19,7 +19,7 @@ mod worktrees;
 
 pub use agents::AgentsPane;
 pub(crate) use agents::status_style;
-pub use brain::{BrainPane, BrainRequest, parse_new};
+pub use brain::{BrainPane, BrainRequest};
 pub use diff::DiffPane;
 pub use editor::EditorPane;
 pub use file_tree::FileTreePane;

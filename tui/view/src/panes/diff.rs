@@ -13,9 +13,11 @@
 use std::path::PathBuf;
 
 use hefest_core::config::{DiffConfig, DiffLayout};
+use hefest_core::model::files::folder_name;
 use hefest_core::model::git::{PickedLine, Side};
 use hefest_core::{Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind};
 use hefest_diff::{FileStatus, LineKind, Resolution, Segment};
+use hefest_editor::review;
 use hefest_editor::review::{ReviewFile, ReviewRow, Show};
 use hefest_tui_state::Action;
 use ratatui::buffer::Buffer;
@@ -88,11 +90,6 @@ enum Content {
         choices: Vec<Resolution>,
     },
     Error(String),
-}
-
-fn folder_name(folder: &std::path::Path) -> String {
-    let name = folder.file_name().unwrap_or(folder.as_os_str());
-    name.to_string_lossy().into_owned()
 }
 
 #[derive(Debug, Default)]
@@ -464,16 +461,8 @@ impl DiffPane {
 
     /// The selected lines as text: as they are now, or were if they are gone.
     fn copied(&self) -> String {
-        let refs = self.selected().flat_map(|r| self.lines_of(r));
-        let lines: Vec<_> = refs.map(|(f, i)| &self.files[f].review.lines[i]).collect();
-        let gone = lines.iter().all(|l| l.kind == LineKind::Removed);
-        let kept = |l: &&&hefest_editor::review::ReviewLine| gone || l.kind != LineKind::Removed;
-        let mut text = String::new();
-        for l in lines.iter().filter(kept) {
-            text.push_str(&l.text);
-            text.push('\n');
-        }
-        text
+        let lines = self.selected().flat_map(|r| self.lines_of(r));
+        review::copied(lines.map(|(f, i)| &self.files[f].review.lines[i]))
     }
 
     /// The changed lines to act on: the selection, or the hunk under the cursor.

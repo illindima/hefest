@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use hefest_core::config::{Connection, Source, Trackers};
+use hefest_core::model::ticket::Ticket;
 use hefest_sys::files;
 
 use crate::own::Own;
@@ -16,6 +17,26 @@ pub fn tracker(desk: Option<&Desk>, source: &Source) -> Result<Box<dyn Tracker>,
         (None, Source::Own(folder)) => Ok(Box::new(Own::new(folder))),
         (None, Source::Tracker(_)) => Err("There is no folder to keep trackers in".into()),
     }
+}
+
+/// A source, and its tickets if they are the project's own: those are read at once, while a tracker
+/// is asked later.
+pub type Listed = (Source, Option<Result<Vec<Ticket>, String>>);
+
+/// Every source of the open `folders`, and what is wrong with the file that names the trackers.
+pub fn look(desk: Option<&Desk>, folders: Vec<PathBuf>) -> (Vec<Listed>, Option<String>) {
+    let (sources, wrong) = match desk {
+        Some(desk) => desk.sources(&folders),
+        None => (folders.into_iter().map(Source::Own).collect(), None),
+    };
+    let read = |source: Source| {
+        let own = match &source {
+            Source::Own(folder) => Some(Own::new(folder).list()),
+            Source::Tracker(_) => None,
+        };
+        (source, own)
+    };
+    (sources.into_iter().map(read).collect(), wrong)
 }
 
 /// Where the trackers and their tokens are noted.

@@ -7,6 +7,7 @@
 //! formatting, going to definitions, and polite answers to the requests servers send back
 //! (`workspace/configuration` and friends).
 
+mod answers;
 pub mod client;
 pub mod edits;
 pub mod fake;
@@ -17,6 +18,7 @@ pub mod suggest;
 pub mod transport;
 pub mod uri;
 
+pub use answers::{Rewrite, places, problems, rewrite};
 pub use client::{Answer, Client, Event, RawDiagnostic, RawEdit};
 pub use position::{Encoding, Pos};
 pub use suggest::RawSuggestion;

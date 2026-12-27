@@ -260,6 +260,21 @@ impl FileIndex {
     }
 }
 
+/// A file somebody looks for, and the line (from 0) they put behind it: `main.rs:42`.
+pub fn split_line(query: &str) -> (&str, Option<usize>) {
+    let line = query.rsplit_once(':');
+    match line.and_then(|(path, n)| Some((path, n.parse::<usize>().ok()?))) {
+        Some((path, n)) => (path, Some(n.saturating_sub(1))),
+        None => (query, None),
+    }
+}
+
+/// What a folder is called: the last part of its path.
+pub fn folder_name(folder: &Path) -> String {
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -307,5 +322,18 @@ mod tests {
         let more = ["/b/api", "/c/b/api", "/a/api/src", "/a", "/a/api"];
         let all = Places::new("/a/api".into(), more.map(PathBuf::from).to_vec());
         assert_eq!(all.title(), "api + api (b) + api 2");
+    }
+
+    #[test]
+    fn a_line_behind_a_name_is_a_number() {
+        assert_eq!(split_line("main.rs:42"), ("main.rs", Some(41)));
+        assert_eq!(split_line("main.rs:"), ("main.rs:", None));
+        assert_eq!(split_line("a:b"), ("a:b", None));
+    }
+
+    #[test]
+    fn a_folder_is_called_by_its_last_part() {
+        assert_eq!(folder_name(Path::new("/a/web")), "web");
+        assert_eq!(folder_name(Path::new("/")), "/");
     }
 }

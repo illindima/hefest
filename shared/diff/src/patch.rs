@@ -263,7 +263,7 @@ mod tests {
         let n = &files[1];
         assert_eq!(n.status, FileStatus::Added);
         assert_eq!(n.diff.hunks[0].header(), "@@ -0,0 +1 @@");
-        assert!(n.diff.hunks[0].lines[0].missing_newline());
+        assert!(!n.diff.hunks[0].lines[0].raw.ends_with('\n'));
         let r = &files[2];
         assert_eq!(r.status, FileStatus::Renamed);
         assert_eq!(

@@ -46,10 +46,6 @@ impl DiffLine {
         strip_eol(&self.raw)
     }
 
-    /// The last line of a file without a final newline.
-    pub fn missing_newline(&self) -> bool {
-        !self.raw.ends_with('\n')
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,7 +327,7 @@ mod tests {
     fn whole_file_add_and_delete_and_crlf() {
         let d = diff("", "a\r\nb", 3);
         assert_eq!(d.hunks[0].header(), "@@ -0,0 +1,2 @@");
-        assert!(d.hunks[0].lines[1].missing_newline());
+        assert!(!d.hunks[0].lines[1].raw.ends_with('\n'));
         assert_eq!(d.hunks[0].lines[0].text(), "a");
         let d = diff("a\n", "", 3);
         assert_eq!(d.hunks[0].header(), "@@ -1 +0,0 @@");

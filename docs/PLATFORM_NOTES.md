@@ -132,7 +132,7 @@ macOS intentionally uses the XDG layout (the convention for terminal tools) rath
 ## Layouts [M5]
 - **Handled:** the database is SQLite compiled in (`rusqlite` `bundled`), so no system
   SQLite is needed; it lives in the data folder. WAL mode; one writer (the app).
-- **Note:** `hefest-store` builds C code, so like the tree-sitter grammars it is not
+- **Note:** `hefest-tui-store` builds C code, so like the tree-sitter grammars it is not
   cross-checked from one OS (it is checked natively on each).
 
 ## Second brain [M7]
@@ -154,7 +154,7 @@ macOS intentionally uses the XDG layout (the convention for terminal tools) rath
 - **Handled:** on Windows, shortcuts are on `ctrl` where macOS has `cmd`, and the ones with
   `cmd+alt` and a letter are on `alt+shift`: `ctrl+alt` is what AltGr sends, which types letters
   on many layouts. Inside a terminal the shell keeps its `ctrl` keys; copy, paste and close are on
-  `ctrl+shift` there. `app/src/platform.rs` holds the differences.
+  `ctrl+shift` there. `desktop/src/base/platform.rs` holds the differences.
 - **Handled:** the window draws its own title bar buttons on Windows, and Windows does what they
   say, snapping included.
 - **Open:** on Windows each `hefest ui` starts another copy of the app, while macOS hands the

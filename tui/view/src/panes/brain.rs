@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use hefest_core::model::note::{Kind, Note, Scope};
+use hefest_core::model::note::{Note, Scope};
 use hefest_core::{Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind};
 use hefest_tui_state::PaneCommand;
 use ratatui::buffer::Buffer;
@@ -609,23 +609,11 @@ impl Pane for BrainPane {
     }
 }
 
-/// The kind and title of `kind: title` (a plain title is a note).
-pub fn parse_new(text: &str) -> (Kind, String) {
-    match text.split_once(':') {
-        Some((k, rest))
-            if Kind::ALL
-                .iter()
-                .any(|x| x.label() == k.trim().to_lowercase()) =>
-        {
-            (Kind::parse(k), rest.trim().to_string())
-        }
-        _ => (Kind::Note, text.trim().to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    use hefest_core::model::note::Kind;
+
     use super::*;
 
     fn keys(p: &mut BrainPane, seq: &str) -> Vec<PaneOutcome> {
@@ -749,11 +737,6 @@ mod tests {
         assert_eq!(
             out.last().unwrap(),
             &BrainPane::request(BrainRequest::New("gotcha: x".into()))
-        );
-        assert_eq!(parse_new("gotcha: x"), (Kind::Gotcha, "x".into()));
-        assert_eq!(
-            parse_new("plain: title"),
-            (Kind::Note, "plain: title".into())
         );
         assert_eq!(wrap("aaa bbb ccc", 8), ["aaa bbb", "ccc"]);
     }

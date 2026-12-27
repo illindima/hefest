@@ -11,8 +11,8 @@ pub mod shelf;
 pub mod side;
 
 use gpui::{AnyElement, Context, Pixels, Size, Window, div, prelude::*, px, size};
-use hefest_core::config::MacConfig;
-use hefest_core::config::mac::AppLayout;
+use hefest_core::config::DesktopConfig;
+use hefest_core::config::desktop::AppLayout;
 
 use crate::base::ui::{icon, tip};
 use crate::panes::CORNER;
@@ -21,11 +21,11 @@ use crate::workspace::picker::Choice;
 
 impl Workspace {
     pub fn has_shelf(&self) -> bool {
-        matches!(self.config.mac.layout, AppLayout::Shelf | AppLayout::Agents)
+        matches!(self.config.desktop.layout, AppLayout::Shelf | AppLayout::Agents)
     }
 
     pub fn draw_frame(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.config.mac.layout {
+        match self.config.desktop.layout {
             AppLayout::Menu => self.draw_with_menu(window, cx),
             AppLayout::Shelf | AppLayout::Agents => self.draw_with_shelf(window, cx),
         }
@@ -41,7 +41,7 @@ impl Workspace {
     /// How high what is below the panes is.
     pub fn below_panes(&self) -> f32 {
         let status = self.theme.size.row;
-        match self.config.mac.layout {
+        match self.config.desktop.layout {
             AppLayout::Menu => status,
             AppLayout::Shelf => status + self.shelf_height(),
             AppLayout::Agents => status + self.shelf_height() + self.result_line(),
@@ -73,13 +73,13 @@ impl Workspace {
     }
 
     pub fn set_layout(&mut self, to: AppLayout, window: &mut Window, cx: &mut Context<Self>) {
-        if self.config.mac.layout == to {
+        if self.config.desktop.layout == to {
             return;
         }
         self.tried("SwitchLayout");
-        self.config.mac.layout = to;
+        self.config.desktop.layout = to;
         self.layout_changed(window, cx);
-        let new = |text: &str| MacConfig::with_layout(text, to);
+        let new = |text: &str| DesktopConfig::with_layout(text, to);
         self.keep_in_file("The layout", "app.layout", new, cx);
     }
 
@@ -99,7 +99,7 @@ impl Workspace {
     }
 
     fn mode_menu(&self) -> Vec<Choice> {
-        let now = self.config.mac.layout;
+        let now = self.config.desktop.layout;
         let modes = AppLayout::ALL.map(|to| {
             let run = move |w: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 w.set_layout(to, window, cx);
@@ -119,7 +119,7 @@ impl Workspace {
     /// Which way the window is, and the others.
     pub fn mode_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
-        let now = self.config.mac.layout;
+        let now = self.config.desktop.layout;
         div()
             .id("mode")
             .debug_selector(|| "mode".into())

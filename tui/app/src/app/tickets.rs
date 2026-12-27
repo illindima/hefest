@@ -110,20 +110,10 @@ impl App {
             .collect();
         let desk = self.tickets.desk.clone();
         self.tickets_job(move || {
-            let (sources, wrong) = match desk {
-                Some(desk) => desk.sources(&folders),
-                None => (folders.into_iter().map(Source::Own).collect(), None),
-            };
-            let read = |source: Source| {
-                let own = match &source {
-                    Source::Own(folder) => Some(Own::new(folder).list()),
-                    Source::Tracker(_) => None,
-                };
-                (source, own)
-            };
+            let (all, wrong) = desk::look(desk.as_ref(), folders);
             let trees = repos.iter().filter_map(|r| r.worktrees().ok()).flatten();
             TicketsReply::Sources {
-                all: sources.into_iter().map(read).collect(),
+                all,
                 branches: trees.filter_map(|w| w.branch).collect(),
                 wrong,
             }

@@ -110,7 +110,7 @@ build updates with `cargo install` again.
 a native window with the same editor, agents, git and brain. The first time it downloads the app
 of the same release: `Hefest.app` to `~/Applications` (one in `/Applications` is used if it is
 there), `Hefest.exe` to `%LOCALAPPDATA%\Programs\hefest\app`. `hefest update` updates both, and so does **Check for Updates…** in the app. Releases
-up to 0.3.0 have no app yet; [build it](app/README.md) instead.
+up to 0.3.0 have no app yet; [build it](desktop/README.md) instead.
 
 In the app, `cmd` (on Windows `ctrl`) with the mouse wheel, or with `+` and `-`, makes everything
 larger or smaller together: files, code, terminals and agents. `cmd+0` puts it back. It is kept in
@@ -642,7 +642,7 @@ it is for and makes the worktree. In Simple mode a worktree opens in a window of
 
 Several agents can also work on one task in one worktree. The app's **Agents** mode is made for that: each has its
 terminal in a pane of its own, and beside them is their result, with what you asked, the tests, and which agent
-changed which file ([more](app/README.md#the-window)).
+changed which file ([more](desktop/README.md#the-window)).
 
 The app also lists them in the side panel, beside your work. A click opens one: its last
 commit, what would conflict, and its files; a click on a file shows what changed in it. The
@@ -849,23 +849,30 @@ macOS and Linux. Platform details and known gaps: [docs/PLATFORM_NOTES.md](docs/
 - [docs/ROADMAP.md](docs/ROADMAP.md): what is done, and what is next.
 - [docs/PLATFORM_NOTES.md](docs/PLATFORM_NOTES.md): Windows, macOS and Linux specifics.
 - [docs/RELEASING.md](docs/RELEASING.md): how a release is built and published.
-- [docs/history/PROMPT.md](docs/history/PROMPT.md): the original product spec.
 
 ## Development
 
-The code is an onion: `hefest-core`, `hefest-editor` and `hefest-diff` are the domain (no I/O),
-the adapters (`hefest-sys`, `hefest-fs`, `hefest-git`, `hefest-term`, `hefest-store`, `hefest-brain`)
-talk to the world in domain types, `hefest-ui` draws, and `hefest` wires it all together.
-`crates/hefest/tests/layers.rs` keeps it that way. Details in
+Two programs are built from the same code:
+
+```
+shared/     the core: git, terminals, agents, the editor's engine, language servers, the brain, …
+tui/        Hefest in a terminal, `hefest`
+desktop/    Hefest in its own window, `Hefest.app` and `Hefest.exe`
+docs/  scripts/
+```
+
+`tui/` and `desktop/` draw, and take keys and the mouse; what they do with files, git and agents is in
+`shared/`, which knows neither of them. `tui/app/tests/layers.rs` keeps it that way. Details in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```sh
 cargo test --workspace                              # unit, reducer, snapshot and loop tests
 cargo clippy --workspace --all-targets -- -D warnings
-cargo bench -p hefest-ui -p hefest-editor             # render and editor benchmarks
+cargo bench -p hefest-tui-view -p hefest-editor       # render and editor benchmarks
 cargo build --release && python3 -I scripts/pty_smoke.py target/release/hefest
 python3 -I scripts/keys_check.py target/release/hefest  # presses every default key, both encodings
 cargo insta review                                  # after intentional UI changes
+(cd desktop && cargo test)                          # the version with its own window
 ```
 
 ## License

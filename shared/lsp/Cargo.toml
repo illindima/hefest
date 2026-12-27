@@ -8,7 +8,9 @@ description = "Hefest language server client: problems (diagnostics) for open fi
 
 [dependencies]
 hefest-core.workspace = true
+hefest-diff.workspace = true
 hefest-sys.workspace = true
+ropey.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

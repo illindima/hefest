@@ -386,7 +386,7 @@ impl Render for Workspace {
             };
             RenameSession => |this, w, cx| this.rename_session(w, cx);
             CloseSession => |this, w, cx| this.close_session(w, cx);
-            SwitchLayout => |this, w, cx| this.set_layout(this.config.mac.layout.other(), w, cx);
+            SwitchLayout => |this, w, cx| this.set_layout(this.config.desktop.layout.other(), w, cx);
             ChooseTheme => |this, w, cx| this.pick_theme(w, cx);
             EvenPanes => |this, _w, cx| { this.tree.even_out(); cx.notify() };
             ZoomPane => |this, _w, cx| { this.zoomed = !this.zoomed; cx.notify() };

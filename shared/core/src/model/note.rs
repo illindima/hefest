@@ -7,7 +7,7 @@
 //! tags: [errors, rust]
 //! confidence: high
 //! created: 2026-12-03
-//! links: [crates/hefest-core/src/error.rs, note:error-codes]
+//! links: [src/error.rs, note:error-codes]
 //! review_by: 2027-06-01
 //! ---
 //! # Library crates use thiserror
@@ -512,6 +512,17 @@ pub fn days(date: &str) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
+/// What a new note is called, and its kind if that is in front: `gotcha: the clock is late`.
+pub fn parse_new(text: &str) -> (Kind, String) {
+    if let Some((kind, title)) = text.split_once(':') {
+        let kind = kind.trim().to_lowercase();
+        if let Some(kind) = Kind::ALL.into_iter().find(|k| k.label() == kind) {
+            return (kind, title.trim().to_string());
+        }
+    }
+    (Kind::Note, text.trim().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -596,5 +607,18 @@ mod tests {
             Some("Parser")
         );
         assert_eq!(FileLink::parse("C:/x/a.rs").path, "C:/x/a.rs");
+    }
+
+    #[test]
+    fn a_new_note_may_name_its_kind() {
+        assert_eq!(
+            parse_new("Gotcha: No clock"),
+            (Kind::Gotcha, "No clock".into())
+        );
+        assert_eq!(
+            parse_new("API: how it works"),
+            (Kind::Note, "API: how it works".into())
+        );
+        assert_eq!(parse_new(" plain "), (Kind::Note, "plain".into()));
     }
 }

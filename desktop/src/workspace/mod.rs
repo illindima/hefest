@@ -312,13 +312,13 @@ impl Workspace {
         // Every test runs in all frames: once with this set, and once with `agents`.
         #[cfg(test)]
         if let Some(which) = std::env::var_os("HEFEST_TEST_SHELF") {
-            use hefest_core::config::mac::AppLayout;
-            config.mac.layout = match which == "agents" {
+            use hefest_core::config::desktop::AppLayout;
+            config.desktop.layout = match which == "agents" {
                 true => AppLayout::Agents,
                 false => AppLayout::Shelf,
             };
         }
-        let theme = Theme::of(window.appearance(), &config.mac);
+        let theme = Theme::of(window.appearance(), &config.desktop);
         let data = paths.as_ref().map(|p| p.data_dir.as_path());
         let tour = crate::panes::tour::Tour::new(data);
         let first = PaneId(1);

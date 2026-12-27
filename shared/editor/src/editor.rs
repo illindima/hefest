@@ -1451,6 +1451,25 @@ mod cmd_tests {
     }
 }
 
+/// What one points at with character `at`: the characters of a name, or else of a problem, and
+/// which of the `problems` is there.
+pub fn thing_at(
+    rope: &Rope,
+    at: usize,
+    problems: &[hefest_core::model::diagnostic::Diagnostic],
+) -> Option<(std::ops::Range<usize>, Option<usize>)> {
+    let at = at.min(rope.len_chars());
+    let line = rope.char_to_line(at);
+    let here = (line, at - rope.line_to_char(line));
+    let over = |d: &hefest_core::model::diagnostic::Diagnostic| {
+        d.start <= here && (here < d.end || here == d.start)
+    };
+    let problem = problems.iter().position(over);
+    let word = word_at(rope, at).map(|(from, to)| from..to);
+    let chars = word.or_else(|| problem.map(|_| at..at + 1))?;
+    Some((chars, problem))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

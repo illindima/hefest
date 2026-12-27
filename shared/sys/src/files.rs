@@ -171,6 +171,17 @@ fn write_new(tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
+/// A path as somebody types it: `~` in front is the home folder.
+pub fn expand_home(text: &str) -> PathBuf {
+    const SLASH: [char; 2] = ['/', '\\'];
+    match (text.strip_prefix('~'), std::env::home_dir()) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(SLASH) => {
+            home.join(rest.trim_start_matches(SLASH))
+        }
+        _ => PathBuf::from(text),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -247,5 +258,13 @@ mod tests {
         );
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
         assert_eq!(mode(&temp_beside(&path, b"").unwrap()), 0o750);
+    }
+
+    #[test]
+    fn the_home_folder_is_expanded_only_in_front() {
+        let home = std::env::home_dir().unwrap_or_default();
+        assert_eq!(expand_home("~/src/x"), home.join("src/x"));
+        assert_eq!(expand_home("~other/x"), PathBuf::from("~other/x"));
+        assert_eq!(expand_home("/a/~b"), PathBuf::from("/a/~b"));
     }
 }

@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use hefest_core::model::git::{Change, RepoTrees, TreeFile, TreeState, Worktree};
@@ -52,6 +53,19 @@ pub struct TreeDiff {
 }
 
 impl Trees {
+    /// The same for the repository in `root`, with a memory that others may be using. `trusted`:
+    /// see [`Repo::discover_as`].
+    pub fn look_at(
+        root: &Path,
+        trusted: bool,
+        memory: &Mutex<Trees>,
+    ) -> std::result::Result<RepoTrees, String> {
+        let repo = Repo::discover_as(root, trusted).map_err(|e| e.to_string())?;
+        let repo = repo.ok_or("there is no repository any more")?;
+        let mut memory = memory.lock().unwrap_or_else(|e| e.into_inner());
+        memory.look(&repo).map_err(|e| e.to_string())
+    }
+
     pub fn look(&mut self, repo: &Repo) -> Result<RepoTrees> {
         let all = repo.worktrees()?;
         let Some(first) = all.first() else {

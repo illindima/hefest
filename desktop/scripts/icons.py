@@ -163,7 +163,6 @@ ICONS = {
     "keys": lambda p: p.path("M-4 -2A2>-2 -4V4A2>-4 2H4A2>2 4V-4A2>4 -2Z", 1.0),
     # ---- files
     "folder": lambda p: p.shape([(-7, -5), (-2, -5, 1), (0, -3, 1), (7, -3), (7, 6), (-7, 6)]),
-    "file": page,
     "file-code": lambda p: (page(p, False), p.line("M-2 1H2M-2 4H0")),
     "file-text": lambda p: (page(p, False), p.line("M-2 1H2M-2 4H2")),
     "file-image": lambda p: (

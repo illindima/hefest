@@ -15,6 +15,7 @@ use gpui::{
 };
 use hefest_core::DiffTarget;
 use hefest_core::config::{DiffConfig, DiffLayout};
+use hefest_core::model::files::folder_name;
 use hefest_core::model::git::{PickedLine, short};
 use hefest_diff::{FileStatus, LineKind, Resolution, Segment};
 use hefest_editor::Hl;
@@ -77,11 +78,6 @@ pub enum Land {
     First,
     /// At its last change, having come from the file after it.
     Last,
-}
-
-fn folder_name(folder: &std::path::Path) -> String {
-    let name = folder.file_name().unwrap_or(folder.as_os_str());
-    name.to_string_lossy().into_owned()
 }
 
 type Colors = Vec<(Range<usize>, Hl)>;

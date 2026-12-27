@@ -6,7 +6,7 @@
 
 use gpui::{Hsla, WindowAppearance, rgb, rgba};
 use hefest_core::config::ThemeName;
-use hefest_core::config::mac::{MacConfig, MacTheme};
+use hefest_core::config::desktop::{DesktopConfig, DesktopTheme};
 use hefest_core::model::diagnostic::Severity;
 use hefest_core::model::git::Change;
 use hefest_editor::Hl;
@@ -58,10 +58,10 @@ fn thin(color: u32, alpha: u32) -> Hsla {
 }
 
 impl Theme {
-    pub fn of(appearance: WindowAppearance, config: &MacConfig) -> Self {
+    pub fn of(appearance: WindowAppearance, config: &DesktopConfig) -> Self {
         let name = match config.theme {
-            MacTheme::Auto => Self::system(appearance),
-            MacTheme::Is(name) => name,
+            DesktopTheme::Auto => Self::system(appearance),
+            DesktopTheme::Is(name) => name,
         };
         Self {
             size: Sizes::of(config),

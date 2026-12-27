@@ -2,7 +2,7 @@
 
 What Hefest knows about a language or a tool is written in a plugin: a folder with a
 `plugin.yaml`. Rust, TypeScript, Python, .NET and the rest are plugins too, in
-[`plugins/`](../plugins), and come with Hefest. A plugin can add
+[`shared/core/languages/`](../shared/core/languages), and come with Hefest. A plugin can add
 
 - **language servers**, formatters and linters,
 - **running, testing and building** a kind of project,
@@ -183,5 +183,5 @@ An agent in the user's `config.yaml` goes before a plugin's of the same name.
 
 ## A built-in plugin
 
-It is a folder in `plugins/`, and a line in the `built_in!` list in
-`crates/hefest-core/src/plugin/mod.rs`. A file's servers start in the order of that list.
+It is a folder in `shared/core/languages/`, and a line in the `built_in!` list in
+`shared/core/src/plugin/mod.rs`. A file's servers start in the order of that list.

@@ -140,7 +140,7 @@ fn zoom_resizes_text_and_stops_at_its_ends(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("cmd--");
     }
     view.read_with(&cx, |w, cx| {
-        assert_eq!(w.config.mac.zoom, 70);
+        assert_eq!(w.config.desktop.zoom, 70);
         // It is said once, not twenty times.
         assert_eq!(w.toasts.len(), 1);
         let editor = w.editors().next().unwrap();

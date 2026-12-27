@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hefest_core::model::files::FileIndex;
+use hefest_core::model::files::{FileIndex, split_line};
 use hefest_core::{Key, KeyCode, Mouse, MouseButton, MouseKind};
 use nucleo::pattern::{CaseMatching, Normalization};
 use nucleo::{Config, Matcher, Nucleo};
@@ -47,17 +47,6 @@ impl std::fmt::Debug for Finder {
             .field("query", &self.query)
             .finish_non_exhaustive()
     }
-}
-
-/// Splits `src/main.rs:42` into the path part and a 0-based line.
-fn split_line(query: &str) -> (&str, Option<usize>) {
-    if let Some((path, line)) = query.rsplit_once(':')
-        && !line.is_empty()
-        && let Ok(n) = line.parse::<usize>()
-    {
-        return (path, Some(n.saturating_sub(1)));
-    }
-    (query, None)
 }
 
 impl Finder {
@@ -379,12 +368,5 @@ mod tests {
         f.handle_key(Key::plain(KeyCode::Down));
         f.handle_key(Key::plain(KeyCode::Down));
         assert_eq!(f.selected, 3);
-    }
-
-    #[test]
-    fn split_line_suffix() {
-        assert_eq!(split_line("a.rs:10"), ("a.rs", Some(9)));
-        assert_eq!(split_line("a.rs:"), ("a.rs:", None));
-        assert_eq!(split_line("c:x"), ("c:x", None));
     }
 }

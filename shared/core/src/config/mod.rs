@@ -5,7 +5,7 @@
 pub mod awake;
 mod edit;
 pub mod lsp;
-pub mod mac;
+pub mod desktop;
 mod palettes;
 pub mod setup;
 pub mod theme;
@@ -13,7 +13,7 @@ pub mod trackers;
 
 pub use awake::{AwakeConfig, AwakeWhen};
 pub use lsp::LspConfig;
-pub use mac::MacConfig;
+pub use desktop::DesktopConfig;
 pub use setup::Setup;
 pub use theme::{Palette, ThemeName};
 pub use trackers::{Connection, Listed, Service, Source, Trackers};
@@ -30,7 +30,7 @@ pub struct Config {
     pub ui: UiConfig,
     /// How the app with its own window looks. It began on macOS, as `mac`.
     #[serde(rename = "app", alias = "mac")]
-    pub mac: MacConfig,
+    pub desktop: DesktopConfig,
     pub keymap: KeymapConfig,
     pub editor: EditorConfig,
     pub diff: DiffConfig,

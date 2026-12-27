@@ -250,7 +250,7 @@ impl Workspace {
                     this.job(
                         move || {
                             let trusted = known.or_else(|| trust::answer(trusts.as_ref()?, &root));
-                            look(&root, trusted == Some(true), &memory)
+                            Trees::look_at(&root, trusted == Some(true), &memory)
                         },
                         move |this, trees, _, cx| {
                             let changed = view.update(cx, |v, cx| v.looked(&of, trees, cx));
@@ -334,11 +334,4 @@ impl Workspace {
         }
         out
     }
-}
-
-fn look(root: &Path, trusted: bool, memory: &Mutex<Trees>) -> Result<RepoTrees, String> {
-    let repo = Repo::discover_as(root, trusted).map_err(|e| e.to_string())?;
-    let repo = repo.ok_or("there is no repository any more")?;
-    let mut memory = memory.lock().unwrap_or_else(|e| e.into_inner());
-    memory.look(&repo).map_err(|e| e.to_string())
 }

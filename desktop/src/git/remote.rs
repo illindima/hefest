@@ -1,11 +1,11 @@
 //! Fetching, pulling, pushing and cloning.
 
+use hefest_sys::files::expand_home;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{Context, Window};
 
-use super::*;
 use crate::workspace::{Msg, Workspace};
 
 impl Workspace {

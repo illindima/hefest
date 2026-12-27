@@ -357,11 +357,6 @@ impl Review {
         self.complete && self.folds.is_empty()
     }
 
-    /// Whether every line could be shown.
-    pub fn is_complete(&self) -> bool {
-        self.complete
-    }
-
     pub fn rows(&self, split: bool) -> Vec<ReviewRow> {
         let mut rows = Vec::new();
         let mut folds = self.folds.iter().enumerate().peekable();
@@ -529,6 +524,20 @@ impl ReviewLine {
     }
 }
 
+/// Lines to copy: as they are now, unless all of them are gone.
+pub fn copied<'a>(lines: impl Iterator<Item = &'a ReviewLine>) -> String {
+    let lines: Vec<_> = lines.collect();
+    let gone = lines.iter().all(|l| l.kind == LineKind::Removed);
+    let mut text = String::new();
+    for l in lines {
+        if gone || l.kind != LineKind::Removed {
+            text.push_str(&l.text);
+            text.push('\n');
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -657,7 +666,7 @@ mod tests {
             assert_eq!(rows[..2], ["@0", "line 1"]);
             assert_eq!(rows.iter().filter(|r| *r == "gap").count(), 1);
             r.show_all();
-            assert!(!r.is_whole() && !r.is_complete());
+            assert!(!r.is_whole());
         }
     }
 

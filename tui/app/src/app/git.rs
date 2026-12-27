@@ -9,6 +9,7 @@
 //! - Network operations (fetch, pull, push, clone) run separately with progress in the
 //!   status bar, one at a time.
 
+use hefest_sys::files::expand_home;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -207,17 +208,6 @@ fn send(tx: &UnboundedSender<AppMsg>, id: u64, reply: GitReply) {
 
 fn err(e: hefest_git::GitError) -> String {
     e.to_string()
-}
-
-/// `~` and `~/x` to the home folder.
-pub fn expand_home(text: &str) -> PathBuf {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    match (text.strip_prefix('~'), home) {
-        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
-            PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']))
-        }
-        _ => PathBuf::from(text),
-    }
 }
 
 pub fn summary(status: &Status) -> GitSummary {

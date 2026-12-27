@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 use hefest_core::model::git::{RepoTrees, TreeState};
 use hefest_core::{AgentStatus, DiffTarget, PaneId, PaneKind};
 use hefest_git::{GitError, Repo, Trees};
+use hefest_sys::files::expand_home;
 use hefest_sys::{repos, trust};
 use hefest_tui_state::{Action, Choice, Choose, StatusLevel, TreeCommand};
 use hefest_tui_view::{DiffContent, PaneMsg, RepoView};
 
 use super::App;
-use super::git::{GitReply, expand_home};
+use super::git::GitReply;
 use crate::services::AppMsg;
 
 /// How often the worktrees are looked at while they are seen.
@@ -158,7 +159,7 @@ impl App {
                     let (root, memory) = (known.view.root.clone(), known.memory.clone());
                     let trusted = self.trusts(&root);
                     self.trees_job(move || {
-                        let trees = look(&root, trusted, &memory);
+                        let trees = Trees::look_at(&root, trusted, &memory);
                         TreesReply::Looked { root, trees }
                     });
                 }
@@ -471,11 +472,4 @@ impl App {
             }
         }
     }
-}
-
-fn look(root: &Path, trusted: bool, memory: &Mutex<Trees>) -> Result<RepoTrees, String> {
-    let repo = Repo::discover_as(root, trusted).map_err(|e| e.to_string())?;
-    let repo = repo.ok_or("there is no repository any more")?;
-    let mut memory = memory.lock().unwrap_or_else(|e| e.into_inner());
-    memory.look(&repo).map_err(|e| e.to_string())
 }

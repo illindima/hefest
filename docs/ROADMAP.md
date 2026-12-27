@@ -1,7 +1,7 @@
 # Hefest roadmap
 
 Each milestone ends with a runnable build on Windows, macOS and Linux, green CI on all three,
-a short summary, and a demo command. Performance budgets from `history/PROMPT.md` are checked at the
+a short summary, and a demo command. Performance budgets are checked at the
 milestone where the relevant feature lands, then rechecked in M8.
 
 ## M0: Skeleton ✅
@@ -404,10 +404,12 @@ Open: Kiro and Copilot with the real programs; everything of the above on Window
 
 Open: the server is not set up yet; the Mac's build at Codemagic; the voice modes with real accounts and a microphone; Windows.
 
-## After 0.11.0 ✅
+## 0.12.0 ✅
 - [x] A tour of fifteen features on the app's welcome screen, with ticks for what was used
 - [x] Thirteen themes for both versions, and a list in the app that shows each one before it is chosen
 - [x] The agents' answers in the result as the Markdown they are
+- [x] The repository in three parts: `shared/`, `tui/` and `desktop/`; the terminal version's state is no
+  longer in the core, and what both versions did alike is there once
 - [x] Fixed: on a narrow card of the shelf, the number of agents pushed its menu out of sight
 
 ## M8: Polish

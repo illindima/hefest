@@ -42,7 +42,7 @@ import termios
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KEYMAP = os.path.join(ROOT, "crates", "hefest-core", "src", "app", "keymap.rs")
+KEYMAP = os.path.join(ROOT, "tui", "state", "src", "keymap.rs")
 
 # Keys Hefest keeps while a terminal pane has focus (see `reserved_in_terminals`).
 def reserved_in_terminal(first: dict) -> bool:

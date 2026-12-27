@@ -11,7 +11,7 @@ use gpui::{
 };
 use hefest_brain::store::{self, Dirs};
 use hefest_brain::{Brain, Embedder, Query};
-use hefest_core::model::note::{Kind, Note, Scope, slug};
+use hefest_core::model::note::{Kind, Note, Scope, parse_new, slug};
 use hefest_sys::Paths;
 
 use crate::base::input::{Input, InputEvent, field};
@@ -75,17 +75,6 @@ impl BrainState {
     pub fn input_focus(&self, cx: &App) -> FocusHandle {
         self.input.focus_handle(cx)
     }
-}
-
-/// `gotcha: Do not mock the clock` is a gotcha with that title.
-fn parse_new(text: &str) -> (Kind, String) {
-    if let Some((k, rest)) = text.split_once(':') {
-        let k = k.trim().to_lowercase();
-        if Kind::ALL.iter().any(|x| x.label() == k) {
-            return (Kind::parse(&k), rest.trim().to_string());
-        }
-    }
-    (Kind::Note, text.trim().to_string())
 }
 
 impl Workspace {
@@ -621,22 +610,5 @@ impl Workspace {
                     .overflow_y_scroll()
                     .children(sections),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_kind_in_front_of_a_title() {
-        assert_eq!(
-            parse_new("Gotcha: No clock"),
-            (Kind::Gotcha, "No clock".into())
-        );
-        assert_eq!(
-            parse_new("API: how it works"),
-            (Kind::Note, "API: how it works".into())
-        );
     }
 }

@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use crate::base::platform::MAC;
 
-use hefest_core::config::MacConfig;
+use hefest_core::config::DesktopConfig;
 
 /// Before the first button of the title bar. On macOS: room for the red, yellow and green ones.
 pub const TITLE_START: f32 = if MAC { 90. } else { 10. };
@@ -62,15 +62,15 @@ pub struct Sizes {
 
 impl Default for Sizes {
     fn default() -> Self {
-        Self::of(&MacConfig::default())
+        Self::of(&DesktopConfig::default())
     }
 }
 
 impl Sizes {
-    pub fn of(c: &MacConfig) -> Self {
+    pub fn of(c: &DesktopConfig) -> Self {
         let zoom = f32::from(
             c.zoom
-                .clamp(*MacConfig::ZOOM.start(), *MacConfig::ZOOM.end()),
+                .clamp(*DesktopConfig::ZOOM.start(), *DesktopConfig::ZOOM.end()),
         );
         let size = |points: u16| {
             (f32::from(points.clamp(6, 40)) * zoom / 100.)
@@ -80,8 +80,8 @@ impl Sizes {
         let even = |x: f32| (x / 2.).round() * 2.;
         let (text, files) = (size(c.text_size), size(c.explorer_size));
         let editor = c.editor_zoom.clamp(
-            *MacConfig::EDITOR_ZOOM.start(),
-            *MacConfig::EDITOR_ZOOM.end(),
+            *DesktopConfig::EDITOR_ZOOM.start(),
+            *DesktopConfig::EDITOR_ZOOM.end(),
         );
         let code = (size(c.editor_size) * f32::from(editor) / 100.)
             .round()
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn everything_stays_on_whole_pixels() {
         for zoom in [1, 70, 85, 100, 110, 130, 175, 200, 900] {
-            let s = Sizes::of(&MacConfig {
+            let s = Sizes::of(&DesktopConfig {
                 zoom,
                 ..Default::default()
             });
@@ -164,7 +164,7 @@ mod tests {
         }
         // Code and terminals are as large as each other, and stay so.
         for zoom in [70, 100, 130, 200] {
-            let s = Sizes::of(&MacConfig {
+            let s = Sizes::of(&DesktopConfig {
                 zoom,
                 ..Default::default()
             });
@@ -173,7 +173,7 @@ mod tests {
         // The editor's zoom is for code alone.
         let (plain, large) = (
             Sizes::default(),
-            Sizes::of(&MacConfig {
+            Sizes::of(&DesktopConfig {
                 editor_zoom: 150,
                 ..Default::default()
             }),
@@ -185,7 +185,7 @@ mod tests {
             ..large
         };
         assert_eq!(same, plain);
-        let c = MacConfig {
+        let c = DesktopConfig {
             code_font: " Fira Code ".into(),
             ..Default::default()
         };

@@ -4,7 +4,7 @@
 //! the fourth on, one line of it below.
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
-use hefest_core::config::mac::AppLayout;
+use hefest_core::config::desktop::AppLayout;
 use hefest_core::{AgentStatus, Axis, PaneId};
 
 use crate::base::sizes::EDGE;
@@ -23,7 +23,7 @@ const NAMED: usize = 3;
 impl Workspace {
     /// The agents have a pane each, and their result one, too.
     pub fn lays_agents(&self) -> bool {
-        self.config.mac.layout == AppLayout::Agents
+        self.config.desktop.layout == AppLayout::Agents
     }
 
     // ---- a pane for each -----------------------------------------------------------------

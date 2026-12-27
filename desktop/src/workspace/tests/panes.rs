@@ -507,20 +507,20 @@ fn the_tour_shows_one_thing_after_the_other_and_ticks_off_what_is_used(cx: &mut 
 #[gpui::test]
 fn a_theme_is_seen_before_it_is_chosen(cx: &mut TestAppContext) {
     use hefest_core::config::ThemeName;
-    use hefest_core::config::mac::MacTheme;
+    use hefest_core::config::desktop::DesktopTheme;
     let (view, mut cx) = four_tabs("themes", cx);
     let cx = &mut cx;
     let now =
-        |cx: &VisualTestContext| view.read_with(cx, |w, _| (w.theme.name, w.config.mac.theme));
+        |cx: &VisualTestContext| view.read_with(cx, |w, _| (w.theme.name, w.config.desktop.theme));
     let (before, _) = now(cx);
     cx.dispatch_action(ChooseTheme);
     cx.simulate_keystrokes("n o r d");
-    assert_eq!(now(cx), (ThemeName::Nord, MacTheme::Auto));
+    assert_eq!(now(cx), (ThemeName::Nord, DesktopTheme::Auto));
     cx.simulate_keystrokes("escape");
-    assert_eq!(now(cx), (before, MacTheme::Auto));
+    assert_eq!(now(cx), (before, DesktopTheme::Auto));
     cx.dispatch_action(ChooseTheme);
     cx.simulate_keystrokes("p a p e r enter");
-    assert_eq!(now(cx), (ThemeName::Paper, MacTheme::Is(ThemeName::Paper)));
+    assert_eq!(now(cx), (ThemeName::Paper, DesktopTheme::Is(ThemeName::Paper)));
     // Again, it begins at that one.
     cx.dispatch_action(ChooseTheme);
     cx.simulate_keystrokes("down");

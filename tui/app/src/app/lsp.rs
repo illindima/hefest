@@ -14,14 +14,14 @@ use std::time::Duration;
 use hefest_core::PaneId;
 use hefest_core::config::lsp::{language_id, language_key};
 use hefest_core::model::diagnostic::Diagnostic;
+use hefest_core::model::find::Hit;
 use hefest_editor::complete::{Accepted, Ask};
 use hefest_editor::document::Indent;
 use hefest_editor::{DocId, Selection};
 use hefest_lsp::client::OnEvent;
-use hefest_lsp::position::{char_col, unit_col};
+use hefest_lsp::position::unit_col;
 use hefest_lsp::servers::{self, Fix, Launch};
-use hefest_lsp::{Answer, Client, Encoding, Event, Pos, RawDiagnostic};
-use hefest_sys::files::SMALL;
+use hefest_lsp::{Answer, Client, Encoding, Event, Pos, RawDiagnostic, Rewrite};
 use hefest_tui_state::StatusLevel;
 use hefest_tui_view::PaneMsg;
 
@@ -190,29 +190,6 @@ impl Lsp {
             ..Lsp::default()
         };
     }
-}
-
-/// Converts a server's problems to char positions in `text`.
-fn convert(text: &ropey::Rope, enc: Encoding, raw: &[RawDiagnostic]) -> Vec<Diagnostic> {
-    let last = text.len_lines().saturating_sub(1);
-    let at = |line: u32, character: u32| {
-        let line = (line as usize).min(last);
-        let s = text.line(line).to_string();
-        (line, char_col(&s, character, enc))
-    };
-    let mut out: Vec<Diagnostic> = raw
-        .iter()
-        .map(|r| Diagnostic {
-            start: at(r.start.line, r.start.character),
-            end: at(r.end.line, r.end.character).max(at(r.start.line, r.start.character)),
-            severity: r.severity,
-            message: r.message.clone(),
-            source: r.source.clone(),
-            code: r.code.clone(),
-        })
-        .collect();
-    out.sort_by_key(|d| (d.start, d.severity));
-    out
 }
 
 impl App {
@@ -639,33 +616,13 @@ impl App {
         let gone = || format!("Could not {verb}: the file was closed");
         let doc = self.docs.by_id(id).ok_or_else(gone)?;
         let mut doc = doc.borrow_mut();
-        let name = doc.display_name();
-        let failed = |why: &str| Err(format!("Could not {verb} {name}: {why}"));
-        let (encoding, edits) = match answer {
-            Answer::Edits(encoding, edits) => (encoding, edits),
-            Answer::Failed(why) => return failed(&why),
-            _ => return failed("the server's answer makes no sense"),
-        };
-        if doc.version() != version {
-            return failed("it was edited meanwhile");
-        }
+        let (name, edited) = (doc.display_name(), doc.version() != version);
         let old = doc.text().to_string();
-        let Some(new) = hefest_lsp::edits::apply(&old, &edits, encoding) else {
-            return failed("the server's edits overlap");
-        };
-        let changes = hefest_diff::edits(&old, &new);
-        let Some(first) = changes.first().map(|(chars, _)| chars.start) else {
-            return Ok(if fix {
-                format!("Nothing to fix in {name}")
-            } else {
-                format!("{name} is formatted already")
-            });
-        };
-        doc.rewrite(changes, Selection::point(first));
-        Ok(format!(
-            "{} {name}",
-            if fix { "Fixed" } else { "Formatted" }
-        ))
+        let Rewrite { changes, said } = hefest_lsp::rewrite(&name, fix, &old, edited, answer)?;
+        if let Some(first) = changes.first().map(|(chars, _)| chars.start) {
+            doc.rewrite(changes, Selection::point(first));
+        }
+        Ok(said)
     }
 
     /// Definitions a server named, with the lines they are on.
@@ -686,31 +643,18 @@ impl App {
             .collect();
         let (tx, generation) = (self.msg_tx.clone(), self.current_lookup());
         tokio::task::spawn_blocking(move || {
-            let defs = places
-                .into_iter()
-                .map(|(path, pos)| {
-                    let text = open.get(&path).cloned();
-                    let text = text.or_else(|| hefest_sys::files::read_text(&path, SMALL).ok());
-                    let text = text.unwrap_or_default();
-                    let line = text.lines().nth(pos.line as usize).unwrap_or_default();
-                    let col = char_col(line, pos.character, encoding);
-                    let byte = line.char_indices().nth(col).map_or(line.len(), |(i, _)| i);
-                    let indent = line.len() - line.trim_start().len();
-                    let shown = line.trim().to_string();
-                    let start = byte.saturating_sub(indent).min(shown.len());
-                    let name = shown[start..].starts_with(&word);
-                    Definition {
-                        rel: folders.show(&path),
-                        at: Location {
-                            path,
-                            line: pos.line as usize,
-                            col,
-                        },
-                        name: start..if name { start + word.len() } else { start },
-                        text: shown,
-                    }
-                })
-                .collect();
+            let found = hefest_lsp::places(places, encoding, &word, &folders, &open);
+            let definition = |(path, hit): (PathBuf, Hit)| Definition {
+                at: Location {
+                    path,
+                    line: hit.line - 1,
+                    col: hit.col,
+                },
+                rel: hit.rel,
+                text: hit.text,
+                name: hit.ranges.into_iter().next().unwrap_or_default(),
+            };
+            let defs = found.into_iter().map(definition).collect();
             let _ = tx.send(AppMsg::Definitions {
                 generation,
                 word,
@@ -752,7 +696,7 @@ impl App {
                 let doc = doc.borrow();
                 let each = p.by_server.values();
                 let mut all: Vec<Diagnostic> = each
-                    .flat_map(|(enc, raw)| convert(doc.text(), *enc, raw))
+                    .flat_map(|(enc, raw)| hefest_lsp::problems(doc.text(), *enc, raw))
                     .collect();
                 all.sort_by_key(|d| (d.start, d.severity));
                 all
@@ -760,50 +704,5 @@ impl App {
             self.send_to(pane, PaneMsg::Diagnostics(Arc::new(diags)));
             self.lsp.sent.insert(pane, (path, generation));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use hefest_core::model::diagnostic::Severity;
-    use hefest_lsp::Pos;
-
-    #[test]
-    fn converts_positions_and_sorts() {
-        let text = ropey::Rope::from_str("aé😀b\nsecond\n");
-        let raw = |line, start, end, sev| RawDiagnostic {
-            start: Pos {
-                line,
-                character: start,
-            },
-            end: Pos {
-                line,
-                character: end,
-            },
-            severity: sev,
-            message: "m".into(),
-            source: None,
-            code: None,
-        };
-        let out = convert(
-            &text,
-            Encoding::Utf16,
-            &[
-                raw(1, 0, 6, Severity::Warning),
-                raw(0, 2, 4, Severity::Error),
-                raw(9, 0, 1, Severity::Hint),
-            ],
-        );
-        assert_eq!(out[0].start, (0, 2));
-        assert_eq!(
-            out[0].end,
-            (0, 3),
-            "the emoji is two UTF-16 units, one char"
-        );
-        assert_eq!(out[1].start, (1, 0));
-        // Past the last line: clamped to it (the empty line after the final newline).
-        assert_eq!(out[2].start, (2, 0));
     }
 }

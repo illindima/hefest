@@ -407,7 +407,7 @@ fn log(e: &std::io::Error) {
 
 /// What all sessions of a window have in common.
 struct Looks {
-    mac: hefest_core::config::MacConfig,
+    desktop: hefest_core::config::DesktopConfig,
     /// The shelf shows names only.
     low: bool,
     /// How wide the side panel is, if it is shown.
@@ -489,7 +489,7 @@ impl Workspace {
         self.moving = false;
         cx.notify();
         Looks {
-            mac: self.config.mac.clone(),
+            desktop: self.config.desktop.clone(),
             low: self.shelf.low,
             side: self.side_width(),
         }
@@ -498,9 +498,9 @@ impl Workspace {
     fn step_front(&mut self, looks: Looks, window: &mut Window, cx: &mut Context<Self>) {
         self.behind = false;
         self.shelf.low = looks.low;
-        if self.config.mac != looks.mac {
-            let other = self.config.mac.layout != looks.mac.layout;
-            self.config.mac = looks.mac;
+        if self.config.desktop != looks.desktop {
+            let other = self.config.desktop.layout != looks.desktop.layout;
+            self.config.desktop = looks.desktop;
             if other {
                 self.layout_changed(window, cx);
             }

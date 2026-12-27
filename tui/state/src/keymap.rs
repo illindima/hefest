@@ -210,10 +210,6 @@ impl Keymap {
 
     /// Defaults plus user overrides (`seq -> command id`; an empty id unbinds `seq`).
     /// Returns human-readable warnings for entries that could not be applied.
-    pub fn with_overrides(overrides: &BTreeMap<String, String>) -> (Self, Vec<String>) {
-        Self::with_options(overrides, false)
-    }
-
     pub fn with_options(
         overrides: &BTreeMap<String, String>,
         primary_cmd: bool,
@@ -542,7 +538,7 @@ mod tests {
         o.insert("ctrl+p".to_string(), String::new());
         o.insert("ctrl+nope+x".to_string(), "app.quit".to_string());
         o.insert("ctrl+j".to_string(), "no.such.command".to_string());
-        let (km, warnings) = Keymap::with_overrides(&o);
+        let (km, warnings) = Keymap::with_options(&o, false);
         assert_eq!(warnings.len(), 2);
         assert_eq!(km.bindings_for("palette.open"), vec!["ctrl+k", "ctrl+] p"]);
     }

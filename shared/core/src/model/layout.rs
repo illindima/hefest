@@ -10,7 +10,7 @@ use crate::model::geometry::Rect;
 #[serde(transparent)]
 pub struct PaneId(pub u64);
 
-/// What a pane shows. The core only tracks the kind; `hefest-ui` owns the pane objects.
+/// What a pane shows. The core only tracks the kind; each version owns the pane objects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaneKind {

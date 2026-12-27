@@ -8,16 +8,17 @@ hefest ui ~/some/project   # gets the app the first time, then opens the folder 
 ```
 
 The editor, syntax colors, terminal, diffs, git, brain, language servers and file watching are
-the crates in [`crates/`](../crates), unchanged. Only the drawing and input are new.
+the crates in [`shared/`](../shared), the same as in a terminal. Only the drawing and input are here;
+how the source is divided is in [ARCHITECTURE.md](../docs/ARCHITECTURE.md#the-desktop-version-desktop).
 
 To build it yourself:
 
 ```sh
-./bundle.sh             # builds target/Hefest.app
-./bundle.sh --install   # and puts it in ~/Applications, where `hefest ui` finds it
+scripts/bundle.sh             # builds target/Hefest.app
+scripts/bundle.sh --install   # and puts it in ~/Applications, where `hefest ui` finds it
 ```
 
-On Windows, `./bundle.ps1` builds `target\Hefest.exe` and `./bundle.ps1 -Install` puts it where
+On Windows, `scripts/bundle.ps1` builds `target\Hefest.exe` and `scripts/bundle.ps1 -Install` puts it where
 `hefest ui` finds it. That needs the Visual Studio build tools with the Windows SDK.
 
 On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself because of

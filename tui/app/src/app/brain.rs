@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use hefest_brain::store::{self, Dirs};
 use hefest_brain::{Brain, Embedder, Query};
 use hefest_core::model::files::to_rel;
-use hefest_core::model::note::{Kind, Note, Scope, slug};
+use hefest_core::model::note::{Kind, Note, Scope, parse_new, slug};
 use hefest_core::{PaneId, PaneKind};
 use hefest_tui_state::{Action, StatusLevel};
 use hefest_tui_view::{BrainRequest, PaneMsg};
@@ -212,7 +212,7 @@ impl App {
             }
             BrainRequest::Open(path) => self.dispatch(Action::OpenFile { path, line: None }),
             BrainRequest::New(text) => {
-                let (kind, title) = hefest_tui_view::panes::parse_new(&text);
+                let (kind, title) = parse_new(&text);
                 self.new_note(kind, &title, "", Vec::new());
             }
             BrainRequest::Move { id, to } => {

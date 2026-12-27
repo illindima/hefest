@@ -10,7 +10,7 @@ use gpui::{
     prelude::*, px, uniform_list,
 };
 use hefest_core::config::ThemeName;
-use hefest_core::model::files::Places;
+use hefest_core::model::files::{Places, split_line};
 use hefest_core::model::find::Hit;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -183,15 +183,6 @@ pub fn tab_strip<V: 'static>(
 /// How wide the search is, with any of its tabs.
 pub fn search_width(window: &Window) -> f32 {
     (f32::from(window.viewport_size().width) - 80.).min(1040.)
-}
-
-/// `src/main.rs:42` is a path and a line, counted from 0 here.
-fn split_line(query: &str) -> (&str, Option<usize>) {
-    let line = query.rsplit_once(':');
-    match line.and_then(|(path, n)| Some((path, n.parse::<usize>().ok()?))) {
-        Some((path, n)) => (path, Some(n.saturating_sub(1))),
-        None => (query, None),
-    }
 }
 
 pub enum PickerEvent {
@@ -814,7 +805,7 @@ impl Render for Picker {
 
 #[cfg(test)]
 mod tests {
-    use super::{best, split_line};
+    use super::best;
 
     #[test]
     fn finds_by_scattered_letters_best_first() {
@@ -831,12 +822,5 @@ mod tests {
         assert!(names("zzz").is_empty());
         let letters = &best(["git push"].into_iter(), "gp", false, 1)[0].1;
         assert_eq!(letters, &[0, 4]);
-    }
-
-    #[test]
-    fn a_line_may_follow_the_name() {
-        assert_eq!(split_line("main.rs:42"), ("main.rs", Some(41)));
-        assert_eq!(split_line("main.rs:"), ("main.rs:", None));
-        assert_eq!(split_line("a:b"), ("a:b", None));
     }
 }

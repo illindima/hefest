@@ -24,7 +24,7 @@ fn a_report_shows_what_it_sends_and_a_crash_can_be_left_out(cx: &mut TestAppCont
 
 #[gpui::test]
 fn the_layout_changes_and_everything_stays(cx: &mut TestAppContext) {
-    use hefest_core::config::mac::AppLayout;
+    use hefest_core::config::desktop::AppLayout;
     let (view, mut cx) = four_tabs("layout", cx);
     let cx = &mut cx;
     with_menu(&view, cx);
@@ -47,7 +47,7 @@ fn the_layout_changes_and_everything_stays(cx: &mut TestAppContext) {
     });
     press("menu-1", cx);
     view.read_with(cx, |w, _| {
-        assert_eq!(w.config.mac.layout, AppLayout::Shelf);
+        assert_eq!(w.config.desktop.layout, AppLayout::Shelf);
         assert!(w.menu.is_none());
     });
     assert!(cx.debug_bounds("shelf").is_some());
@@ -203,7 +203,7 @@ fn agents_of_other_sessions_answer_from_their_cards(cx: &mut TestAppContext) {
     assert_eq!(web.read_with(cx, |w, cx| w.sessions(cx).len()), 2);
     // A new look goes along.
     web.update_in(cx, |w, window, cx| {
-        let menu = hefest_core::config::mac::AppLayout::Menu;
+        let menu = hefest_core::config::desktop::AppLayout::Menu;
         w.set_layout(menu, window, cx);
     });
     cx.simulate_keystrokes("cmd-alt-2");
@@ -215,7 +215,7 @@ fn agents_of_other_sessions_answer_from_their_cards(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn every_command_and_button_is_there_in_every_layout(cx: &mut TestAppContext) {
-    use hefest_core::config::mac::AppLayout;
+    use hefest_core::config::desktop::AppLayout;
     let dir = tempfile::tempdir().unwrap();
     let [web, ..] = repos(dir.path());
     let view = opened(dir.path(), &web, cx);
@@ -264,7 +264,7 @@ fn every_command_and_button_is_there_in_every_layout(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_menu_of_a_card_stays_on_it(cx: &mut TestAppContext) {
-    use hefest_core::config::mac::AppLayout;
+    use hefest_core::config::desktop::AppLayout;
     let dir = tempfile::tempdir().unwrap();
     let [web, ..] = repos(dir.path());
     let view = opened(dir.path(), &web, cx);

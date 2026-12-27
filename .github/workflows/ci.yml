@@ -102,7 +102,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          ./bundle.ps1
+          scripts/bundle.ps1
           $said = & target/Hefest.exe --version | Out-String
           if ($said -notmatch '^hefest-app \d') { throw "it said: $said" }
           Write-Host $said

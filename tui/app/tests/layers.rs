@@ -26,7 +26,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("hefest-term", &["hefest-core", "hefest-sys"]),
     ("hefest-preview", &["hefest-core", "hefest-sys"]),
     ("hefest-brain", &["hefest-core", "hefest-sys"]),
-    ("hefest-lsp", &["hefest-core", "hefest-sys"]),
+    ("hefest-lsp", &["hefest-core", "hefest-diff", "hefest-sys"]),
     ("hefest-tracker", &["hefest-core", "hefest-sys"]),
     ("hefest-plugins", &["hefest-core", "hefest-sys"]),
     ("hefest-update", &["hefest-sys"]),

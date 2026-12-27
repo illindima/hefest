@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use hefest_core::LayoutSnapshot;
 use hefest_core::config::{ProjectConfig, Setup};
 use hefest_core::model::agent::PROGRAMS;
+use hefest_core::model::files::folder_name;
 use hefest_tui_state::action::SetupAnswer;
 use hefest_tui_state::{Action, Choice, Choose, Folder, StatusLevel};
 use hefest_tui_store::{SessionId, SessionState, Store};
@@ -155,13 +156,6 @@ impl App {
             }
         });
     }
-}
-
-fn folder_name(p: &Path) -> String {
-    p.file_name().map_or_else(
-        || p.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
 }
 
 /// The default database location.

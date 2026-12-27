@@ -5,53 +5,67 @@ and others run in panes beside the editor, the file tree, git and a second brain
 on Windows, macOS and Linux. This document explains how it is built: the layers, what each
 crate and module does, how data moves through them, and the configuration.
 
-## 1. Layers
-
-Hefest is an onion. The inside knows nothing of the outside; each ring may use only the rings
-inside it. `crates/hefest/tests/layers.rs` fails the build when a crate reaches outward.
+## 1. Three parts, and layers in them
 
 ```
- ┌───────────────────────────────────────────────────────────────────────────┐
- │ root      hefest            the binary: wires adapters to the domain, runs   │
- │                           the event loop and executes effects              │
- │ ┌───────────────────────────────────────────────────────────────────────┐ │
- │ │ ui        hefest-ui        draws state, turns keys into Actions          │ │
- │ │ adapters  hefest-sys  hefest-fs  hefest-git  hefest-term  hefest-store           │ │
- │ │           hefest-brain hefest-lsp hefest-update  the outside world      │ │
- │ │ ┌───────────────────────────────────────────────────────────────────┐ │ │
- │ │ │ domain  hefest-core  hefest-editor  hefest-diff                         │ │ │
- │ │ │         plain data and pure functions; no I/O, no threads         │ │ │
- │ │ └───────────────────────────────────────────────────────────────────┘ │ │
- │ └───────────────────────────────────────────────────────────────────────┘ │
- └───────────────────────────────────────────────────────────────────────────┘
+shared/     what both versions are built from: 14 crates, and the languages Hefest knows
+tui/        the terminal version, `hefest`: state, view, store, and the program (app)
+desktop/    the version with its own window, Hefest.app and Hefest.exe: source, assets, scripts
+docs/  scripts/   documents; checks and release scripts for all of it
 ```
+
+The two versions meet only in `shared/`: what one of them needs alone is with it, what both need
+is there, once. `desktop/` is a Cargo workspace of its own, so that building the terminal version
+never compiles GPUI; the rest is one workspace.
+
+Inside, Hefest is an onion. Each ring may use only the rings inside it. `tui/app/tests/layers.rs`
+fails the build when a crate reaches outward, or when one version needs the other.
+
+```
+   desktop/   Hefest in its own window          tui/   app     the program: event loop, effects
+              (GPUI)                                    view    draws state, turns keys into Actions
+                                                        state   the state, and what changes it
+                                                        store   each folder's layout, in SQLite
+ ┌─ shared/ ─────────────────────────────────────────────────────────────────────────────┐
+ │ adapters   sys  fs  git  term  brain  lsp  plugins  preview  tracker  update  agents       │
+ │            the outside world, in the domain's words                                      │
+ │ ┌───────────────────────────────────────────────────────────────────────────────────┐ │
+ │ │ domain   core  editor  diff      plain data and pure functions; no I/O, no threads      │ │
+ │ └───────────────────────────────────────────────────────────────────────────────────┘ │
+ └───────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+A crate's folder is its name without `hefest-`: `hefest-git` is in `shared/git`, `hefest-tui-view`
+in `tui/view`. The program `hefest` is in `tui/app`.
 
 | Crate | Ring | Depends on (Hefest crates) | What it is |
 |---|---|---|---|
 | `hefest-diff` | domain | — | line and word diffs, partial apply, conflict markers |
-| `hefest-core` | domain | diff | the model, the app state and its reducer, commands, keymap, config schema, and what plugins say |
+| `hefest-core` | domain | diff | the model, the config schema, and what plugins say about languages |
 | `hefest-editor` | domain | core, diff | documents, selections, undo tree, search, vim, line moves and comments (`lines.rs`), closing brackets (`pairs.rs`), syntax highlighting, the test at the cursor (`test_at.rs`), a changed file as it is read: folds, rows, colors (`review.rs`) |
 | `hefest-sys` | adapter | core | OS paths, terminal setup, capabilities, shells, process trees; the only crate with `cfg(windows)` |
 | `hefest-fs` | adapter | core | file index scan, watcher, project search |
 | `hefest-git` | adapter | core, diff, sys | a repository: status, diffs, staging, commits, branches, log, remotes; messages by an agent |
 | `hefest-term` | adapter | core, sys | PTYs (ConPTY on Windows), VT emulation, input encoding |
-| `hefest-store` | adapter | — | SQLite: each folder's last layout |
 | `hefest-brain` | adapter | core, sys | Markdown notes, retrieval, context packs, the MCP server |
-| `hefest-lsp` | adapter | core, sys | language server client: chooses the servers for a file, syncs documents, reports problems, formats, finds definitions (and keeps source that only a server has, `sources.rs`), suggests and explains |
+| `hefest-lsp` | adapter | core, diff, sys | language server client: chooses the servers for a file, syncs documents, reports problems, formats, finds definitions (and keeps source that only a server has, `sources.rs`), suggests and explains |
 | `hefest-plugins` | adapter | core, sys | installed plugins: fetching with git, keeping and reading them |
 | `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them |
 | `hefest-agents` | adapter | core, git, sys, term | agents: the command that starts one, what it reports, those that run without a window, past conversations, names |
 | `hefest-tracker` | adapter | core, sys | tickets: a project's own as files, and those of Jira, Azure DevOps, GitHub, GitLab and Linear |
 | `hefest-preview` | adapter | core, sys | Markdown laid out; pictures, SVG and PDF read and painted in a process of their own |
-| `hefest-ui` | ui | core, editor, diff, term, preview | ratatui rendering, the `Pane` trait and every pane, theme |
-| `hefest` | root | all | CLI, event loop, effect executor, background services |
+| `hefest-tui-state` | tui | core | the state of the terminal version and its reducer, commands, keymap, prompts |
+| `hefest-tui-store` | tui | — | SQLite: each folder's last layout |
+| `hefest-tui-view` | tui | core, editor, diff, term, preview, state | ratatui rendering, the `Pane` trait and every pane, themes |
+| `hefest` | tui | all of these | CLI, event loop, effect executor, background services |
+| `hefest-app` | desktop | all of `shared/` | the app for macOS and Windows |
 
 Two rules keep it honest:
 
 - **Domain types flow outward, never in.** Adapters return `hefest_core::model` types
-  (`FileIndex`, `Hit`, `git::Status`, `Note`), so the reducer and the UI never see gix,
-  notify, rusqlite or tantivy.
-- **One exception, written down.** `hefest-ui`'s terminal pane draws `hefest-term`'s live grid
+  (`FileIndex`, `Hit`, `git::Status`, `Note`), so neither version sees gix
+  or notify.
+- **One exception, written down.** The terminal version's pane for shells draws `hefest-term`'s live grid
   directly: copying it into a domain type every frame would cost more than the rule is worth.
 
 ## 2. Modules
@@ -70,26 +84,14 @@ model/            what Hefest is about — plain data, serde, no behaviour beyon
   git/            Status, Change, Commit + GraphBuilder, Branch, Stash, FileDiffView, …
   agent.rs        AgentInfo, AgentStatus, AgentSaved
   note.rs         Note, Kind, Scope, front-matter, slugs
-app/              the application: state and the only code that changes it
-  state.rs        AppState, Tab, Mode, Status
-  action.rs       Action (what happened), Effect (what to do about it), GitCommand
-  update/         update(state, action) -> Vec<Effect>
-    mod.rs        the dispatch: one match over Action
-    keys.rs       on_key: chords, modes, which keys a terminal pane may keep
-    panes.rs      split, close, focus, resize, move
-    agents.rs     placing and tracking agent panes
-    tabs.rs       closing tabs
-  command.rs      COMMANDS: id, palette title, Action
-  keymap.rs       key sequences → command ids, defaults, user bindings
-  palette.rs      fuzzy matching over commands
-  prompt.rs       the one-line prompt overlay
 config/           the YAML schema
   mod.rs          Config, ProjectConfig, parsing with warnings, the commented template
   setup.rs        Setup → LayoutSnapshot
+  desktop.rs      `app:`, how the desktop version looks; changing it without losing comments
   theme.rs        ThemeName, and Palette: the colors of a theme, for both versions
   palettes.rs     the thirteen palettes; a test measures that every text can be read
 plugin/           what is known about languages and tools: `plugin.yaml` (docs/PLUGINS.md)
-  mod.rs          Plugin, Plugins (those in use), the built-in ones from `plugins/`
+  mod.rs          Plugin, Plugins (those in use), the built-in ones from `languages/`
   projects.rs     finding projects, and the commands that run, test and build them
 ```
 
@@ -101,16 +103,34 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | `hefest-fs` | `index` (`scan`, `scan_dir`, ignore rules), `watcher` (debounced, filtered batches), `search` (ripgrep's searcher, streaming hits), `ops` (create, delete, move, copy inside the workspace; returns the index changes) |
 | `hefest-git` | `status`, `log`, `refs` (parsers of git's porcelain output), `ops` (`Repo`: reads through gix, writes through the git CLI), `cli` (running git non-interactively) |
 | `hefest-term` | `terminal` (`Terminal::spawn`, the reader and waiter threads, the grid), `input` (keys, paste and mouse to bytes) |
-| `hefest-store` | `Store`: `latest_for(folder)`, `save_state`, `load_state` |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
-| `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `fake` (an in-process server for tests) |
+| `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `answers` (problems, places and rewrites in Hefest's own terms), `fake` (an in-process server for tests) |
 | `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `together` (several agents in one folder: who changed what, which tests count), `voice` (the voice modes the programs have themselves: which keys, and what their screens say), `chat` (a conversation made of Claude Code's dictation: what comes next, and an answer as one would say it), `watch`, `history`, `names` |
 | `hefest-tracker` | `lib` (the trait `Tracker`: list, open, create, set, say), one module for each service, `own` (files), `http` (requests through curl), `html` (HTML to Markdown), `tokens`, `desk` (which sources there are; connecting one) |
 | `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
 | `hefest-update` | `lib` (the newest release, asked at every start, once a day while the app stays open, and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening), `server` (releases from an own server: signatures, the licence), `report` (a problem report: what it holds, cleaning, sending, what is left after a crash) |
 
-### hefest-ui
+### The terminal version (`tui/`)
+
+`state/`, which draws nothing and does no I/O:
+
+```
+state.rs        AppState, Tab, Mode, Status
+action.rs       Action (what happened), Effect (what to do about it), GitCommand
+update/         update(state, action) -> Vec<Effect>
+  mod.rs        the dispatch: one match over Action
+  keys.rs       on_key: chords, modes, which keys a terminal pane may keep
+  panes.rs      split, close, focus, resize, move
+  agents.rs     placing and tracking agent panes
+  tabs.rs       closing tabs
+command.rs      COMMANDS: id, palette title, Action
+keymap.rs       key sequences → command ids, defaults, user bindings
+palette.rs      fuzzy matching over commands
+prompt.rs       the one-line prompt overlay
+```
+
+`view/`:
 
 ```
 view/            the frame: tab bar, panes, status bar, overlays
@@ -123,27 +143,7 @@ finder.rs find.rs  the go-to-file and Find in Files overlays
 theme.rs         a palette as terminal colours, and glyph sets
 ```
 
-### The app (`app/`, a workspace of its own)
-
-```
-main.rs          the program: start, windows, quitting
-base/            colors, sizes, icons, buttons and fields, shortcuts, files; knows nothing of windows
-views/           what shows one thing: editor, diff, log, terminal, preview, Markdown, the agents'
-                 result. A view tells what happens to it as events
-work/            Workspace (one session: a folder with all that is open in it), its panes, sessions in
-                 a window, saving and restoring, settings, commands, the popup, the welcome screen and its
-                 tour (`tour/`: what it shows, and the drawings)
-frame/           what is around the panes: the bar on the left, the title bar, and the three modes
-agents/          agents in panes, their questions, the voice, those in the background, the result
-code/            git, language servers, searching
-panels/          the side panel and what it shows: files, brain, worktrees, tasks
-```
-
-`base` uses only itself and `views` only `base`; a test in `main.rs` checks that. The other folders are
-about one `Workspace`, and each adds its part to it. The tests of the whole window are in `work/tests/`.
-All tests run once in each mode: plainly, with `HEFEST_TEST_SHELF=1` and with `HEFEST_TEST_SHELF=agents`.
-
-### hefest (the binary)
+`app/`, the program:
 
 ```
 main.rs          CLI modes (run, hook, mcp, keys, plugin, ui, update, probes), config, terminal guard, runtime
@@ -169,6 +169,37 @@ app/
   tasks.rs         running, testing and building projects in a terminal
 ```
 
+### The desktop version (`desktop/`)
+
+```
+main.rs          the program: start, windows, quitting
+base/            colors, sizes, icons, buttons and fields, shortcuts, files; knows nothing of windows
+views/           what shows one thing: editor, diff, log, terminal, preview, Markdown, the agents'
+                 result. A view tells what happens to it as events
+workspace/       the window: a session with its folder, files and terminals; several sessions in one
+                 window; saving and restoring, settings, commands, the popup
+panes/           the split area and its tabs, arranging them by hand, previews, the welcome screen
+                 (`welcome/`) and its tour (`tour/`)
+frame/           what is around the panes: the bar on the left, the side panel, the title bar, the
+                 shelf, and the three modes
+agents/          agents in panes, their questions, the voice, those in the background, the result
+worktrees/       every worktree of every repository: the board, the panel, making and merging
+tickets/         tasks: the panel, the page of one, the trackers
+git/             changes, commits, branches, remotes, history, marks in editors
+search/          the search itself, as a popup and as a tab
+code/            language servers, suggestions, definitions, running and testing
+brain.rs         the notes of the project and the global ones
+app/             new versions, reporting a problem, keeping the computer awake
+```
+
+`base` uses only itself and `views` only `base`; a test in `main.rs` checks that. The other folders are
+about one `Workspace`, and each adds its part to it. The tests of the whole window are in
+`workspace/tests/`. All tests run once in each mode: plainly, with `HEFEST_TEST_SHELF=1` and with
+`HEFEST_TEST_SHELF=agents`.
+
+Beside the source: `assets/icons/` is drawn by `scripts/icons.py`, `assets/app/` made by
+`scripts/app-icon.sh`, and `scripts/bundle.sh` and `bundle.ps1` build the app.
+
 ## 3. Data flow
 
 Everything that changes state is an `Action` through one pure function. Everything that
@@ -180,10 +211,10 @@ touches the world is an `Effect` the app runs. Results come back as messages tha
                                                    │
                          ┌─────────────────────────┤
                          ▼                         ▼
-             core::on_key (keymap, modes)    focused Pane::handle_key
+             state::on_key (keymap, modes)    focused Pane::handle_key
                          │                         │ PaneOutcome::{Action, Request}
                          ▼                         ▼
-   ┌──────────►  core::update(&mut AppState, Action) ──► Vec<Effect>
+   ┌──────────►  state::update(&mut AppState, Action) ──► Vec<Effect>
    │                                                        │
    │                                     app::run_effects (the only I/O switch)
    │                     ┌──────────────┬───────────┼────────────┬──────────────┐
@@ -193,7 +224,7 @@ touches the world is an `Effect` the app runs. Results come back as messages tha
    │           AppMsg / PaneMsg over mpsc ──► app::events
    └──────────────────── Action ◄──────────────┘          └──► PaneMsg into a Pane
 
-  draw:  run_loop (when dirty, ≤ max_fps) ──► hefest_ui::render(&AppState, &mut Panes, &Theme)
+  draw:  run_loop (when dirty, ≤ max_fps) ──► hefest_tui_view::render(&AppState, &mut Panes, &Theme)
 ```
 
 - **State** (`AppState`) is plain data: tabs and their split trees, pane kinds, focus, mode,
@@ -296,26 +327,26 @@ A worked example, `ctrl+] v`:
   every line of the file from the diff and the new text, folds the unchanged ones away from
   a change, and lays out rows in one column or two. It is built and colored on the git
   thread. A commit brings the whole files along up to 8 MB; past that only the patch shows.
-- **The app's git service** (`hefest/src/app/git.rs`) owns the `Repo` (an
+- **The app's git service** (`tui/app/src/app/git.rs`) owns the `Repo` (an
   `Arc<ThreadSafeRepository>` underneath). Index and work-tree writes run in order on one
   `hefest-git` thread; status refreshes coalesce (one running, at most one queued) and are
   triggered by watcher batches, by `FsChange::GitMeta` (the watcher folds `.git/index`,
   `HEAD`, refs and operation files into one signal per batch, and ignores lock files and
   objects), by terminal focus and after operations. Network operations run on the blocking
   pool, one at a time, streaming progress lines into `GitSummary.busy`.
-- **Worktrees** (`hefest_git::Trees`, shown by `hefest/src/app/trees.rs` and `app/src/panels/board.rs`):
+- **Worktrees** (`hefest_git::Trees`, shown by `tui/app/src/app/trees.rs` and `desktop/src/worktrees/`):
   the repositories are listed in `<data>/repos.json` (`hefest_sys::repos`). While the view is
   seen, each is looked at every 2.5 s in a job of its own that is skipped while the last one still
   runs; what follows from two commits is remembered. Looking uses only the git commands allowed
   in untrusted folders, except `git merge-tree`, which says whether a merge would conflict and may run a
   merge program that the repository names: it is asked in trusted ones only. An agent belongs to the innermost worktree around its folder
   (`home_of`); `AgentInfo::folder` is set when that is not the folder that is open.
-- **Sessions** (`app/src/work/sessions.rs`, the app's Shelf and Agents modes): a window has a `Host` that holds
+- **Sessions** (`desktop/src/workspace/sessions.rs`, the app's Shelf and Agents modes): a window has a `Host` that holds
   one `Workspace` for each session and draws the one in front. The others are `behind`: not drawn and
   without the keyboard, but their agents, shells and git go on. A folder is open once: what asks for one that is
   open goes to its session. Which sessions belong to a window's first folder, and their names, are in
   `<data>/mac/sessions.json`; what is open in each is kept as for any folder. Trust is asked for each folder.
-- **Several agents in one folder** (`hefest_agents::together`, shown by `app/src/agents/result.rs`): what
+- **Several agents in one folder** (`hefest_agents::together`, shown by `desktop/src/agents/result.rs`): what
   changed comes from git (`Repo::tree_diff`), who changed it from the edits the agents report, and
   whether tests count from both: only if nobody changed a file after they began. `hefest hook` finds the
   agents beside its own by their event files and holds an edit back once if one of them changed the
@@ -425,7 +456,7 @@ and its opposite know the folders. Names are unique, and folders inside each oth
 - **Attach.** `Pane::attachment()` gives the selection and where it is; the app formats a
   file selection as `@path#Lx-y` (Claude Code reads it) and pastes it into the tab's agent.
 - **Keepers.** With `agents.keep_running` an agent's terminal belongs to a process of its own
-  (`hefest-agents/src/live.rs`), not to the window. It keeps the PTY and the screen, and a window
+  (`shared/agents/src/live.rs`), not to the window. It keeps the PTY and the screen, and a window
   joins it over a socket in a folder only the user can read (on Windows a local port, with a key from that
   folder): it is sent the screen
   as it is (`hefest-term/src/replay.rs`), then what follows. Each keeper has a folder in
@@ -555,7 +586,7 @@ How it flows:
 
 ## 9. Persistence
 
-`hefest-store`: SQLite (`rusqlite`, bundled, WAL mode) at `<data dir>/hefest.db`, migrated by
+`hefest-tui-store`: SQLite (`rusqlite`, bundled, WAL mode) at `<data dir>/hefest.db`, migrated by
 `PRAGMA user_version`. One record per folder: its `LayoutSnapshot` as JSON (tabs, splits,
 editors, terminal shells and commands, agents with their Claude conversation ids) and the
 branch. It is saved on the blocking pool when the snapshot changes (checked every 5 s) and

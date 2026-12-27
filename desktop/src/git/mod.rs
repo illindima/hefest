@@ -189,16 +189,6 @@ fn branch_label(s: &Status) -> String {
     label
 }
 
-/// `~` and `~/x` in the home folder.
-fn expand_home(text: &str) -> PathBuf {
-    match (text.strip_prefix('~'), std::env::home_dir()) {
-        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
-            home.join(rest.trim_start_matches('/'))
-        }
-        _ => PathBuf::from(text),
-    }
-}
-
 impl Workspace {
     // ---- running -----------------------------------------------------------------------
 
@@ -555,13 +545,5 @@ mod tests {
             w.written(Err(GitError::Failed("no".into())), "Mine", cx);
             assert_eq!(text(w, cx), "Mine");
         });
-    }
-
-    #[test]
-    fn the_home_folder_is_expanded_only_in_front() {
-        let home = std::env::home_dir().unwrap_or_default();
-        assert_eq!(expand_home("~/src/x"), home.join("src/x"));
-        assert_eq!(expand_home("~other/x"), PathBuf::from("~other/x"));
-        assert_eq!(expand_home("/a/~b"), PathBuf::from("/a/~b"));
     }
 }

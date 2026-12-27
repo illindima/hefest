@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use gpui::{Context, ScrollEvent, Window, prelude::*};
-use hefest_core::config::mac::MacTheme;
-use hefest_core::config::{Config, MacConfig, ThemeName};
+use hefest_core::config::desktop::DesktopTheme;
+use hefest_core::config::{Config, DesktopConfig, ThemeName};
 
 use crate::base::theme::Theme;
 use crate::panes::Item;
@@ -51,19 +51,19 @@ impl Workspace {
 
     /// `None`: back to 100 %.
     pub fn zoom_by(&mut self, up: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.config.mac.zoom;
-        let to = step(now, up, &MacConfig::ZOOM);
-        self.config.mac.zoom = to;
+        let now = self.config.desktop.zoom;
+        let to = step(now, up, &DesktopConfig::ZOOM);
+        self.config.desktop.zoom = to;
         // Back to how it was is that for all of it.
-        let code = up.is_none() && std::mem::replace(&mut self.config.mac.editor_zoom, 100) != 100;
+        let code = up.is_none() && std::mem::replace(&mut self.config.desktop.editor_zoom, 100) != 100;
         self.zoomed(code || to != now, format!("Zoom {to} %"), window, cx);
     }
 
     /// For code and diffs alone, on top of that.
     pub fn zoom_editor(&mut self, up: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.config.mac.editor_zoom;
-        let to = step(now, up, &MacConfig::EDITOR_ZOOM);
-        self.config.mac.editor_zoom = to;
+        let now = self.config.desktop.editor_zoom;
+        let to = step(now, up, &DesktopConfig::EDITOR_ZOOM);
+        self.config.desktop.editor_zoom = to;
         self.zoomed(to != now, format!("Zoom {to} % in the editor"), window, cx);
     }
 
@@ -88,14 +88,14 @@ impl Workspace {
 
     /// Every theme, with what it looks like. Going through them shows each in the whole window.
     pub fn pick_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let all = [MacTheme::Auto].into_iter();
-        let all: Vec<_> = all.chain(ThemeName::ALL.map(MacTheme::Is)).collect();
-        let now = self.config.mac.theme;
+        let all = [DesktopTheme::Auto].into_iter();
+        let all: Vec<_> = all.chain(ThemeName::ALL.map(DesktopTheme::Is)).collect();
+        let now = self.config.desktop.theme;
         let at = all.iter().position(|t| *t == now).unwrap_or(0);
         let choices = all.into_iter().map(|to| {
             let (title, about) = match to {
-                MacTheme::Auto => ("As the system is", "Hefest Dark or Hefest Light"),
-                MacTheme::Is(name) => (name.title(), name.about()),
+                DesktopTheme::Auto => ("As the system is", "Hefest Dark or Hefest Light"),
+                DesktopTheme::Is(name) => (name.title(), name.about()),
             };
             let choice = Choice::new("theme", title, move |w, window, cx| {
                 w.set_theme(to, window, cx);
@@ -108,8 +108,8 @@ impl Workspace {
                 });
             let choice = choice.hint(if to == now { "now" } else { "" });
             match to {
-                MacTheme::Auto => choice,
-                MacTheme::Is(name) => choice.theme(name),
+                DesktopTheme::Auto => choice,
+                DesktopTheme::Is(name) => choice.theme(name),
             }
         });
         let (from, theme) = (Source::Choices(choices.collect()), self.theme);
@@ -118,11 +118,11 @@ impl Workspace {
     }
 
     /// Only as long as the list is open.
-    fn look_at_theme(&mut self, to: MacTheme, window: &Window, cx: &mut Context<Self>) {
+    fn look_at_theme(&mut self, to: DesktopTheme, window: &Window, cx: &mut Context<Self>) {
         self.looking = true;
-        let was = std::mem::replace(&mut self.config.mac.theme, to);
+        let was = std::mem::replace(&mut self.config.desktop.theme, to);
         self.restyle(window, cx);
-        self.config.mac.theme = was;
+        self.config.desktop.theme = was;
     }
 
     /// Nothing was chosen, or it is about to be.
@@ -132,14 +132,14 @@ impl Workspace {
         }
     }
 
-    pub fn set_theme(&mut self, to: MacTheme, window: &Window, cx: &mut Context<Self>) {
+    pub fn set_theme(&mut self, to: DesktopTheme, window: &Window, cx: &mut Context<Self>) {
         self.tried("ChooseTheme");
-        if self.config.mac.theme == to {
+        if self.config.desktop.theme == to {
             return;
         }
-        self.config.mac.theme = to;
+        self.config.desktop.theme = to;
         self.restyle(window, cx);
-        let new = |text: &str| MacConfig::with_theme(text, to);
+        let new = |text: &str| DesktopConfig::with_theme(text, to);
         self.keep_in_file("The theme", "app.theme", new, cx);
     }
 
@@ -160,8 +160,8 @@ impl Workspace {
     }
 
     fn keep_zoom(&mut self, cx: &mut Context<Self>) {
-        let (zoom, editor) = (self.config.mac.zoom, self.config.mac.editor_zoom);
-        let new = |text: &str| MacConfig::with_zooms(text, zoom, editor);
+        let (zoom, editor) = (self.config.desktop.zoom, self.config.desktop.editor_zoom);
+        let new = |text: &str| DesktopConfig::with_zooms(text, zoom, editor);
         self.keep_in_file("The zoom", "app.zoom and app.editor_zoom", new, cx);
     }
 
@@ -197,7 +197,7 @@ impl Workspace {
 
     /// Draws everything again in the colors and sizes that are set.
     pub fn restyle(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let theme = Theme::of(window.appearance(), &self.config.mac);
+        let theme = Theme::of(window.appearance(), &self.config.desktop);
         self.theme = theme;
         for i in self.items() {
             i.set_theme(theme, cx);
@@ -257,11 +257,11 @@ impl Workspace {
             }
             if self.keeping_zoom.is_some() {
                 // Newer than the file, which gets it in a moment.
-                config.mac.zoom = self.config.mac.zoom;
-                config.mac.editor_zoom = self.config.mac.editor_zoom;
+                config.desktop.zoom = self.config.desktop.zoom;
+                config.desktop.editor_zoom = self.config.desktop.editor_zoom;
             }
-            let layout = std::mem::replace(&mut self.config, config).mac.layout;
-            if layout != self.config.mac.layout {
+            let layout = std::mem::replace(&mut self.config, config).desktop.layout;
+            if layout != self.config.desktop.layout {
                 self.layout_changed(window, cx);
             }
             let auto_close = self.config.editor.auto_close;
