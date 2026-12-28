@@ -22,6 +22,7 @@ mod workspace;
 mod worktrees;
 
 use crate::agents::{asks, others};
+use crate::app::uninstall::Leaving;
 use crate::app::{report, updates};
 use crate::base::actions::{self, NewWindow, OpenFolder, Quit};
 #[cfg(unix)]
@@ -80,7 +81,12 @@ pub fn open_window(path: Option<PathBuf>, cx: &mut App) {
 fn quit(_: &Quit, cx: &mut App) {
     // A shortcut arrives while its window is busy with the key, and a busy window cannot be
     // asked about its files.
-    cx.defer(|cx| ask_and_end(None, cx));
+    cx.defer(|cx| ask_and_end(End::Quit, cx));
+}
+
+/// Quits the same way, and takes Hefest off this computer.
+pub fn uninstall(leaving: Leaving, cx: &mut App) {
+    cx.defer(|cx| ask_and_end(End::Uninstall(leaving), cx));
 }
 
 /// Quits the same way, then starts the app again with the folders that are open now.
@@ -93,18 +99,26 @@ pub fn restart(cx: &mut App) {
             all.iter().find_map(|v| v.read(cx).root.clone())
         });
         let roots = roots.map(PathBuf::into_os_string).collect();
-        ask_and_end(Some(roots), cx);
+        ask_and_end(End::Again(roots), cx);
     });
 }
 
-/// Ends the app; with `again`, a new one opens those folders.
-fn ask_and_end(again: Option<Vec<OsString>>, cx: &mut App) {
+#[derive(Clone)]
+enum End {
+    Quit,
+    /// A new one opens these folders.
+    Again(Vec<OsString>),
+    Uninstall(Leaving),
+}
+
+/// Ends the app.
+fn ask_and_end(end: End, cx: &mut App) {
     for handle in cx.windows() {
         let all = sessions::in_window(handle, cx);
         if all.iter().all(|v| v.read(cx).unsettled(cx).is_empty()) {
             continue;
         }
-        let again = again.clone();
+        let end = end.clone();
         let asked = handle.update(cx, |_, window, cx| {
             window.activate_window();
             let settled = sessions::settle(all, window, cx);
@@ -114,7 +128,7 @@ fn ask_and_end(again: Option<Vec<OsString>>, cx: &mut App) {
                         let _ = cx.update(|window, cx| {
                             window.remove_window();
                             // Then the next window, if it has unsaved work too.
-                            cx.defer(|cx| ask_and_end(again, cx));
+                            cx.defer(|cx| ask_and_end(end, cx));
                         });
                     }
                 })
@@ -124,23 +138,25 @@ fn ask_and_end(again: Option<Vec<OsString>>, cx: &mut App) {
             return;
         }
     }
-    match again {
-        Some(folders) => {
+    match end {
+        End::Again(folders) => {
             if let Some(bundle) = hefest_update::app::own() {
                 cx.set_restart_path(bundle);
             }
             cx.set_restart_arguments(folders);
             cx.restart();
         }
-        None => cx.quit(),
+        End::Uninstall(leaving) => app::uninstall::leave(leaving, cx),
+        End::Quit => cx.quit(),
     }
 }
 
 /// Runs as an agent's hook or as the brain's MCP server, both started by agents, keeps an
-/// agent running, or reads a file for a preview.
+/// agent running, reads a file for a preview, or deletes what is left after uninstalling.
 fn serve(what: &str) {
     match what {
         "hook" => std::process::exit(hefest_agents::hooks::main()),
+        hefest_update::uninstall::WORD => hefest_update::uninstall::main(),
         "look" => {
             if let Some(kind) = std::env::args().nth(2) {
                 hefest_preview::main(&kind);
@@ -172,7 +188,9 @@ fn serve(what: &str) {
 
 fn main() {
     let started = Instant::now();
-    if let Some(what @ ("hook" | "keep" | "look" | "mcp")) = std::env::args().nth(1).as_deref() {
+    if let Some(what @ ("hook" | "keep" | "look" | "mcp" | hefest_update::uninstall::WORD)) =
+        std::env::args().nth(1).as_deref()
+    {
         serve(what);
         return;
     }

@@ -47,8 +47,7 @@ impl Drop for Speech {
 #[cfg(windows)]
 fn command() -> io::Result<Command> {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let shell = r"System32\WindowsPowerShell\v1.0\powershell.exe";
-    let mut c = background_command(std::path::Path::new(&root).join(shell));
+    let mut c = background_command(std::path::Path::new(&root).join(crate::process::POWERSHELL));
     c.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(
         "[Console]::InputEncoding = [Text.Encoding]::UTF8; \
          Add-Type -AssemblyName System.Speech; \

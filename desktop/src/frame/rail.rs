@@ -108,8 +108,10 @@ impl Workspace {
         }
         let ends = self.ends().into_iter().map(|(image, name, keys, news)| {
             self.rail_item(image, name, (None, keys), false, news)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.press_end(name, window, cx);
+                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                    // Beside the bar: a menu does not cover its icons.
+                    let at = gpui::point(px(this.theme.size.rail), e.position().y);
+                    this.press_end(name, at, window, cx);
                 }))
         });
         let ends: Vec<_> = ends.collect();

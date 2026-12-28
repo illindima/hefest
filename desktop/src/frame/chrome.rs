@@ -10,6 +10,7 @@ use hefest_agents::voice::Kind;
 use hefest_core::model::agent::program as known;
 use hefest_core::{AgentStatus, DiffTarget};
 
+use crate::app::updates::Update;
 use crate::base::actions::*;
 use crate::base::input::{Input, InputEvent, field};
 use crate::base::platform::{MAC, TERMINAL_KEY, keys};
@@ -20,6 +21,7 @@ use crate::base::ui::{button, icon, key_cap, lines_label, popup, tip};
 use crate::frame::side::Section;
 use crate::panes::Item;
 use crate::workspace::Workspace;
+use crate::workspace::commands::keys_of;
 use crate::workspace::picker::{Choice, Tab};
 
 /// A comment being written about some lines, for an agent.
@@ -327,12 +329,45 @@ impl Workspace {
         out
     }
 
-    pub fn press_end(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn press_end(
+        &mut self,
+        name: &str,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match name {
             "Problems" => self.pick_problem(&ShowProblems, window, cx),
             "History" => self.open_history(window, cx),
-            _ => self.open_settings(window, cx),
+            _ => {
+                let menu = self.settings_menu(window, cx);
+                self.open_menu(at, menu, cx);
+            }
         }
+    }
+
+    /// The settings, and what else is about Hefest itself. Windows has no menu bar for that.
+    fn settings_menu(&self, window: &Window, cx: &App) -> Vec<Choice> {
+        let update = match self.update_state(cx) {
+            Update::None => "Check for updates".to_string(),
+            Update::Available(new) => format!("Update to {new}"),
+            Update::Installing(new) => format!("Installing {new}…"),
+            Update::Ready(_) => "Restart to update".to_string(),
+        };
+        let one = |image, title: String, action: Box<dyn Action>| {
+            let keys = keys_of(action.as_ref(), window);
+            Choice::new(image, title, move |_, window, cx| {
+                window.dispatch_action(action.boxed_clone(), cx);
+            })
+            .hint(keys)
+        };
+        vec![
+            one("sliders", "Open config.yaml".into(), Box::new(Settings)),
+            one("theme", "Choose a theme…".into(), Box::new(ChooseTheme)),
+            one("pull", update, Box::new(CheckForUpdates)),
+            one("bug", "Report a problem…".into(), Box::new(ReportProblem)),
+            one("trash", "Uninstall Hefest…".into(), Box::new(Uninstall)),
+        ]
     }
 
     // ---- notes at the bottom -----------------------------------------------------------

@@ -41,6 +41,8 @@ pub enum Mode {
     Update,
     /// Tell those who make Hefest about a problem (`hefest report`).
     Report,
+    /// Take Hefest off this computer (`hefest uninstall`).
+    Uninstall,
     /// List, add, update or remove plugins: the words after `hefest plugin`.
     Plugin(Vec<String>),
     /// Open the folder in the app with its own window (`hefest ui`).
@@ -68,6 +70,8 @@ USAGE:
     hefest update                     Install the newest release in place of this hefest, and
                                      the app of the same release
     hefest report                     Report a problem; what is sent is shown first
+    hefest uninstall                  Remove hefest and the app; what goes is shown first, and
+                                     your settings and data stay unless you say otherwise
 
 ARGS:
     [FOLDER]                   Workspace folder to open (default: current directory). With
@@ -142,6 +146,9 @@ impl Args {
                 "report" if out.workspace.is_none() && out.mode == Mode::Run => {
                     set_mode(&mut out, Mode::Report)?;
                 }
+                "uninstall" if out.workspace.is_none() && out.mode == Mode::Run => {
+                    set_mode(&mut out, Mode::Uninstall)?;
+                }
                 "plugin" if out.workspace.is_none() && out.mode == Mode::Run => {
                     let words = it.by_ref().map(|a| a.to_string_lossy().into_owned());
                     out.mode = Mode::Plugin(words.collect());
@@ -193,6 +200,7 @@ mod tests {
         assert_eq!(parse(&["-V"]).unwrap().mode, Mode::Version);
         assert_eq!(parse(&["keys"]).unwrap().mode, Mode::Keys);
         assert_eq!(parse(&["update"]).unwrap().mode, Mode::Update);
+        assert_eq!(parse(&["uninstall"]).unwrap().mode, Mode::Uninstall);
         assert_eq!(
             parse(&["awake", "--", "make", "-j"]).unwrap().mode,
             Mode::Awake(vec!["--".into(), "make".into(), "-j".into()])

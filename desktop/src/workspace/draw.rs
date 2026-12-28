@@ -347,6 +347,7 @@ impl Render for Workspace {
             AwakeScreen => |this, _w, cx| this.toggle_awake_screen(cx);
             ReportProblem => |this, w, cx| this.report(w, cx);
             CheckForUpdates => |this, w, cx| this.check_for_updates(w, cx);
+            Uninstall => |this, w, cx| this.ask_uninstall(w, cx);
             ToggleSidebar => |this, w, cx| {
                 if this.side_shown() {
                     this.hide_sidebar(w, cx);

@@ -447,6 +447,17 @@ against servers that answer as the trackers' documentation says, not against rea
   terminal: its folders open, and the tree scrolls to it. So is one whose tab comes to the front. Folders one closes
   after that stay closed
 
+## 0.14.3: uninstalling (2026-12-28) ✅
+- [x] "Uninstall Hefest…" in the app, beside "Check for updates", and `hefest uninstall`: it lists what goes, asks about
+  unsaved work, ends the agents, and keeps settings and data unless one says otherwise. Projects, worktrees and the
+  global brain always stay
+- [x] The sliders at the bottom left open a menu of what is about Hefest itself: on Windows, which has no menu bar, that
+  was only in the list of commands
+- [x] Fixed: a session's card could show a button cut in half. One without room is in the card's menu now, which has
+  "Got it" and "Hide pane", too
+
+Open: the helper that deletes the rest after the app has ended has not been seen at work in an installed Hefest.
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

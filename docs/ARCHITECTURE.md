@@ -50,7 +50,7 @@ in `tui/view`. The program `hefest` is in `tui/app`.
 | `hefest-brain` | adapter | core, sys | Markdown notes, retrieval, context packs, the MCP server |
 | `hefest-lsp` | adapter | core, diff, sys | language server client: chooses the servers for a file, syncs documents, reports problems, formats, finds definitions (and keeps source that only a server has, `sources.rs`), suggests and explains |
 | `hefest-plugins` | adapter | core, sys | installed plugins: fetching with git, keeping and reading them |
-| `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them |
+| `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them; uninstalling |
 | `hefest-agents` | adapter | core, git, sys, term | agents: the command that starts one, what it reports, those that run without a window, past conversations, names |
 | `hefest-tracker` | adapter | core, sys | tickets: a project's own as files, and those of Jira, Azure DevOps, GitHub, GitLab and Linear |
 | `hefest-preview` | adapter | core, sys | Markdown laid out; pictures, SVG and PDF read and painted in a process of their own |
@@ -109,7 +109,7 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | `hefest-tracker` | `lib` (the trait `Tracker`: list, open, create, set, say), one module for each service, `own` (files), `http` (requests through curl), `html` (HTML to Markdown), `tokens`, `desk` (which sources there are; connecting one) |
 | `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
-| `hefest-update` | `lib` (the newest release, asked at every start, once a day while the app stays open, and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening), `server` (releases from an own server: signatures, the licence), `report` (a problem report: what it holds, cleaning, sending, what is left after a crash) |
+| `hefest-update` | `lib` (the newest release, asked at every start, once a day while the app stays open, and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening), `server` (releases from an own server: signatures, the licence), `report` (a problem report: what it holds, cleaning, sending, what is left after a crash), `uninstall` (what there is of Hefest here, taking it away, and the helper that does the rest once the app has ended) |
 
 ### The terminal version (`tui/`)
 
@@ -154,6 +154,7 @@ update.rs        `hefest update` and `hefest ui`, on top of hefest-update
 plugins.rs       `hefest plugin`, on top of hefest-plugins
 agents.rs        `hefest agents`, on top of hefest-agents
 report.rs        `hefest report`, on top of hefest-update
+uninstall.rs     `hefest uninstall`, the same
 services.rs      AppMsg (results of background work), DocStore, file load/save, clipboard
 app/
   mod.rs         App: state + panes + services; dispatch()
@@ -189,7 +190,7 @@ git/             changes, commits, branches, remotes, history, marks in editors
 search/          the search itself, as a popup and as a tab
 code/            language servers, suggestions, definitions, running and testing
 brain.rs         the notes of the project and the global ones
-app/             new versions, reporting a problem, keeping the computer awake
+app/             new versions, reporting a problem, keeping the computer awake, uninstalling
 ```
 
 `base` uses only itself and `views` only `base`; a test in `main.rs` checks that. The other folders are

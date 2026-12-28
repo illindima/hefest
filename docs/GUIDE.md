@@ -78,8 +78,11 @@ the terminal.
 shows all that would be sent, without your name, paths and passwords as far as Hefest can tell, and sends
 nothing before you say so.
 
-**Uninstall:** delete the `hefest` binary and the app; settings are in the folders `hefest --print-paths`
-lists, and the global brain in `~/.hefest`.
+**Uninstall:** "Uninstall Hefest…" in the menu of the sliders at the bottom left of the app (on macOS in
+the Hefest menu, too), or `hefest uninstall`. It lists what goes before you say yes: the app, the `hefest` command and, on
+Windows, its entry in your `PATH`. Agents that still run are ended. Your settings, sessions, unsaved work and tracker tokens
+stay unless you choose to delete them as well. Projects, worktrees and the global brain in `~/.hefest` always stay, and so do folders you
+chose yourself with `HEFEST_CONFIG_DIR` and the like. By hand: delete both programs; `hefest --print-paths` lists the folders.
 
 ## Quick start
 

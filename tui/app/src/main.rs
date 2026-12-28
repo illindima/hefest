@@ -9,6 +9,7 @@ mod logging;
 mod plugins;
 mod report;
 mod services;
+mod uninstall;
 mod update;
 
 use std::io::{self, BufWriter};
@@ -85,6 +86,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         Mode::Ui => return update::ui(args.workspace.as_deref(), &args.more),
         Mode::Run | Mode::StartupProbe | Mode::PrintPaths | Mode::Mcp | Mode::Keys => {}
         Mode::Report => return report::run(&Paths::detect()?),
+        Mode::Uninstall => return uninstall::run(&Paths::detect()?),
         Mode::Plugin(_) | Mode::Agents(_) => {}
     }
 

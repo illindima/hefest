@@ -9,6 +9,7 @@ pub use hefest_sys::trust;
 pub mod agents;
 mod files;
 mod panes;
+mod program;
 mod repos;
 mod search;
 mod servers;

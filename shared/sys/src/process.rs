@@ -1,7 +1,11 @@
 //! Child processes and file modes, the OS-specific parts feature crates need.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+/// Windows' own PowerShell, in the system's folder.
+#[cfg(windows)]
+pub(crate) const POWERSHELL: &str = r"System32\WindowsPowerShell\v1.0\powershell.exe";
 
 /// A command for background work: no console window on Windows (a GUI-less child would
 /// otherwise flash one), stdin closed so nothing can wait for keyboard input that the
@@ -253,6 +257,63 @@ pub fn replace_exe(new: &Path, exe: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Deletes folders with programs that may still run, and `from`, where they were, if nothing else
+/// is in there. Windows only deletes a program that has ended, so there it happens a moment later
+/// and by itself; what is gone also leaves the user's `PATH`.
+pub fn clear_away(folders: &[PathBuf], from: &[PathBuf]) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        // Paths come by way of the environment, so nothing in them is read as a command. No
+        // name has a `|` in it.
+        const SCRIPT: &str = r"
+$ErrorActionPreference = 'SilentlyContinue'
+foreach ($f in $env:HEFEST_GONE -split '\|') {
+    for ($i = 0; $f -and $i -lt 60 -and (Test-Path -LiteralPath $f); $i++) {
+        Remove-Item -LiteralPath $f -Recurse -Force
+        if (Test-Path -LiteralPath $f) { Start-Sleep -Milliseconds 500 }
+    }
+}
+$key = Get-Item -LiteralPath 'HKCU:\Environment'
+$old = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+$new = $old
+foreach ($f in $env:HEFEST_FROM -split '\|') {
+    if (-not $f) { continue }
+    if ((Test-Path -LiteralPath $f) -and -not (Get-ChildItem -LiteralPath $f -Force)) {
+        Remove-Item -LiteralPath $f -Force
+    }
+    if (-not (Test-Path -LiteralPath $f)) {
+        $new = ($new -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $f }) -join ';'
+    }
+}
+if ($new -ne $old) {
+    Set-ItemProperty -LiteralPath 'HKCU:\Environment' -Name Path -Value $new -Type $key.GetValueKind('Path')
+    # Tells the programs that run, which writing to the registry does not.
+    [Environment]::SetEnvironmentVariable('HEFEST_GONE', $null, 'User')
+}
+";
+        let list = |all: &[PathBuf]| {
+            let all: Vec<&std::ffi::OsStr> = all.iter().map(|p| p.as_os_str()).collect();
+            all.join(std::ffi::OsStr::new("|"))
+        };
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let root = Path::new(&root);
+        let mut cmd = background_command(root.join(POWERSHELL));
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("HEFEST_GONE", list(folders))
+            .env("HEFEST_FROM", list(from))
+            .current_dir(root);
+        start_apart(&mut cmd)
+    }
+    #[cfg(not(windows))]
+    {
+        for folder in from {
+            // Only an empty one goes.
+            let _ = std::fs::remove_dir(folder);
+        }
+        folders.iter().try_for_each(std::fs::remove_dir_all)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -272,6 +333,63 @@ mod tests {
         replace_exe(&new, &exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert!(is_executable(&exe) || cfg!(not(unix)));
+    }
+
+    /// A program that still runs, in a folder that is in the user's `PATH`.
+    #[cfg(windows)]
+    #[test]
+    fn what_runs_is_cleared_away_once_it_ended() {
+        let powershell = |script: &str, folder: &Path| {
+            let root = std::env::var_os("SystemRoot").unwrap();
+            let mut cmd = background_command(Path::new(&root).join(POWERSHELL));
+            let out = cmd
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("HEFEST_TEST", folder)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let path = "[Environment]::GetEnvironmentVariable('Path', 'User')";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce_free(dir.path());
+        let (home, gone) = (root.join("hefest"), root.join("hefest").join("gone"));
+        std::fs::create_dir_all(&gone).unwrap();
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let ping = gone.join("ping.exe");
+        std::fs::copy(Path::new(&system).join(r"System32\PING.EXE"), &ping).unwrap();
+        // Only a machine that is thrown away gets its settings changed.
+        let ci = std::env::var_os("CI").is_some();
+        let before = powershell(path, &home);
+        if ci {
+            let add = format!(
+                "[Environment]::SetEnvironmentVariable('Path', ({path} + ';' + $env:HEFEST_TEST), 'User')"
+            );
+            powershell(&add, &home);
+            assert!(powershell(path, &home).ends_with("hefest"));
+        }
+        let mut runs = background_command(&ping)
+            .args(["-n", "4", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        clear_away(&[gone], std::slice::from_ref(&home)).unwrap();
+        runs.wait().unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let done = || !home.exists() && (!ci || !powershell(path, &home).contains("hefest"));
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{} stays", home.display());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if ci {
+            let kept = |s: &str| s.trim_matches(';').to_string();
+            assert_eq!(kept(&powershell(path, &home)), kept(&before));
+        }
+    }
+
+    /// As a user would write it, not as Windows does for programs.
+    #[cfg(windows)]
+    fn dunce_free(path: &Path) -> PathBuf {
+        PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"))
     }
 
     #[test]

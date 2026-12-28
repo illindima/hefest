@@ -90,7 +90,7 @@ struct Toast {
 }
 
 /// What a question leads to.
-type Then = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+pub type Then = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 pub struct Workspace {
     /// Reads `Msg`s. First, so it is gone before the threads that send them.

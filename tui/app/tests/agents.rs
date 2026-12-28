@@ -165,4 +165,17 @@ fn an_agent_goes_on_without_its_window_is_found_again_and_ended() {
     until("gone", || !keepers.is_live(&live));
     assert!(hefest(&["agents"]).0.contains("No agents"));
     assert!(!hefest(&["agents", "stop", "nobody"]).1);
+
+    // All of them, as when Hefest is uninstalled.
+    let windows = [2, 3].map(|n| {
+        let mut info = AgentInfo::new("claude", format!("claude {n}"));
+        let window = show(&mut info);
+        shows(&window, "ready");
+        window
+    });
+    assert_eq!(keepers.list().len(), 2);
+    keepers.stop_all().unwrap();
+    assert!(keepers.list().is_empty());
+    until("both ended", || windows.iter().all(|w| w.exit().is_some()));
+    keepers.stop_all().unwrap();
 }

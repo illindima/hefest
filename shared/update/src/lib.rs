@@ -1,7 +1,8 @@
 //! New versions, for the terminal program and for the app with its own window ([`app`]):
 //! finding them, at every start, once a day or when asked, and putting them in place. They come
 //! from GitHub's releases, or from Hefest's own server ([`server`]) in builds that know one.
-//! There, [`report`] sends what somebody wants to say about a problem.
+//! There, [`report`] sends what somebody wants to say about a problem. [`uninstall`] takes it all
+//! away again.
 //!
 //! Downloads go through the system's `curl` and archives through its `tar` (both ship with
 //! macOS, Linux distributions and Windows 10+), the same tools `install.sh` uses, so Hefest
@@ -10,6 +11,7 @@
 pub mod app;
 pub mod report;
 pub mod server;
+pub mod uninstall;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

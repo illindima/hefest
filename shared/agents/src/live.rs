@@ -187,6 +187,24 @@ impl Keepers {
         all
     }
 
+    /// Ends all of them, at the same time: each may take a moment. Which did not end.
+    pub fn stop_all(&self) -> Result<(), String> {
+        let all = self.list();
+        let wrong: Vec<String> = std::thread::scope(|s| {
+            let each = all.iter().map(|(id, r)| (r, s.spawn(|| self.stop(id))));
+            let each: Vec<_> = each.collect();
+            let ended = each.into_iter().filter_map(|(r, t)| {
+                let e = t.join().unwrap_or(Err("it does not end".into())).err()?;
+                Some(format!("{} is still running: {e}", r.name))
+            });
+            ended.collect()
+        });
+        match wrong.is_empty() {
+            true => Ok(()),
+            false => Err(wrong.join("; ")),
+        }
+    }
+
     /// Ends an agent, wherever it is shown. Whether it did.
     pub fn stop(&self, id: &str) -> Result<(), String> {
         let spawn = Spawn {

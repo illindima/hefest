@@ -10,6 +10,7 @@ actions!(
         Quit,
         CheckForUpdates,
         ReportProblem,
+        Uninstall,
         Settings,
         ZoomIn,
         ZoomOut,
@@ -324,6 +325,7 @@ pub fn menus() -> Vec<Menu> {
         Menu::new("Hefest").items([
             MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::action("Report a Problem…", ReportProblem),
+            MenuItem::action("Uninstall Hefest…", Uninstall),
             item(),
             MenuItem::action("Settings…", Settings),
             item(),

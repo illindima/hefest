@@ -274,6 +274,8 @@ pub fn all() -> Vec<Command> {
             "What is sent is shown first.";
         "pull" "Help: Check for updates" CheckForUpdates
             "Looks for a new version of Hefest and installs it if you want.";
+        "trash" "Help: Uninstall Hefest" Uninstall
+            "Removes the app and the hefest command. What goes is shown first.";
         "keyboard" "Help: Welcome and shortcuts" ShowHelp
             "How to start, and the shortcuts worth knowing.";
     }
