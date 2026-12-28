@@ -285,8 +285,36 @@ impl Workspace {
     }
 
     pub fn relist(&mut self, cx: &mut Context<Self>) {
+        let file = self.tree_file.as_ref().filter(|_| self.tree_due);
+        let file = file.and_then(|p| self.index.rel(p));
+        let file = file.filter(|rel| self.index.contains(rel));
+        if let Some(file) = &file {
+            self.tree_due = false;
+            self.open_folders.extend(tree::folders_of(file).skip(1));
+        }
         self.rows = tree::rows(self.index.places(), self.index.files(), &self.open_folders);
+        if let Some(file) = file {
+            self.scroll_tree_to(&file);
+        }
         cx.notify();
+    }
+
+    /// The tree goes along when another file comes to the front: its folders open, and it is
+    /// scrolled to. Folders one closes after that stay closed.
+    pub fn follow_file(&mut self, cx: &mut Context<Self>) {
+        let front = self.file_in_front(cx);
+        if front.is_some() && front != self.tree_file {
+            self.tree_file = front;
+            self.tree_due = true;
+            self.relist(cx);
+        }
+    }
+
+    pub fn scroll_tree_to(&self, path: &str) {
+        if let Some(i) = self.rows.iter().position(|r| r.path == path) {
+            self.tree_scroll
+                .scroll_to_item(i, gpui::ScrollStrategy::Center);
+        }
     }
 
     pub fn on_fs(&mut self, batch: FsBatch, cx: &mut Context<Self>) {

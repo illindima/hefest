@@ -1,6 +1,7 @@
 //! The sidebar's rows, from the flat, sorted file list.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use hefest_core::model::files::Places;
 
@@ -89,9 +90,24 @@ fn level(files: &[String], prefix: &str, depth: usize, open: &HashSet<String>, o
     }));
 }
 
+/// `a/b/c.rs` is in `a/b`, which is in `a`; the path itself too, in case it is a folder.
+pub fn folders_of(path: &str) -> impl Iterator<Item = String> + '_ {
+    Path::new(path)
+        .ancestors()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_in_all_its_folders() {
+        let all: Vec<_> = folders_of("a/b/c.rs").collect();
+        assert_eq!(all, ["a/b/c.rs", "a/b", "a"]);
+        assert_eq!(folders_of("").count(), 0);
+    }
 
     #[test]
     fn folders_first_and_only_open_ones_show_their_files() {

@@ -775,6 +775,37 @@ async fn drag_divider_resizes_and_mouse_edits_text() {
 }
 
 #[tokio::test]
+async fn the_file_tree_goes_to_the_file_in_front() {
+    let (_dir, root) = workspace();
+    let mut a = app(&root);
+    a.open_workspace(root.clone());
+    pump(&mut a, "index", |a| a.indexed).await;
+    a.dispatch(Action::ToggleFileTree);
+    let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    let mut listed = |a: &mut App| {
+        a.draw(&mut term).unwrap();
+        let screen = term.backend().to_string();
+        let tree = screen.lines().filter_map(|l| l.get(..24));
+        tree.filter(|l| l.contains("main.rs")).count()
+    };
+    assert_eq!(listed(&mut a), 0);
+    let open = |a: &mut App, name: &str, line| {
+        let path = root.join(name);
+        a.dispatch(Action::OpenFile { path, line });
+    };
+    // As from a search.
+    open(&mut a, "src/main.rs", Some(0));
+    assert_eq!(listed(&mut a), 1);
+
+    // A folder one closes stays closed, until the file is opened again.
+    a.dispatch(Action::ToggleFileTree);
+    type_keys(&mut a, "h h");
+    assert_eq!(listed(&mut a), 0);
+    open(&mut a, "src/main.rs", None);
+    assert_eq!(listed(&mut a), 1);
+}
+
+#[tokio::test]
 async fn missing_or_corrupt_layout_reports_status() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("layout.json");
@@ -1299,10 +1330,11 @@ async fn file_tree_creates_moves_copies_and_deletes() {
     assert_eq!(a.state.kind_of(a.state.focused()), Some(PaneKind::Editor));
     let editor = a.state.focused();
 
+    // The tree went to the new file; `h` goes to its folder.
     // Unsaved edits block moving the folder they are in.
     type_keys(
         &mut a,
-        "x ctrl+e r backspace backspace backspace c o d e enter",
+        "x ctrl+e h r backspace backspace backspace c o d e enter",
     );
     assert_eq!(a.state.status.as_ref().unwrap().level, StatusLevel::Warn);
     assert!(root.join("src").is_dir());

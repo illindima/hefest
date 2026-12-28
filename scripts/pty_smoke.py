@@ -51,10 +51,11 @@ STEPS = [  # (wait before sending, bytes)
     (0.3, b"\x1b[102;6u"),  # ctrl+shift+f (kitty encoding): Find in Files popup
     (0.3, b"println"),  # searches while typing
     (0.8, b"\x1b[13;5u"),  # ctrl+enter (kitty): keep the results in the Find window
-    # Mouse (SGR encoding, 1-based): click ".gitignore", the second tree row (rows 1-3 are
-    # the tall tabs, row 4 the tree's border, row 5 "src"). It opens in the editor; the
-    # tree keeps focus, so ctrl+] then right moves to the editor.
-    (0.5, b"\x1b[<0;5;6M\x1b[<0;5;6m"),
+    # Mouse (SGR encoding, 1-based): click ".gitignore", the third tree row (rows 1-3 are
+    # the tall tabs, row 4 the tree's border, row 5 "src", which is open because "main.rs" in
+    # it was opened by name). It opens in the editor; the tree keeps focus, so ctrl+] then
+    # right moves to the editor.
+    (0.5, b"\x1b[<0;5;7M\x1b[<0;5;7m"),
     (0.3, b"\x1d"),
     (0.3, b"\x1b[C"),
     (0.5, b"# m\r"),

@@ -42,6 +42,8 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
     and beside them is what they made.
   - Up to 0.13.0 they were called Simple (`menu`), Shelf (`shelf`) and Agents (`agents`). A `config.yaml` that says so
     still works.
+- **Files:** the tree goes along with your work. However you open a file (a search, a command, a jump to a definition,
+  its tab), its folders open and the tree scrolls to it. A folder you close after that stays closed.
 - **Agents side by side** (Crew mode): a new agent gets its pane by itself; drag, resize, zoom and close them as ever.
   - Above them is what they work on. **Write to all** gives every agent the same words: one that is ready gets them at
     once, one at work finds them in its prompt for you to send, and one that asks you something gets nothing.

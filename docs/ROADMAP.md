@@ -442,6 +442,11 @@ against servers that answer as the trackers' documentation says, not against rea
 - [x] The app's text is larger from the start, on every system: 14 for menus, tabs, panels and files, 16 for code and
   terminals. Sizes already in a `config.yaml` stay
 
+## 0.14.2: the file tree follows (2026-12-28) ✅
+- [x] A file that is opened by a search, a command, a link or a jump is shown in the file tree, in the app and in the
+  terminal: its folders open, and the tree scrolls to it. So is one whose tab comes to the front. Folders one closes
+  after that stay closed
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

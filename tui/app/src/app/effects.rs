@@ -58,13 +58,20 @@ impl App {
                     self.forget_agent(id);
                     self.forget_pane(id);
                     self.forget_preview(id);
+                    self.tree_files.remove(&id);
                     self.lsp.forget_pane(id);
                     self.terminals_since.remove(&id);
                     if let Some((_, cancel)) = self.searches.remove(&id) {
                         cancel.store(true, Ordering::Relaxed);
                     }
                 }
-                Effect::OpenInPane { pane, path, line } => self.open_in_pane(pane, path, line),
+                Effect::OpenInPane { pane, path, line } => {
+                    // The tree shows it again, even if it was in front already.
+                    if let Some(tree) = self.file_tree() {
+                        self.tree_files.remove(&tree);
+                    }
+                    self.open_in_pane(pane, path, line);
+                }
                 Effect::OpenFindInFiles(req) => self.open_find(req),
                 Effect::FindUsages => self.find_usages(),
                 Effect::GotoDefinition => self.goto_definition(),
@@ -206,6 +213,29 @@ impl App {
             .collect();
         for id in ids {
             self.send_to(id, PaneMsg::Index(self.index.clone()));
+        }
+    }
+
+    /// The file tree of this tab.
+    fn file_tree(&self) -> Option<PaneId> {
+        let mut panes = self.state.tab().root.leaves().into_iter();
+        panes.find(|id| self.state.kind_of(*id) == Some(PaneKind::FileTree))
+    }
+
+    /// The file tree goes along when another file comes to the front.
+    pub(super) fn follow_file(&mut self) {
+        let Some(tree) = self.file_tree() else {
+            return;
+        };
+        let tab = self.state.tab();
+        let front = self.state.paths.get(&tab.focused);
+        let main = || self.state.paths.get(&tab.last_main?);
+        let Some(path) = front.or_else(main).cloned() else {
+            return;
+        };
+        if self.tree_files.get(&tree) != Some(&path) {
+            self.tree_files.insert(tree, path.clone());
+            self.send_to(tree, PaneMsg::Front(path));
         }
     }
 

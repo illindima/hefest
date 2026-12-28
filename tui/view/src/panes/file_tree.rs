@@ -1,6 +1,7 @@
 //! The file tree: the workspace index shown as collapsible directories.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use hefest_core::model::files::FileIndex;
@@ -61,6 +62,8 @@ pub struct FileTreePane {
     area: Rect,
     /// Scroll to the selection at the next render (after keyboard moves, not the wheel).
     reveal: bool,
+    /// The file to go to; it may not be listed yet.
+    wanted: Option<PathBuf>,
 }
 
 impl FileTreePane {
@@ -110,6 +113,24 @@ impl FileTreePane {
         self.built_version = index.version();
         self.index = Some(index);
         self.rebuild_rows();
+        self.go_to_wanted();
+    }
+
+    /// Opens the folders the wanted file is in, and selects it.
+    fn go_to_wanted(&mut self) {
+        let (Some(path), Some(index)) = (&self.wanted, &self.index) else {
+            return;
+        };
+        let Some(rel) = index.rel(path).filter(|rel| index.contains(rel)) else {
+            return;
+        };
+        self.wanted = None;
+        let folders = rel.match_indices('/').map(|(i, _)| rel[..i].to_string());
+        self.expanded.extend(folders);
+        self.rebuild_rows();
+        if let Some(i) = self.rows.iter().position(|r| r.rel == rel) {
+            self.selected = i;
+        }
     }
 
     fn toggle(&mut self, i: usize) {
@@ -350,6 +371,11 @@ impl Pane for FileTreePane {
                 self.set_index(index);
                 PaneOutcome::Consumed
             }
+            PaneMsg::Front(path) => {
+                self.wanted = Some(path);
+                self.go_to_wanted();
+                PaneOutcome::Consumed
+            }
             _ => PaneOutcome::Ignored,
         }
     }
@@ -358,7 +384,6 @@ impl Pane for FileTreePane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn tree() -> FileTreePane {
         let mut idx = FileIndex::empty(PathBuf::from("/w"));
@@ -456,6 +481,28 @@ mod tests {
         idx.insert("AAA.txt".to_string());
         p.on_message(PaneMsg::Index(Arc::new(idx)));
         assert_eq!(p.rows[p.selected].rel, "README.md");
+    }
+
+    #[test]
+    fn it_goes_to_the_file_in_front() {
+        let front = |p: &mut FileTreePane, rel: &str| {
+            p.on_message(PaneMsg::Front(PathBuf::from("/w").join(rel)));
+            p.rows[p.selected].rel.clone()
+        };
+        let mut p = tree();
+        assert_eq!(front(&mut p, "src/ui/view.rs"), "src/ui/view.rs");
+        assert_eq!(names(&p)[..3], ["src", "  ui", "    view.rs"]);
+        // One that is not listed changes nothing, until it is.
+        assert_eq!(front(&mut p, "docs/new.md"), "src/ui/view.rs");
+        let mut idx = (**p.index.as_ref().unwrap()).clone();
+        idx.insert("docs/new.md".to_string());
+        p.on_message(PaneMsg::Index(Arc::new(idx)));
+        assert_eq!(p.rows[p.selected].rel, "docs/new.md");
+        // Only once: then the selection is the user's.
+        p.handle_key(Key::plain(KeyCode::Home));
+        let idx = (**p.index.as_ref().unwrap()).clone();
+        p.on_message(PaneMsg::Index(Arc::new(idx)));
+        assert_eq!(p.rows[p.selected].rel, "docs");
     }
 
     fn prompt(out: PaneOutcome) -> (PromptKind, String) {

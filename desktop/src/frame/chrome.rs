@@ -1,8 +1,6 @@
 //! What a frame around the work is made of (`frame`): the parts of the title bar, the path of what
 //! is shown, and the box to comment on code for an agent.
 
-use std::path::Path;
-
 use gpui::{
     Action, AnyElement, App, Context, Entity, Focusable, Hsla, MouseButton, MouseMoveEvent, Pixels,
     Point, SharedString, Subscription, Window, WindowControlArea, anchored, deferred, div,
@@ -16,6 +14,7 @@ use crate::base::actions::*;
 use crate::base::input::{Input, InputEvent, field};
 use crate::base::platform::{MAC, TERMINAL_KEY, keys};
 use crate::base::sizes::{TITLE_START, WINDOW_BUTTON, WINDOW_SIGN};
+use crate::base::tree;
 use crate::base::ui::program_icon;
 use crate::base::ui::{button, icon, key_cap, lines_label, popup, tip};
 use crate::frame::side::Section;
@@ -701,13 +700,10 @@ impl Workspace {
     pub fn reveal(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show_section(Section::Files, window, cx);
         let is_folder = self.index.abs(path).is_dir();
-        let folders = folders_of(path).skip(usize::from(!is_folder));
+        let folders = tree::folders_of(path).skip(usize::from(!is_folder));
         self.open_folders.extend(folders);
         self.relist(cx);
-        if let Some(i) = self.rows.iter().position(|r| r.path == path) {
-            self.tree_scroll
-                .scroll_to_item(i, gpui::ScrollStrategy::Center);
-        }
+        self.scroll_tree_to(path);
     }
 
     // ---- comments for an agent ---------------------------------------------------------
@@ -876,23 +872,12 @@ pub fn dot(color: Hsla) -> impl IntoElement {
         .bg(color)
 }
 
-/// `a/b/c.rs` is in `a/b`, which is in `a`; the path itself too, in case it is a folder.
-fn folders_of(path: &str) -> impl Iterator<Item = String> + '_ {
-    Path::new(path)
-        .ancestors()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_string_lossy().into_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_path_is_in_all_its_folders() {
-        let all: Vec<_> = folders_of("a/b/c.rs").collect();
-        assert_eq!(all, ["a/b/c.rs", "a/b", "a"]);
-        assert_eq!(folders_of("").count(), 0);
+    fn lines_have_a_label() {
         assert_eq!(lines_label(3, 9), "Lines 3–9");
     }
 }

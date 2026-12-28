@@ -109,6 +109,9 @@ pub struct Workspace {
     pub index: FileIndex,
     scans: Scans,
     pub open_folders: HashSet<String>,
+    /// The file the tree went to last, and whether that is still to come: it may not be listed yet.
+    pub tree_file: Option<PathBuf>,
+    pub tree_due: bool,
     pub rows: Vec<Row>,
     pub recent: Vec<PathBuf>,
     pub config: Config,
@@ -349,6 +352,8 @@ impl Workspace {
             index: FileIndex::empty(PathBuf::new()),
             scans: Scans::default(),
             open_folders: HashSet::new(),
+            tree_file: None,
+            tree_due: false,
             rows: Vec::new(),
             recent: crate::workspace::session::recent(paths.as_ref()),
             brain: BrainState::new(paths.as_ref(), theme, cx),

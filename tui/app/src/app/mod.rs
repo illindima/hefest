@@ -103,6 +103,8 @@ pub struct App {
     /// The file last in front, and the last one whose repository was turned to.
     front: Option<PathBuf>,
     followed: Option<PathBuf>,
+    /// The file each file tree was told to go to.
+    tree_files: HashMap<PaneId, PathBuf>,
     clipboard: SharedClipboard,
     /// Where the recent-workspaces list is kept (none in tests).
     recent_file: Option<PathBuf>,
@@ -189,6 +191,7 @@ impl App {
             git: Each::default(),
             front: None,
             followed: None,
+            tree_files: HashMap::new(),
             clipboard,
             recent_file: None,
             trust_file: None,
@@ -559,6 +562,7 @@ impl App {
         self.docs.gc(self.syntax.as_ref());
         self.track_open_files();
         self.follow_repo();
+        self.follow_file();
         self.update_marks();
         self.sync_lsp();
         self.grant_wishes(self.state.focused());

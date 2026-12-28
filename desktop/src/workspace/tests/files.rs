@@ -406,3 +406,55 @@ fn the_computer_stays_awake_when_told_to(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!awake(&cx));
 }
+
+#[gpui::test]
+fn the_tree_goes_to_the_file_in_front(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(dir.path()).unwrap();
+    let root = base.join("web");
+    std::fs::create_dir_all(root.join("src/deep/er")).unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    for file in ["src/deep/er/a.rs", "docs/b.md", "c.txt"] {
+        std::fs::write(root.join(file), "one\ntwo\n").unwrap();
+    }
+    let view = opened(&base, &root, cx);
+    let mut cx = window(cx);
+    let shown = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |w, _| {
+            let paths = w.rows.iter().map(|r| r.path.clone());
+            paths.collect::<Vec<_>>().join(" ")
+        })
+    };
+    // Opened before the folder was read: the tree goes there as soon as it can.
+    view.update_in(&mut cx, |w, window, cx| {
+        w.open_at(&root.join("docs/b.md"), 1, 0, window, cx);
+    });
+    wait_for(&view, "the files", &mut cx, &|w, _| !w.rows.is_empty());
+    assert_eq!(shown(&mut cx), "docs docs/b.md src c.txt");
+
+    // As from a search or a jump.
+    view.update_in(&mut cx, |w, window, cx| {
+        w.open_at(&root.join("src/deep/er/a.rs"), 1, 0, window, cx);
+    });
+    let all = "docs docs/b.md src src/deep src/deep/er src/deep/er/a.rs c.txt";
+    assert_eq!(shown(&mut cx), all);
+
+    // What one closes stays closed while one works in the file.
+    view.update_in(&mut cx, |w, window, cx| {
+        w.open_folders.clear();
+        w.relist(cx);
+        w.retitle(window, cx);
+    });
+    cx.simulate_input("x");
+    assert_eq!(shown(&mut cx), "docs src c.txt");
+    // Opened once more, it is shown once more; so is one whose tab comes to the front.
+    view.update_in(&mut cx, |w, window, cx| {
+        w.open_file(&root.join("src/deep/er/a.rs"), window, cx);
+    });
+    assert_eq!(shown(&mut cx), all.replace(" docs/b.md", ""));
+    view.update_in(&mut cx, |w, window, cx| {
+        let open = w.items().next().cloned().unwrap();
+        w.show(&open, window, cx);
+    });
+    assert_eq!(shown(&mut cx), all);
+}

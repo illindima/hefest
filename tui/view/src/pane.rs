@@ -256,6 +256,8 @@ pub enum PaneMsg {
     Diagnostics(Arc<Vec<hefest_core::model::diagnostic::Diagnostic>>),
     /// The workspace file index changed.
     Index(Arc<FileIndex>),
+    /// File tree: this file came to the front, or was opened once more.
+    Front(PathBuf),
     /// A search started; later messages carry this generation.
     SearchStarted(u64),
     SearchHits(u64, Vec<Hit>),

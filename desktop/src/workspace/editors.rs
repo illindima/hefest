@@ -20,6 +20,7 @@ impl Workspace {
     /// The window's title follows what is in front, and so does the repository that is shown.
     pub fn retitle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_repo(cx);
+        self.follow_file(cx);
         if self.behind {
             return;
         }
@@ -38,6 +39,8 @@ impl Workspace {
 
     /// Opens a file as what it is: a picture as a picture, all else as text.
     pub fn open_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // The tree shows it again, even if it was in front already.
+        self.tree_file = None;
         if !Preview::of(path).is_some_and(Preview::comes_first) {
             return self.open_text(path, window, cx);
         }
@@ -49,6 +52,7 @@ impl Workspace {
     }
 
     pub fn open_text(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree_file = None;
         let is_it = |i: &&Item| match i {
             Item::Editor(e) => e.read(cx).path().is_some_and(|p| p == path),
             _ => false,
