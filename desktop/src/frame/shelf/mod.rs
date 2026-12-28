@@ -21,6 +21,7 @@ use hefest_core::model::agent::{Background, Request, ago, place};
 use hefest_core::{AgentStatus, DiffTarget};
 
 use crate::agents::{Agent, LATER};
+use crate::base::sizes::Sizes;
 use crate::base::theme::Theme;
 use crate::base::ui::program_icon;
 use crate::base::ui::{button, divider, heat, icon, icon_button, icon_label, tip, tool_button};
@@ -46,7 +47,13 @@ fn rows(agents: usize) -> usize {
 }
 
 /// How narrow a card gets before the shelf scrolls, and how wide.
-const LEAST: f32 = 264.;
+const LEAST: f32 = 280.;
+/// The same for larger text: what an agent asks is answered on the narrowest card, too.
+fn least(t: Theme) -> f32 {
+    (LEAST * t.size.text / Sizes::default().text)
+        .max(LEAST)
+        .round()
+}
 /// How wide a hint is at least.
 const HINT: f32 = 176.;
 const MOST: f32 = 440.;
@@ -284,15 +291,16 @@ impl Workspace {
                 false => self.new_width(),
             };
             let room = f32::from(window.viewport_size().width) - beside - 3. * SPACE;
-            let wide = (room / count - SPACE).clamp(LEAST, MOST).round();
+            let least = least(t);
+            let wide = (room / count - SPACE).clamp(least, MOST.max(least)).round();
             // Beside a lone card there are hints: as many as fit, and the card gives way to them.
             let hints = match quiet {
-                true => (((room - LEAST - SPACE) / HINT) as usize).min(3),
+                true => (((room - least - SPACE) / HINT) as usize).min(3),
                 false => 0,
             };
             let wide = match hints {
                 0 => wide,
-                n => wide.min((room - SPACE - n as f32 * HINT).max(LEAST).floor()),
+                n => wide.min((room - SPACE - n as f32 * HINT).max(least).floor()),
             };
             let cards = all.iter().map(|c| match low {
                 true => self.draw_name(c, cx),

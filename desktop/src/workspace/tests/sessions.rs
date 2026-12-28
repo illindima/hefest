@@ -157,6 +157,42 @@ fn sessions_are_switched_inside_one_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_is_done_elsewhere_is_noticed_from_here(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (web, cart, mut cx) = hosted(dir.path(), cx);
+    let cx = &mut cx;
+    web.update_in(cx, |w, window, cx| w.open(&cart, window, cx));
+    cx.run_until_parked();
+    let other = in_front(cx);
+    press("session-0", cx);
+    assert_eq!(in_front(cx), web);
+    agent(AgentStatus::Working, &other, cx);
+    let events = dir.path().join("events");
+    let done = serde_json::json!({"hook_event_name": "Stop", "answer": "Mended", "at": 1});
+    report(&events, &[done]);
+    other.update_in(cx, |w, window, cx| {
+        // Its tests have no window that could show a notification.
+        w.config.agents.notify = false;
+        w.agents.pretend_reports(0, events);
+        w.look_at_agents(window, cx);
+    });
+    cx.run_until_parked();
+    let seen =
+        |cx: &VisualTestContext| other.read_with(cx, |w, _| w.agents.all().all(|a| a.info.seen));
+    assert!(!seen(cx));
+    // The menu of the last card, which is the other one's.
+    press("card-more", cx);
+    web.update_in(cx, |w, window, cx| {
+        let (_, menu) = w.menu.take().unwrap();
+        let saw = menu.iter().find(|c| c.title == "Got it").unwrap();
+        (saw.run.clone())(w, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(in_front(cx), web);
+    assert!(seen(cx));
+}
+
+#[gpui::test]
 fn agents_of_other_sessions_answer_from_their_cards(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (web, cart, mut cx) = hosted(dir.path(), cx);
@@ -282,6 +318,119 @@ fn the_menu_of_a_card_stays_on_it(cx: &mut TestAppContext) {
             assert!(menu.right() < card.right(), "{layout:?}, {wide} wide");
         }
     }
+}
+
+/// Those of a card's buttons that are seen. One that is cut off fails.
+fn whole_buttons(at: &str, cx: &mut VisualTestContext) -> Vec<&'static str> {
+    let all = [
+        "card-review",
+        "card-allow",
+        "card-deny",
+        "card-later",
+        "card-down",
+    ];
+    let row = cx.debug_bounds("card-row").unwrap();
+    let near = px(0.5);
+    let mut seen = Vec::new();
+    for name in all {
+        let Some(b) = cx.debug_bounds(name) else {
+            continue;
+        };
+        if b.top() >= row.bottom() - near {
+            continue;
+        }
+        let whole = b.right() <= row.right() + near && b.bottom() <= row.bottom() + near;
+        assert!(whole, "{name} is cut off, {at}: {b:?} in {row:?}");
+        seen.push(name);
+    }
+    seen
+}
+
+#[gpui::test]
+fn a_card_has_only_whole_buttons(cx: &mut TestAppContext) {
+    use hefest_core::config::desktop::AppLayout;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let [web, ..] = repos(dir.path());
+    let view = opened(dir.path(), &web, cx);
+    std::fs::write(web.join("a.rs"), "fn changed() {}\n").unwrap();
+    let cx = &mut window(cx);
+    view.update_in(cx, |w, window, cx| {
+        // Its tests have no window that could show a notification.
+        w.config.agents.notify = false;
+        w.set_layout(AppLayout::Parallel, window, cx);
+    });
+    agent(AgentStatus::Done, &view, cx);
+    let events = dir.path().join("events");
+    report(
+        &events,
+        &[
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "Mend it", "at": 1}),
+            json!({"hook_event_name": "PostToolUse", "edits": [[web.join("a.rs"), 1, 1]], "at": 2}),
+            json!({"hook_event_name": "Stop", "answer": "Mended", "at": 3}),
+        ],
+    );
+    view.update_in(cx, |w, window, cx| {
+        w.agents.pretend_reports(0, events);
+        w.look_at_agents(window, cx);
+    });
+    let sizes = |cx: &mut VisualTestContext, look: &mut dyn FnMut(&str, Vec<&'static str>)| {
+        for zoom in [100, 130, 200] {
+            view.update_in(cx, |w, window, cx| {
+                w.config.desktop.zoom = zoom;
+                w.restyle(window, cx);
+            });
+            // One card alone is as wide as the window lets it be.
+            for wide in (500..=1200).step_by(10) {
+                cx.simulate_resize(gpui::size(px(wide as f32), px(900.)));
+                cx.run_until_parked();
+                let at = format!("{wide} wide at {zoom} %");
+                look(&at, whole_buttons(&at, cx));
+            }
+        }
+    };
+    // What matters most is always there, and the rest where it fits.
+    let mut most = 0;
+    sizes(cx, &mut |at, seen| {
+        assert_eq!(seen.first(), Some(&"card-review"), "{at}");
+        most = most.max(seen.len());
+    });
+    assert_eq!(most, 3);
+    // Those that had no room are in the menu.
+    let menu = |cx: &mut VisualTestContext| {
+        press("card-more", cx);
+        let all = view.read_with(cx, |w, _| {
+            let menu = w.menu.as_ref().unwrap();
+            menu.1.iter().map(|c| c.title.clone()).collect::<Vec<_>>()
+        });
+        cx.simulate_keystrokes("escape");
+        all
+    };
+    let one = menu(cx);
+    for title in ["Review changes", "Got it", "Hide its pane, work on"] {
+        assert!(one.iter().any(|t| t == title), "{title} is not in {one:?}");
+    }
+    // To allow without a way to deny would be no question.
+    view.update(cx, |w, cx| {
+        w.agents.pretend_asks(hefest_core::model::agent::Request {
+            id: "a".into(),
+            wish: Default::default(),
+            what: "ls".into(),
+            whole: true,
+            hidden: false,
+        });
+        cx.notify();
+    });
+    sizes(cx, &mut |at, seen| {
+        assert!(
+            seen.starts_with(&["card-allow", "card-deny"]),
+            "{seen:?}, {at}"
+        );
+    });
+    agent(AgentStatus::Working, &view, cx);
+    let two = menu(cx);
+    let hides = two.iter().any(|t| t.starts_with("Hide the pane of "));
+    assert!(hides && two.iter().any(|t| t == "Later"), "{two:?}");
 }
 
 #[gpui::test]

@@ -193,6 +193,7 @@ impl Agents {
     pub fn pretend_asks(&mut self, request: Request) {
         for a in &mut self.list {
             a.info.request = Some(request.clone());
+            a.info.status = AgentStatus::NeedsYou;
         }
     }
 

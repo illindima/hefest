@@ -272,6 +272,14 @@ impl Workspace {
                 )
             })),
         }
+        // The one its buttons are about.
+        if let [Who::Here(a), _, ..] = c.agents.as_slice()
+            && !w.is_down(a.id)
+        {
+            let mut down = Self::putting_down(a.id);
+            down.title = format!("Hide the pane of {}", a.info.name);
+            menu.push(down);
+        }
         let program = w.agents.program.clone();
         let title = hefest_core::model::agent::program(&program)
             .map_or(program.clone(), |p| p.title.to_string());
@@ -302,6 +310,15 @@ impl Workspace {
             },
         ));
         let mut menu: Vec<Choice> = menu.into_iter().map(there).collect();
+        // Noticed from here: that needs no going there.
+        if let Some(Who::Here(a)) = c.agents.first().filter(|w| w.done()) {
+            let (id, to) = (a.id, c.to());
+            let saw = Choice::new("check", "Got it", move |w, _, cx| {
+                w.saw(&to, id, cx);
+                cx.notify();
+            });
+            menu.insert(usize::from(view.is_some()), saw);
+        }
         if let (Some(view), Some(root), false) = (view, &w.root, w.linked) {
             let (view, root) = (view.clone(), root.clone());
             let title = format!("Open {} here, with this one", w.session_name());
@@ -484,14 +501,18 @@ impl Workspace {
                     .flex_none()
                     .items_center()
                     .gap_1p5()
-                    // Whatever there is no room for, the menu beside them has it, too.
+                    // Whole buttons only: one there is no room for goes to a second row, which is
+                    // not seen. The menu beside them has it, too.
                     .child(
                         div()
+                            .debug_selector(|| "card-row".into())
                             .flex()
+                            .flex_wrap()
+                            .content_start()
                             .flex_1()
                             .min_w_0()
+                            .h(px(t.size.button))
                             .overflow_hidden()
-                            .items_center()
                             .gap_1p5()
                             .children(self.card_buttons(c, loud, columns, cx)),
                     )
@@ -754,9 +775,9 @@ impl Workspace {
                 None => show("Read it all", true, aim.clone()),
             };
             let no = say("card-deny", "close", "Deny", false, Answer::Deny);
-            // On a narrow card it is in the menu.
-            let later = (columns >= 40).then(later);
-            return [first, no].into_iter().chain(later).collect();
+            // Never one without the other.
+            let both = div().flex().flex_none().gap_1p5().child(first).child(no);
+            return vec![both.into_any_element(), later()];
         }
         let Who::Here(a) = w else {
             return vec![show("Open", false, aim)];
