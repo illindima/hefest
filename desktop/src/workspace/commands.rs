@@ -104,10 +104,18 @@ pub fn all() -> Vec<Command> {
             "The last results in the side panel, to work through them.";
         "search" "Search: In this file" Find
             "Finds text in the file in front.";
+        "down" "Search: Next match in this file" FindNext
+            "Goes on to the next place with what was looked for.";
+        "up" "Search: Previous match in this file" FindPrevious
+            "Goes back to the one before.";
         "edit" "Search: Replace in this file" Replace
             "Finds and replaces in the file in front.";
         "right" "Go: To definition" GoToDefinition
             "Goes to where the name at the cursor is defined.";
+        "eye" "Go: Peek at the definition" PeekDefinition
+            "Shows where the name at the cursor is defined, without leaving the file.";
+        "layout" "Go: To the template, or its component" GoToOtherSide
+            "From a component to its page, and from the page to its component.";
         "search" "Go: Find uses" FindUsages
             "Every place that uses the name at the cursor.";
         "note" "Go: What is this" ShowInfo
@@ -158,7 +166,9 @@ pub fn all() -> Vec<Command> {
             "The same as cards, with commits, files and conflicts of each.";
         "history" "Git: History" History
             "Commits and how branches joined. Open one to see its changes.";
-        "note" "Git: Who wrote this line" Blame
+        "history" "Git: Who changed this line" LineStory
+            "The commit that last changed the cursor's line, and what it did to it.";
+        "user" "Git: Who wrote each line" Blame
             "Who last changed each line, when and why.";
         "pull" "Git: Clone a repository…" CloneRepo
             "Copies a repository from its address into a folder you choose.";
@@ -258,6 +268,8 @@ pub fn all() -> Vec<Command> {
             "Turns the selected lines into comments, or back.";
         "edit" "Edit: Suggest what to type" Suggest
             "What could stand here, from the language server.";
+        "refresh" "Edit: Restart the language servers" RestartServers
+            "When what they say is out of date, as after installing packages by hand.";
         "edit" "Edit: Format the file" FormatFile
             "With the project's Prettier or Ruff, else the language server.";
         "check" "Edit: Fix linter problems" FixFile
@@ -298,7 +310,15 @@ impl Workspace {
             })
             .help(c.description.clone())
         });
-        each.chain(more).collect()
+        // First, as it is there only while something needs it.
+        let set_up = self.installs().into_iter().map(|task| {
+            let (title, help) = (task.title.clone(), task.detail.clone());
+            Choice::new("terminal", title, move |w, window, cx| {
+                w.run_task(task.clone(), window, cx);
+            })
+            .help(help)
+        });
+        set_up.chain(each).chain(more).collect()
     }
 
     /// Files, commands and text in one popup, opened at one of them with `text` typed.

@@ -375,6 +375,13 @@ fn branches_stash_log_show_blame() {
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[0].summary, "one");
     assert!(lines[2].uncommitted);
+    let story = r.story(&lines[1]).unwrap();
+    assert_eq!(story.message, "three");
+    assert_eq!((story.files, story.added, story.removed), (1, 1, 0));
+    let change = [(' ', "one".to_string()), ('+', "three".to_string())];
+    assert_eq!(story.change, change);
+    assert!(!story.date.is_empty());
+    assert!(r.story(&lines[2]).is_err(), "it is in no commit");
     // It follows what is typed, and a file to its new name.
     let lines = blame.of("typed\r\none\r\n");
     assert!(lines[0].uncommitted && lines[1].summary == "one");

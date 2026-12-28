@@ -131,6 +131,11 @@ pub enum Action {
     FindUsages,
     /// Jumps to where the name under the cursor is defined (usages when already there).
     GotoDefinition,
+    /// Shows it here instead; from a template to its component, or back.
+    PeekDefinition,
+    GotoOtherSide,
+    /// Ends the language servers and starts them again.
+    RestartServers,
     /// Format the focused file, or make the linter's fixes in it.
     RewriteFile {
         fix: bool,
@@ -305,6 +310,8 @@ pub enum PaneCommand {
     ToggleComment,
     /// Toggle git blame annotations (editor).
     Blame,
+    /// Editor: more about the commit that last changed the cursor's line.
+    LineStory,
     /// Editor: go to the next / previous problem a language server reported.
     NextProblem,
     PrevProblem,
@@ -339,6 +346,9 @@ pub enum Effect {
     /// Find usages of the focused editor's word (the app reads it from the pane).
     FindUsages,
     GotoDefinition,
+    PeekDefinition,
+    GotoOtherSide,
+    RestartServers,
     /// Format the focused file, or make the linter's fixes in it.
     RewriteFile {
         fix: bool,

@@ -29,7 +29,7 @@ macro_rules! icons {
 }
 
 icons!(
-    "agent" "asking" "brain" "branch" "bug" "changes" "check" "close" "codex" "command" "comment" "commit" "copilot" "copy" "cup"
+    "above" "agent" "asking" "brain" "branch" "bug" "changes" "check" "close" "codex" "command" "comment" "commit" "copilot" "copy" "cup"
     "doing" "done" "down" "edit" "error" "eye" "file" "file-code" "file-image" "file-text" "files"
     "fold" "folder" "globe" "grip" "history" "keyboard" "keys" "kiro" "layout" "left" "mic" "minus" "more" "note"
     "panes" "pin" "play" "plug" "plus" "pull" "refresh" "right" "search" "shelf" "sidebar" "simple" "sliders" "split" "split-down" "stop" "tasks"

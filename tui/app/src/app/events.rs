@@ -120,6 +120,8 @@ impl App {
             AppMsg::Fs(batch) => self.on_fs(batch),
             AppMsg::FileOp(result) => self.file_op_done(result),
             AppMsg::Lsp { run, server, event } => self.on_lsp(run, server, event),
+            AppMsg::Made(made) => self.on_made(made),
+            AppMsg::LspLooked(run, looks) => self.on_looked(run, looks),
             AppMsg::LspLate(token) => self.lsp_late(token),
             AppMsg::Tasks(what, tasks) => self.on_tasks(what, tasks),
             AppMsg::TypeInto(pane, keys) => {
@@ -303,6 +305,7 @@ impl App {
                             self.brain_path_changed(&rel);
                             let abs = self.index.abs(&rel);
                             self.previews_changed(Some(&abs));
+                            self.lsp.makers.saved(&abs);
                             if self.docs.get(&abs).is_some() {
                                 let tx = self.msg_tx.clone();
                                 tokio::task::spawn_blocking(move || {

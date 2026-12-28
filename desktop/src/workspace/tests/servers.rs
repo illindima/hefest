@@ -189,3 +189,47 @@ fn servers_suggest_and_explain(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert!(!view.read_with(cx, |w, cx| info(w, cx)));
 }
+
+#[gpui::test]
+fn false_errors_are_hidden_until_the_project_is_set_up(cx: &mut TestAppContext) {
+    let (view, other) = edited("unready", cx);
+    let cx = &mut window(cx);
+    let dir = other.parent().unwrap().to_path_buf();
+    let write = |rel: &str, text: &str| {
+        let file = dir.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        file
+    };
+    write("web/package.json", r#"{"dependencies": {"react": "19"}}"#);
+    let file = write("web/a.ts", "import 'react'\n");
+    let at = serde_json::json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 6}});
+    let problem = move |code: u32| serde_json::json!({"range": at, "severity": 1, "code": code, "message": "m"});
+    let said = vec![problem(2307), problem(2322)];
+    let fake = hefest_lsp::fake::Server::start(move |_, _| said.clone());
+    view.update_in(cx, |w, window, cx| {
+        w.be_in(&dir);
+        w.lsp.fake = Some(fake);
+        w.trusts.say(&dir, true).unwrap();
+        w.open_file(&file, window, cx);
+    });
+    // The missing package is not the code's fault; the other one is.
+    wait_for(&view, "the real one", cx, &|w, _| {
+        w.problem_counts() == (1, 0)
+    });
+    view.read_with(cx, |w, _| {
+        let offered: Vec<_> = w.toasts.iter().filter_map(|t| t.offer.as_ref()).collect();
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].command, "npm install");
+        assert_eq!(offered[0].folder.as_deref(), Some(&*dir.join("web")));
+        assert_eq!(w.installs().len(), 1);
+    });
+    write("web/node_modules/react/package.json", "{}");
+    for _ in 0..2 {
+        assert_eq!(view.read_with(cx, |w, _| w.problem_counts()), (1, 0));
+        cx.executor().advance_clock(hefest_lsp::needs::LOOK);
+        cx.run_until_parked();
+    }
+    wait_for(&view, "both", cx, &|w, _| w.problem_counts() == (2, 0));
+    assert!(view.read_with(cx, |w, _| w.installs().is_empty()));
+}

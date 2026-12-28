@@ -74,7 +74,13 @@ impl App {
                 }
                 Effect::OpenFindInFiles(req) => self.open_find(req),
                 Effect::FindUsages => self.find_usages(),
-                Effect::GotoDefinition => self.goto_definition(),
+                Effect::GotoDefinition => self.goto_definition(false),
+                Effect::PeekDefinition => self.goto_definition(true),
+                Effect::GotoOtherSide => self.goto_other_side(),
+                Effect::RestartServers => {
+                    self.lsp.reset();
+                    self.set_status("The language servers start again", StatusLevel::Info);
+                }
                 Effect::RewriteFile { fix } => self.rewrite_file(fix),
                 Effect::Task(what) => self.find_tasks(what),
                 Effect::StartTask(task) => self.start_task(task),

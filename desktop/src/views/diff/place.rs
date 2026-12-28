@@ -144,8 +144,9 @@ impl DiffView {
         let number = lines().filter_map(|l| l.new.max(l.old)).max().unwrap_or(1);
         self.numbers = (number.to_string().len().max(3) as f32 + 1.6) * self.char();
         let texts = lines().map(|l| &l.text).chain(&self.texts);
-        let longest = texts.map(|t| t.chars().count() + 3 * t.matches('\t').count());
-        self.longest = longest.max().unwrap_or(0) as f32 * self.char();
+        let longest = texts.map(|t| hefest_editor::graphemes::widest([t.as_str()].into_iter(), 4));
+        self.longest = longest.max().unwrap_or(0).min(LONG) as f32 * self.char();
+        self.scroll_across(self.left);
         self.mark_changes();
     }
 
@@ -454,6 +455,11 @@ impl DiffView {
                 };
                 self.picked = Some((if m.shift { anchor } else { head }, head));
                 self.scroll.scroll_to_item(head, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            key @ ("left" | "right") => {
+                let by = 8. * self.char();
+                self.scroll_across(self.left + if key == "left" { -by } else { by });
                 cx.notify();
             }
             "escape" => {

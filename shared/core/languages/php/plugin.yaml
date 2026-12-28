@@ -8,3 +8,12 @@ servers:
         args: [--stdio]
         from: either
         install: npm i -g intelephense
+    needs:
+      - files: composer.json
+        holds: '"require(-dev)?"\s*:\s*\{[^}]*"[^"/\s]+/'
+        ready: vendor
+        # Types, functions, constants, methods and properties that nothing defines.
+        codes: [P1009, P1010, P1011, P1012, P1013, P1014]
+        install:
+          - {run: composer install}
+        missing: its packages are not installed

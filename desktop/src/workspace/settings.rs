@@ -265,9 +265,12 @@ impl Workspace {
             if layout != self.config.desktop.layout {
                 self.layout_changed(window, cx);
             }
-            let auto_close = self.config.editor.auto_close;
+            let editor = self.config.editor.clone();
             for e in self.editors() {
-                e.update(cx, |e, _| e.ed.auto_close = auto_close);
+                e.update(cx, |e, _| {
+                    e.ed.auto_close = editor.auto_close;
+                    e.inline = editor.blame;
+                });
             }
             self.restyle(window, cx);
             self.restyle_diffs(cx);

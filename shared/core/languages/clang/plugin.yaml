@@ -6,3 +6,17 @@ servers:
     run:
       - command: clangd
         install: install clangd (LLVM)
+    # Without build settings no header outside the file's own folder is found, and then nothing
+    # that is in it.
+    needs:
+      - files: [CMakeLists.txt, meson.build, Makefile, makefile, GNUmakefile, configure.ac, "*.xcodeproj", "*.xcworkspace"]
+        ready: [compile_commands.json, build/compile_commands.json, compile_flags.txt, .clangd]
+        above: true
+        signs: [pp_file_not_found]
+        make:
+          - {file: CMakeLists.txt, command: cmake, args: [-S, "{folder}", -B, "{made}", -DCMAKE_EXPORT_COMPILE_COMMANDS=ON]}
+          - {file: meson.build, command: meson, args: [setup, --reconfigure, "{made}", "{folder}"]}
+          - {file: "*.xcworkspace", command: xcodebuild}
+          - {file: "*.xcodeproj", command: xcodebuild}
+        args: ["--compile-commands-dir={made}"]
+        missing: this project has no compile_commands.json

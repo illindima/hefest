@@ -105,11 +105,14 @@ impl Workspace {
 
     fn draw_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
+        // Below a search in the file, not over it.
+        let bars = self.editors().map(|e| e.read(cx).bar_high());
+        let search = bars.fold(0., f32::max);
         div()
             .absolute()
             .right_3()
             // Not at the bottom: there are the buttons one answers and talks to agents with.
-            .top(px(t.size.bar + t.size.head + 12.))
+            .top(px(t.size.bar + t.size.head + 12. + search))
             .flex()
             .flex_col()
             .items_end()
@@ -127,7 +130,25 @@ impl Workspace {
                     .when(toast.bad, |d| {
                         d.child(icon("warning", t.modified).mt(px(1.)))
                     })
-                    .child(div().min_w_0().child(toast.text.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_2()
+                            .child(toast.text.clone())
+                            .children(toast.offer.clone().map(|task| {
+                                let label = format!("Run “{}”", task.command);
+                                button(("toast-run", id), label, false, t).on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toasts.retain(|t| t.id != id);
+                                        this.run_task(task.clone(), window, cx);
+                                    },
+                                ))
+                            })),
+                    )
                     .child(icon("close-small", t.dim).mt(px(2.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toasts.retain(|t| t.id != id);
@@ -276,13 +297,21 @@ pub fn editor_menu() -> Vec<Choice> {
     }
     vec![
         Choice::new("right", "Go to definition", act(GoToDefinition)).hint("F12"),
+        Choice::new("eye", "Peek at the definition", act(PeekDefinition)).hint("⌥F12"),
+        Choice::new(
+            "layout",
+            "Go to the template or component",
+            act(GoToOtherSide),
+        )
+        .hint("⌘F12"),
         Choice::new("search", "Find uses", act(FindUsages)).hint("⇧F12"),
         Choice::new("note", "What is this", act(ShowInfo)).hint("F1"),
         Choice::new("edit", "Format the file", act(FormatFile)).hint("⇧⌥F"),
         Choice::new("comment", "Comment for an agent…", act(CommentForAgent)).hint("⌥⌘L"),
         Choice::new("agent", "Send to an agent", act(SendToAgent)).hint("⌘L"),
         Choice::new("note", "Note from selection", act(NoteFromSelection)),
-        Choice::new("history", "Who wrote this", act(Blame)),
+        Choice::new("history", "Who changed this line", act(LineStory)),
+        Choice::new("user", "Who wrote each line", act(Blame)),
         Choice::new("minus", "Cut", act(Cut)).hint("⌘X"),
         Choice::new("copy", "Copy", act(Copy)).hint("⌘C"),
         Choice::new("file", "Paste", act(Paste)).hint("⌘V"),
@@ -406,11 +435,19 @@ impl Render for Workspace {
             MoveDown => |this, _w, cx| this.move_dir(Dir::Down, cx);
             GoBack => |this, w, cx| this.navigate(true, w, cx);
             GoForward => |this, w, cx| this.navigate(false, w, cx);
-            GoToDefinition => |this, _w, cx| this.go_to_definition(cx);
+            GoToDefinition => |this, _w, cx| this.go_to_definition(false, cx);
+            PeekDefinition => |this, _w, cx| this.go_to_definition(true, cx);
+            GoToOtherSide => |this, _w, cx| this.go_to_other_side(cx);
+            Find => |this, w, cx| this.find_here(false, w, cx);
+            Replace => |this, w, cx| this.find_here(true, w, cx);
             RunProject => |this, w, cx| this.find_tasks(What::Run, w, cx);
             TestProject => |this, w, cx| this.find_tasks(What::Test, w, cx);
             BuildProject => |this, w, cx| this.find_tasks(What::Build, w, cx);
             FormatFile => |this, _w, cx| this.rewrite_file(false, cx);
+            RestartServers => |this, _w, cx| {
+                this.restart_lsp(cx);
+                this.say("The language servers start again".into(), cx);
+            };
             FixFile => |this, _w, cx| this.rewrite_file(true, cx);
             FindUsages => |this, w, cx| this.find_usages(w, cx);
             NewClaude => |this, w, cx| this.new_agent("claude", w, cx);
@@ -510,6 +547,7 @@ impl Render for Workspace {
         .children(self.draw_comment(window, cx))
         .children(self.draw_arrange(cx))
         .children(self.draw_report(window, cx))
+        .children(self.draw_peek(window, cx))
         .children(self.draw_menu(cx))
         .child(
             // Before anything under the pointer scrolls.

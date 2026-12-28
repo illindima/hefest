@@ -1,7 +1,7 @@
 //! Commit log (via `git log`, paged) and the lane layout of its graph.
 
 use crate::{GitError, Repo, Result};
-use hefest_core::model::git::Commit;
+use hefest_core::model::git::{Commit, LineStory};
 use hefest_diff::{FilePatch, FileStatus};
 
 /// Bytes of whole files read along with a commit.
@@ -86,6 +86,64 @@ impl Repo {
             tracing::warn!("no whole files for {oid}: {e}");
         }
         Ok((message.trim().to_string(), files))
+    }
+
+    /// A commit's message and date, and how much it changed.
+    pub(crate) fn commit_story(&self, oid: &str) -> Result<LineStory> {
+        if !is_oid(oid) {
+            return Err(GitError::Failed(format!("{oid} is not a commit")));
+        }
+        let out = self.cli().run([
+            "show",
+            "--format=%B%x00%ad%x00",
+            "--date=format-local:%-d %B %Y, %H:%M",
+            "-M",
+            "--diff-merges=first-parent",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--submodule=short",
+            "--numstat",
+            "--end-of-options",
+            oid,
+        ])?;
+        let mut parts = out.splitn(3, '\0');
+        let mut next = || parts.next().unwrap_or_default().trim().to_string();
+        let mut story = LineStory {
+            message: next(),
+            date: next(),
+            ..LineStory::default()
+        };
+        for file in next().lines() {
+            let mut counts = file.split('\t');
+            // `-` for binary files.
+            let mut count = || counts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            story.files += 1;
+            story.added += count();
+            story.removed += count();
+        }
+        Ok(story)
+    }
+
+    /// What a commit did to one file.
+    pub(crate) fn commit_patch(&self, oid: &str, path: &str) -> Result<Vec<FilePatch>> {
+        if !is_oid(oid) {
+            return Err(GitError::Failed(format!("{oid} is not a commit")));
+        }
+        let path = format!(":(literal,top){path}");
+        let out = self.cli().run([
+            "show",
+            "--format=",
+            "--diff-merges=first-parent",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--submodule=short",
+            "-p",
+            "--end-of-options",
+            oid,
+            "--",
+            &path,
+        ])?;
+        Ok(hefest_diff::parse_patch(&out))
     }
 
     /// Gives the files of a commit their whole text, so that more than the patch can be

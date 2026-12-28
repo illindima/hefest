@@ -208,6 +208,8 @@ pub struct EditorConfig {
     pub format_on_save: bool,
     /// Suggestions from the language server while typing; `ctrl+space` asks for them anyway.
     pub suggest: bool,
+    /// Who last changed the cursor's line, and when, beside it.
+    pub blame: bool,
 }
 
 impl Default for EditorConfig {
@@ -216,6 +218,7 @@ impl Default for EditorConfig {
             auto_close: true,
             format_on_save: false,
             suggest: true,
+            blame: true,
         }
     }
 }
@@ -422,6 +425,7 @@ editor:
   auto_close: true     # typing ( [ { or a quote adds the closing one
   format_on_save: false  # with the project's Prettier or Ruff, else the language server
   suggest: true          # what could be typed, from the language server; ctrl+space asks
+  blame: true            # who last changed the cursor's line, beside it
 
 diff:                  # changes in git; `v` and `f` switch while you read
   view: auto           # auto (side by side where it fits) | side_by_side | unified
@@ -463,6 +467,8 @@ brain:
 lsp:
   enabled: true
   inline_messages: true  # each problem's message at the end of its line
+  prepare: true          # get build settings from Xcode, CMake and Meson in trusted folders
+  hide_false_errors: true  # where a project is not set up yet
   servers: {}
   # servers:             # per language, as named in the status bar (lowercase)
   #   python:

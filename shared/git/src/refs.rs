@@ -5,7 +5,9 @@ use std::sync::atomic::AtomicBool;
 
 use crate::cli::BLAME;
 use crate::{Cli, GitError, Repo, Result, Version};
-use hefest_core::model::git::{Blame, BlameLine, Branch, Change, Stash, Worktree};
+use hefest_core::model::git::{Blame, BlameLine, Branch, Change, LineStory, Stash, Worktree};
+use hefest_diff::{DiffLine, LineKind};
+use std::sync::Arc;
 
 const BRANCH_FORMAT: &str = "--format=%(HEAD)%00%(refname)%00%(refname:short)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(contents:subject)";
 
@@ -73,6 +75,29 @@ pub fn parse_worktrees(out: &str) -> Vec<Worktree> {
     all
 }
 
+/// Lines of a change shown beside a line.
+const CHANGE: usize = 8;
+
+/// The change a line is part of, with a line around it.
+fn around(lines: &[DiffLine], at: usize) -> Vec<(char, String)> {
+    let same = |l: &&DiffLine| l.kind != LineKind::Context;
+    let from = at - lines[..at].iter().rev().take_while(same).count();
+    let to = at + lines[at..].iter().take_while(same).count().max(1);
+    let (from, to) = (from.saturating_sub(1), (to + 1).min(lines.len()));
+    // A long one is cut to what is near.
+    let from = from.max((at + CHANGE / 3).saturating_sub(CHANGE));
+    let to = to.min(from + CHANGE);
+    let one = |l: &DiffLine| {
+        let sign = match l.kind {
+            LineKind::Context => ' ',
+            LineKind::Added => '+',
+            LineKind::Removed => '-',
+        };
+        (sign, l.raw.trim_end_matches(['\n', '\r']).to_string())
+    };
+    lines[from..to].iter().map(one).collect()
+}
+
 /// Parses `git blame --porcelain`: the text, and who wrote each line.
 pub fn parse_blame(out: &str) -> Blame {
     use std::collections::HashMap;
@@ -81,15 +106,16 @@ pub fn parse_blame(out: &str) -> Blame {
         author: String,
         time: i64,
         summary: String,
+        path: Arc<str>,
     }
-    let mut infos: HashMap<String, Info> = HashMap::new();
+    let mut infos: HashMap<Arc<str>, Info> = HashMap::new();
     let (mut lines, mut text) = (Vec::new(), String::new());
-    let mut current: Option<String> = None;
+    let mut current: Option<(Arc<str>, usize)> = None;
     for line in out.lines() {
         if let Some(content) = line.strip_prefix('\t') {
             text.push_str(content.strip_suffix('\r').unwrap_or(content));
             text.push('\n');
-            if let Some(oid) = current.take() {
+            if let Some((oid, line)) = current.take() {
                 let info = infos.get(&oid).cloned().unwrap_or_default();
                 let uncommitted = oid.bytes().all(|b| b == b'0');
                 lines.push(BlameLine {
@@ -102,17 +128,24 @@ pub fn parse_blame(out: &str) -> Blame {
                     time: info.time,
                     summary: info.summary,
                     uncommitted,
+                    oid,
+                    path: info.path,
+                    line,
                 });
             }
             continue;
         }
-        let first = line.split(' ').next().unwrap_or("");
+        let mut words = line.split(' ');
+        let first = words.next().unwrap_or("");
         if matches!(first.len(), 40 | 64) && first.bytes().all(|b| b.is_ascii_hexdigit()) {
-            current = Some(first.to_string());
-            infos.entry(first.to_string()).or_default();
+            let line = words.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let known = infos.get_key_value(first).map(|(oid, _)| oid.clone());
+            let oid = known.unwrap_or_else(|| Arc::from(first));
+            infos.entry(oid.clone()).or_default();
+            current = Some((oid, line));
             continue;
         }
-        let Some(oid) = &current else { continue };
+        let Some((oid, _)) = &current else { continue };
         let info = infos.entry(oid.clone()).or_default();
         if let Some(a) = line.strip_prefix("author ") {
             info.author = a.to_string();
@@ -120,6 +153,8 @@ pub fn parse_blame(out: &str) -> Blame {
             info.time = t.parse().unwrap_or(0);
         } else if let Some(s) = line.strip_prefix("summary ") {
             info.summary = s.to_string();
+        } else if let Some(f) = line.strip_prefix("filename ") {
+            info.path = Arc::from(f);
         }
     }
     Blame {
@@ -244,6 +279,19 @@ impl Repo {
             commit,
             ..parse_blame(&self.cli().run(args)?)
         })
+    }
+
+    /// More about the commit that wrote a line.
+    pub fn story(&self, of: &BlameLine) -> Result<LineStory> {
+        let mut story = self.commit_story(&of.oid)?;
+        let line = u32::try_from(of.line).unwrap_or(0);
+        let changed = self.commit_patch(&of.oid, &of.path)?;
+        let hunks = changed.iter().flat_map(|f| &f.diff.hunks);
+        let at = |h: &hefest_diff::Hunk| h.lines.iter().position(|l| l.new == Some(line));
+        if let Some((hunk, at)) = hunks.into_iter().find_map(|h| Some((h, at(h)?))) {
+            story.change = around(&hunk.lines, at);
+        }
+        Ok(story)
     }
 
     /// The commit the work is based on, if there is one yet.

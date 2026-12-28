@@ -2,6 +2,7 @@
 //! come with Hefest (`languages/` beside this) and installed ones have the same format.
 //! `docs/PLUGINS.md` describes it.
 
+mod needs;
 mod projects;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +10,8 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-pub use projects::{Projects, TestQuery};
+pub use needs::{Make, Need, Step};
+pub use projects::{Projects, TestQuery, named};
 
 use crate::config::{AgentsConfig, ConfigError, CustomAgent};
 use crate::model::files::Places;
@@ -55,7 +57,8 @@ pub struct Server {
     pub languages: Vec<String>,
     /// All have to hold.
     pub when: Vec<Condition>,
-    /// Languages whose own server is not needed beside this one.
+    /// Languages whose own server is not needed beside this one: nothing is said if it is not
+    /// there.
     pub replaces: Vec<String>,
     /// The first of these there is.
     pub run: Vec<Run>,
@@ -69,6 +72,8 @@ pub struct Server {
     pub modules: Vec<String>,
     /// Said when none of `run` is there. A language's own server has a text for that.
     pub missing: String,
+    /// What a project needs before this server can check it.
+    pub needs: Vec<Need>,
 }
 
 /// A program that may be the server.
@@ -196,6 +201,9 @@ impl Plugin {
                 plugin.texts.insert(name.to_string(), found);
             }
         }
+        for n in plugin.servers.iter().flat_map(|s| &s.needs) {
+            n.check().map_err(ConfigError::new)?;
+        }
         for c in &plugin.commands {
             // A line for a shell, and one only.
             if c.title.trim().is_empty() || c.run.trim().is_empty() || c.run.contains(['\n', '\r'])
@@ -234,6 +242,8 @@ impl Plugin {
         };
         let servers = self.servers.iter().flat_map(|s| &s.run);
         let mut out: Vec<String> = servers.map(server).collect();
+        let needs = self.servers.iter().flat_map(|s| &s.needs);
+        out.extend(needs.flat_map(Need::commands));
         out.extend(self.agents.values().map(|a| line(&a.command, &a.args)));
         out.extend(self.commands.iter().map(|c| c.run.clone()));
         out.extend(self.projects.iter().flat_map(Projects::commands));
@@ -533,6 +543,10 @@ mod tests {
             "name: a\nservers: [{languages: [go], run: [{command: x, args: ['{text:no.js}']}]}]",
             "name: a\ncommands: [{title: T, run: \"a\\nb\"}]",
             "name: a\ncommands: [{title: T, run: \"a\\e[2Kb\"}]",
+            "name: a\nservers: [{languages: [go], needs: [{ready: [x], missing: m}]}]",
+            "name: a\nservers: [{languages: [go], needs: [{files: [x], holds: '(', ready: [x], missing: m}]}]",
+            "name: a\nservers: [{languages: [go], needs: [{files: [x], ready: [../x], missing: m}]}]",
+            "name: a\nservers: [{languages: [go], needs: [{files: [x], ready: [x], missing: m, install: [{run: \"a\\nb\"}]}]}]",
             "name: a\nprojects: [{files: ['*.x'], flags: {f: [{own: '('}]}}]",
         ] {
             assert!(Plugin::from_yaml(bad, &none).is_err(), "{bad}");

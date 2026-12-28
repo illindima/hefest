@@ -129,6 +129,13 @@ pub enum GitRequest {
     },
     /// Blame annotations for an editor's file (answered with [`PaneMsg::Blame`]).
     Blame(PathBuf),
+    /// More about the commit that wrote a line, for the char `at` (answered with
+    /// [`PaneMsg::Story`]).
+    Story {
+        path: PathBuf,
+        line: BlameLine,
+        at: usize,
+    },
     Command(hefest_tui_state::GitCommand),
 }
 
@@ -321,6 +328,10 @@ pub enum PaneMsg {
         marks: LineMarks,
     },
     Blame(Option<Arc<Vec<BlameLine>>>),
+    Story {
+        at: usize,
+        said: Vec<hefest_core::model::assist::Part>,
+    },
     /// Editor: whether to suggest while typing, and after which signs its servers do.
     Typing {
         auto: bool,
@@ -482,6 +493,11 @@ pub trait Pane: std::fmt::Debug {
     /// What a search started from this pane looks for: the selection or the word under
     /// the cursor (`word_only`: just the word, for usages).
     fn search_seed(&self, _word_only: bool) -> Option<String> {
+        None
+    }
+
+    /// The name at the cursor as it is defined somewhere: a tag, a path in quotes, a word.
+    fn name_here(&self) -> Option<String> {
         None
     }
 

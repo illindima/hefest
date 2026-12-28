@@ -24,3 +24,19 @@ servers:
           - {near: program, has: lib, without: tsserver.js}
         unless:
           - {has: node_modules/typescript/lib}
+    # What the missing packages alone are the reason for: modules, the names they bring, and
+    # the types that would have come from them.
+    needs:
+      - files: package.json
+        holds: '"(dev|peer|optional)?dependencies"\s*:\s*\{\s*"'
+        ready: [node_modules, .pnp.cjs, .pnp.loader.mjs]
+        above: true
+        codes: ["2307", "2503", "2580", "2581", "2582", "2584", "2591", "2592", "2593", "2688", "2792", "2875", "6053", "7005", "7006", "7016", "7026", "7031", "7034"]
+        install:
+          - {has: pnpm-lock.yaml, run: pnpm install}
+          - {has: yarn.lock, run: yarn install}
+          - {has: bun.lock, run: bun install}
+          - {has: bun.lockb, run: bun install}
+          - {has: package-lock.json, run: npm install}
+          - {run: npm install}
+        missing: its packages are not installed

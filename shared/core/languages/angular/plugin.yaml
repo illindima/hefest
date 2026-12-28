@@ -6,11 +6,23 @@ servers:
     languages: [typescript, html]
     when:
       - {has: [angular.json, node_modules/@angular/core]}
-    # It is the one that knows the templates.
+    # It knows the templates. The one for HTML may be there for the rest of a page.
     replaces: [html]
     run:
       - command: ngserver
         args: [--stdio, --tsProbeLocations, "{modules}", --ngProbeLocations, "{modules}"]
         from: either
     modules: ["@angular/core", "@angular/language-service", "@angular/language-server", typescript]
-    missing: "Angular template files are not checked: no ngserver. To install it: npm i -D @angular/language-server"
+    missing: "Angular template files are not checked: no ngserver. To install it: npm i -D @angular/language-server@{major:@angular/core}"
+    needs:
+      - files: package.json
+        holds: '"@angular/core"'
+        ready: [node_modules/@angular/core]
+        above: true
+        install:
+          - {has: pnpm-lock.yaml, run: pnpm install}
+          - {has: yarn.lock, run: yarn install}
+          - {has: bun.lock, run: bun install}
+          - {has: bun.lockb, run: bun install}
+          - {run: npm install}
+        missing: its packages are not installed

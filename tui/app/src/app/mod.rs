@@ -475,6 +475,11 @@ impl App {
         self.lsp.sources = Some(dir);
     }
 
+    /// Keeps the build settings Hefest gets for projects in this folder.
+    pub fn set_made_dir(&mut self, dir: PathBuf) {
+        self.lsp.made = Some(dir);
+    }
+
     /// Reads the recent-workspaces list from `path` (in the background) and keeps it there.
     pub fn set_recent_file(&mut self, path: PathBuf) {
         self.recent_file = Some(path.clone());

@@ -42,13 +42,14 @@ in `tui/view`. The program `hefest` is in `tui/app`.
 |---|---|---|---|
 | `hefest-diff` | domain | — | line and word diffs, partial apply, conflict markers |
 | `hefest-core` | domain | diff | the model, the config schema, and what plugins say about languages |
-| `hefest-editor` | domain | core, diff | documents, selections, undo tree, search, vim, line moves and comments (`lines.rs`), closing brackets (`pairs.rs`), syntax highlighting, the test at the cursor (`test_at.rs`), a changed file as it is read: folds, rows, colors (`review.rs`) |
+| `hefest-editor` | domain | core, diff | documents, selections, undo tree, search, vim, line moves and comments (`lines.rs`), closing brackets (`pairs.rs`), syntax highlighting, the test at the cursor (`test_at.rs`), what a tag, an attribute or a path in a page is about (`markup.rs`), a changed file as it is read: folds, rows, colors (`review.rs`) |
 | `hefest-sys` | adapter | core | OS paths, terminal setup, capabilities, shells, process trees; the only crate with `cfg(windows)` |
 | `hefest-fs` | adapter | core | file index scan, watcher, project search |
 | `hefest-git` | adapter | core, diff, sys | a repository: status, diffs, staging, commits, branches, log, remotes; messages by an agent |
 | `hefest-term` | adapter | core, sys | PTYs (ConPTY on Windows), VT emulation, input encoding |
 | `hefest-brain` | adapter | core, sys | Markdown notes, retrieval, context packs, the MCP server |
 | `hefest-lsp` | adapter | core, diff, sys | language server client: chooses the servers for a file, syncs documents, reports problems, formats, finds definitions (and keeps source that only a server has, `sources.rs`), suggests and explains |
+| `hefest-nav` | adapter | core, editor, fs, sys | where a name, a tag, a CSS class or a path is defined, without a language server; from a component to its template and back |
 | `hefest-plugins` | adapter | core, sys | installed plugins: fetching with git, keeping and reading them |
 | `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them; uninstalling |
 | `hefest-agents` | adapter | core, git, sys, term | agents: the command that starts one, what it reports, those that run without a window, past conversations, names |
@@ -104,7 +105,7 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | `hefest-git` | `status`, `log`, `refs` (parsers of git's porcelain output), `ops` (`Repo`: reads through gix, writes through the git CLI), `cli` (running git non-interactively) |
 | `hefest-term` | `terminal` (`Terminal::spawn`, the reader and waiter threads, the grid), `input` (keys, paste and mouse to bytes) |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
-| `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `suggest` (suggestions and their documentation), `answers` (problems, places and rewrites in Hefest's own terms), `fake` (an in-process server for tests) |
+| `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `needs` (whether a project is set up, and which problems are false until it is), `make` (build settings from Xcode, CMake and Meson, kept in `<state>/made`), `suggest` (suggestions and their documentation), `answers` (problems, places and rewrites in Hefest's own terms), `fake` (an in-process server for tests) |
 | `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `together` (several agents in one folder: who changed what, which tests count), `specs` (the files of specs, what the user said about them, and running their tests), `voice` (the voice modes the programs have themselves: which keys, and what their screens say), `chat` (a conversation made of Claude Code's dictation: what comes next, and an answer as one would say it), `watch`, `history`, `names` |
 | `hefest-tracker` | `lib` (the trait `Tracker`: list, open, create, set, say), one module for each service, `own` (files), `http` (requests through curl), `html` (HTML to Markdown), `tokens`, `desk` (which sources there are; connecting one) |
 | `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
@@ -186,9 +187,10 @@ frame/           what is around the panes: the bar on the left, the side panel, 
 agents/          agents in panes, their questions, the voice, those in the background, the result, the spec
 worktrees/       every worktree of every repository: the board, the panel, making and merging
 tickets/         tasks: the panel, the page of one, the trackers
-git/             changes, commits, branches, remotes, history, marks in editors
+git/             changes, commits, branches, remotes, history, marks in editors and who wrote the lines
 search/          the search itself, as a popup and as a tab
-code/            language servers, suggestions, definitions, running and testing
+code/            language servers, suggestions, definitions (going there, and a look at them in place),
+                 running and testing
 brain.rs         the notes of the project and the global ones
 app/             new versions, reporting a problem, keeping the computer awake, uninstalling
 ```

@@ -182,7 +182,7 @@ pub fn tab_strip<V: 'static>(
 
 /// How wide the search is, with any of its tabs.
 pub fn search_width(window: &Window) -> f32 {
-    (f32::from(window.viewport_size().width) - 80.).min(1040.)
+    (f32::from(window.viewport_size().width) - 80.).min(1200.)
 }
 
 pub enum PickerEvent {
@@ -595,7 +595,7 @@ impl Picker {
                         .min_w_0()
                         .truncate()
                         .font_family(t.size.mono)
-                        .text_size(px(t.size.small))
+                        .text_size(px(t.size.quote))
                         .child(hit_text(hit, t, FAR)),
                 )
                 .child(

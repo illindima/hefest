@@ -6,20 +6,24 @@
 pub mod popup;
 pub mod tab;
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable, HighlightStyle, KeyDownEvent, ScrollStrategy,
-    Stateful, StyledText, Subscription, UniformListScrollHandle, Window, div, prelude::*, px,
-    uniform_list,
+    Stateful, StyledText, Subscription, UniformListScrollHandle, Window, combine_highlights, div,
+    prelude::*, px, uniform_list,
 };
 use hefest_core::model::files::Places;
 use hefest_core::model::find::{Hit, SearchQuery};
 use hefest_core::{FindRequest, FindScope};
+use hefest_editor::{Hl, Lang};
 
 use crate::base::actions::SEARCH_TAB;
 use crate::base::input::{Input, InputEvent, field};
@@ -33,6 +37,8 @@ const MAX_PEEK: usize = 500;
 /// So much of a line is shown before what was found: in the search, and in narrow lists.
 pub const FAR: usize = 39;
 const NEAR: usize = 15;
+/// Longer lines are shown without colors.
+const MAX_COLORED: usize = 1000;
 const SEARCHING: &str = "Searching…";
 
 #[derive(Clone, Copy)]
@@ -429,26 +435,6 @@ impl Workspace {
             window,
             cx,
         );
-    }
-
-    /// Shows ready results, such as several definitions of a name.
-    pub fn show_hits(
-        &mut self,
-        title: String,
-        hits: Vec<Hit>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_find(window, cx);
-        self.stop_search();
-        self.search.title = Some(title);
-        self.search.only.clear();
-        self.search.note.clear();
-        self.search.found.clear();
-        self.search.put(hits);
-        self.search.selected = self.search.first();
-        self.preview_hit(cx);
-        cx.notify();
     }
 
     pub fn stop_search(&mut self) {
@@ -932,6 +918,33 @@ pub fn row(s: &Search, i: usize, t: Theme) -> Stateful<Div> {
     }
 }
 
+/// Pieces of a line, in bytes, and what each is.
+type Colors = Rc<[(Range<usize>, Hl)]>;
+
+thread_local! {
+    /// The colors of lines found lately. Lists are drawn many times over.
+    static COLORS: RefCell<HashMap<(Option<Lang>, String), Colors>> =
+        RefCell::default();
+}
+
+/// The syntax colors of a line on its own: what a line is part of, it does not say.
+fn colors(hit: &Hit) -> Colors {
+    let path = Path::new(&hit.rel);
+    let lang = Lang::detect(path);
+    if lang.is_none() || hit.text.len() > MAX_COLORED {
+        return Rc::new([]);
+    }
+    COLORS.with_borrow_mut(|known| {
+        // Enough for every list at once.
+        if known.len() > 4000 {
+            known.clear();
+        }
+        let key = (lang, hit.text.clone());
+        let new = || hefest_editor::syntax::color_line(path, &hit.text).into();
+        known.entry(key).or_insert_with(new).clone()
+    })
+}
+
 /// The line of a hit with its matches marked. It starts at most `lead` letters before the first
 /// one, which may be far along the line.
 pub fn hit_text(hit: &Hit, t: Theme, lead: usize) -> StyledText {
@@ -940,14 +953,18 @@ pub fn hit_text(hit: &Hit, t: Theme, lead: usize) -> StyledText {
     let cut = before.nth(lead).map_or(0, |(i, _)| i);
     let dots = if cut > 0 { "…" } else { "" };
     let text = format!("{dots}{}", hit.text[cut..].replace('\t', " "));
+    let moved = |r: &Range<usize>| r.start - cut + dots.len()..r.end - cut + dots.len();
+    let code = colors(hit);
+    let code = code.iter().filter(|(r, _)| r.end > cut).map(|(r, hl)| {
+        let r = r.start.max(cut)..r.end;
+        (moved(&r), HighlightStyle::color(t.syntax(*hl)))
+    });
     let found = HighlightStyle {
         background_color: Some(t.found),
-        color: Some(t.text),
         ..Default::default()
     };
     let near = hit.ranges.iter().filter(|r| r.start >= cut);
-    let marks: Vec<_> = near
-        .map(|r| (r.start - cut + dots.len()..r.end - cut + dots.len(), found))
-        .collect();
-    StyledText::new(text).with_highlights(marks)
+    let marks = near.map(|r| (moved(r), found));
+    let styles: Vec<_> = combine_highlights(code, marks).collect();
+    StyledText::new(text).with_highlights(styles)
 }

@@ -11,6 +11,14 @@ servers:
         ask: true
       - command: csharp-ls
         install: dotnet tool install -g csharp-ls
+    # Roslyn leaves getting the packages to the editor.
+    needs:
+      - files: ["*.csproj"]
+        ready: [obj/project.assets.json, artifacts/obj]
+        above: true
+        install:
+          - {run: dotnet restore}
+        missing: its packages are not restored
 
 projects:
   - files: ["*.csproj", "*.fsproj", "*.vbproj"]

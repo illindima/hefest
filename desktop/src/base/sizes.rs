@@ -37,6 +37,8 @@ pub struct Sizes {
     pub files_row: f32,
     pub code: f32,
     pub code_row: f32,
+    /// Code in lists and popups: as in the editor, whose zoom it does not follow far.
+    pub quote: f32,
     pub terminal: f32,
     /// A row of a list or a menu.
     pub row: f32,
@@ -98,6 +100,7 @@ impl Sizes {
             files_row: even(files * 1.85).max(22.),
             code,
             code_row: (code * 1.54).round(),
+            quote: code.clamp(text, text + 2.),
             terminal: size(c.terminal_size),
             row: control,
             tall_row: even((text + small) * 1.62 + 8.),

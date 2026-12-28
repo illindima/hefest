@@ -41,9 +41,9 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
 
         Action::OpenPalette => {
-            state.mode = Mode::Palette(PaletteState::with(
-                state.plugins.commands().cloned().collect(),
-            ))
+            let plugins = state.plugins.commands().map(|c| c.task());
+            let more = state.installs.iter().cloned().chain(plugins).collect();
+            state.mode = Mode::Palette(PaletteState::with(more))
         }
         Action::ClosePalette => state.mode = Mode::Normal,
         Action::PaletteKey(key) => return palette_key(state, key),
@@ -239,6 +239,9 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::FindUsages => fx.push(Effect::FindUsages),
         Action::GotoDefinition => fx.push(Effect::GotoDefinition),
+        Action::PeekDefinition => fx.push(Effect::PeekDefinition),
+        Action::GotoOtherSide => fx.push(Effect::GotoOtherSide),
+        Action::RestartServers => fx.push(Effect::RestartServers),
         Action::RewriteFile { fix } => fx.push(Effect::RewriteFile { fix }),
         Action::NewTerminal { shell } => {
             new_terminal(state, shell, &mut fx);

@@ -112,6 +112,8 @@ pub struct DiffPane {
     anchor: Option<usize>,
     scroll: usize,
     hscroll: usize,
+    /// How many cells the longest line takes.
+    widest: usize,
     height: usize,
     area: Rect,
     confirm: Option<GitRequest>,
@@ -218,6 +220,7 @@ impl DiffPane {
             }
         }
         self.rebuild();
+        self.widest = self.measure();
         if same {
             if let (Spot::Line((f, _)), Some(n)) = (at, number)
                 && let Some(i) = self.files.get(f).and_then(|f| f.review.at_new(n))
@@ -235,6 +238,23 @@ impl DiffPane {
             self.cursor = 0;
             self.next_stop(true, true);
         }
+    }
+
+    fn measure(&self) -> usize {
+        let of = |t: &str| hefest_editor::graphemes::widest(std::iter::once(t), 4);
+        let code = self.files.iter().flat_map(|f| &f.review.lines);
+        let code = code.map(|l| of(&l.text)).max();
+        let rows = self.rows.iter().map(|r| match r {
+            Row::Clean(t) | Row::ConflictBase(t) | Row::ConflictSide { text: t, .. } => of(t),
+            _ => 0,
+        });
+        code.max(rows.max()).unwrap_or(0)
+    }
+
+    /// A line of a file as it is drawn: scrolled sideways.
+    fn moved(&self, text: &str) -> String {
+        let text = text.replace('\t', "    ");
+        text.chars().skip(self.hscroll).collect()
     }
 
     fn is_whole(&self) -> bool {
@@ -638,7 +658,7 @@ impl DiffPane {
         } else {
             "f whole file · e more lines"
         };
-        let read = format!("n next · {view} · {whole}");
+        let read = format!("n next · {view} · {whole} · ←→ long lines");
         match &self.content {
             Content::File { side, .. } => {
                 let act = match side {
@@ -651,7 +671,7 @@ impl DiffPane {
                 format!("esc close · {read} · ] next file · enter open file")
             }
             Content::Conflicts { .. } => {
-                "esc close · o ours · t theirs · b both · shift+b both reversed · x undecided · w write · n next".into()
+                "esc close · o ours · t theirs · b both · shift+b both reversed · x undecided · w write · n next · ←→ long lines".into()
             }
             Content::Empty | Content::Error(_) => String::new(),
         }
@@ -858,8 +878,9 @@ impl DiffPane {
                     Style::new().fg(t.border),
                 );
             }
-            Row::Clean(s) => Line::styled(format!("   {}", s.replace('\t', "    ")), t.dimmed())
-                .render(area, buf),
+            Row::Clean(s) => {
+                Line::styled(format!("   {}", self.moved(s)), t.dimmed()).render(area, buf)
+            }
             Row::ConflictHead(n) => {
                 let Content::Conflicts {
                     segments, choices, ..
@@ -928,13 +949,13 @@ impl DiffPane {
                         format!(" {sign} "),
                         Style::new().fg(color).add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(text.replace('\t', "    "), style),
+                    Span::styled(self.moved(text), style),
                 ])
                 .render(area, buf);
             }
             Row::ConflictBase(text) => {
                 Line::styled(
-                    format!(" | {}", text.replace('\t', "    ")),
+                    format!(" | {}", self.moved(text)),
                     t.dimmed().add_modifier(Modifier::ITALIC),
                 )
                 .render(area, buf);
@@ -1004,6 +1025,18 @@ impl Pane for DiffPane {
         };
         let max_line = self.files.iter().filter_map(last_number).max().unwrap_or(1);
         let num_w = max_line.to_string().len();
+        let wide = usize::from(list.width);
+        let room = match (changes, self.split) {
+            (true, true) => (wide / 2).min(wide.saturating_sub(wide / 2 + 1)),
+            _ => wide,
+        };
+        let beside = match (changes, self.split) {
+            (true, true) => num_w + 3,
+            (true, false) => 2 * num_w + 4,
+            _ => 3,
+        };
+        let most = self.widest.saturating_sub(room.saturating_sub(beside));
+        self.hscroll = self.hscroll.min(most);
         let selection = self
             .anchor
             .map(|a| (a.min(self.cursor), a.max(self.cursor)));
@@ -1143,6 +1176,13 @@ impl Pane for DiffPane {
     fn handle_mouse(&mut self, mouse: Mouse, clicks: u8) -> PaneOutcome {
         let list_y = self.area.y + 1;
         match mouse.kind {
+            // With shift, or on a trackpad: sideways. Drawing sees to it that it is not too far.
+            MouseKind::ScrollLeft => self.hscroll = self.hscroll.saturating_sub(6),
+            MouseKind::ScrollRight => self.hscroll += 6,
+            MouseKind::ScrollUp if mouse.mods.shift => {
+                self.hscroll = self.hscroll.saturating_sub(6);
+            }
+            MouseKind::ScrollDown if mouse.mods.shift => self.hscroll += 6,
             MouseKind::ScrollDown => {
                 self.scroll = (self.scroll + 3).min(self.rows.len().saturating_sub(1));
                 self.cursor = self.cursor.max(self.scroll);
@@ -1302,6 +1342,39 @@ mod tests {
             },
             place: Some((2, 7)),
         }
+    }
+
+    #[test]
+    fn long_lines_scroll_sideways_as_far_as_they_go() {
+        let line: String = (0..40).map(|i| format!("w{i:02} ")).collect();
+        let mut p = DiffPane::default();
+        p.on_message(file("short\n", &format!("{line}\n")));
+        let config = DiffConfig::default();
+        let seen = |p: &mut DiffPane| draw(p, 80, 8, config).join("\n");
+        assert!(seen(&mut p).contains("w00") && !seen(&mut p).contains("w39"));
+        let wheel = |kind, shift| Mouse {
+            kind,
+            x: 20,
+            y: 3,
+            mods: hefest_core::Mods {
+                shift,
+                ..hefest_core::Mods::NONE
+            },
+        };
+        p.handle_mouse(wheel(MouseKind::ScrollRight, false), 1);
+        p.handle_mouse(wheel(MouseKind::ScrollDown, true), 1);
+        assert!(!seen(&mut p).contains("w02"));
+        for _ in 0..100 {
+            p.handle_key(Key::plain(KeyCode::Right));
+        }
+        // The end is seen, and one step leads back from it.
+        assert!(seen(&mut p).contains("w39"));
+        p.handle_mouse(wheel(MouseKind::ScrollLeft, false), 1);
+        assert!(!seen(&mut p).contains("w39"));
+        for _ in 0..40 {
+            p.handle_mouse(wheel(MouseKind::ScrollUp, true), 1);
+        }
+        assert!(seen(&mut p).contains("w00"));
     }
 
     /// Lines 20 and 60 of 100 are changed.

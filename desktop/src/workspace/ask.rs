@@ -1,9 +1,11 @@
 //! Telling the user something, and asking: messages that go away, questions, menus, pickers.
 
+use hefest_core::model::task::Task;
+
 use super::*;
 
 impl Workspace {
-    fn toast(&mut self, text: String, bad: bool, cx: &mut Context<Self>) {
+    fn toast(&mut self, text: String, bad: bool, offer: Option<Task>, cx: &mut Context<Self>) {
         if self.behind {
             // Said where it is read, and by whom.
             let text = format!("{}: {text}", self.session_name());
@@ -11,18 +13,25 @@ impl Workspace {
             return cx.defer(move |cx| {
                 let front = crate::workspace::sessions::in_window(window, cx).into_iter();
                 if let Some(front) = front.filter(|v| !v.read(cx).behind).last() {
-                    front.update(cx, |w, cx| w.toast(text, bad, cx));
+                    front.update(cx, |w, cx| w.toast(text, bad, None, cx));
                 }
             });
         }
         self.next_toast += 1;
+        // Longer to read, or to decide.
+        let long = bad || offer.is_some();
         let id = self.next_toast;
         self.toasts.retain(|t| t.text != text);
-        self.toasts.push(Toast { id, text, bad });
+        self.toasts.push(Toast {
+            id,
+            text,
+            bad,
+            offer,
+        });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
-        let stay = Duration::from_secs(if bad { 12 } else { 4 });
+        let stay = Duration::from_secs(if long { 12 } else { 4 });
         let timer = cx.background_executor().timer(stay);
         cx.spawn(async move |this, cx| {
             timer.await;
@@ -42,12 +51,17 @@ impl Workspace {
     }
 
     pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
-        self.toast(text, false, cx);
+        self.toast(text, false, None, cx);
     }
 
     /// Something went wrong, or cannot be done.
     pub fn warn(&mut self, text: String, cx: &mut Context<Self>) {
-        self.toast(text, true, cx);
+        self.toast(text, true, None, cx);
+    }
+
+    /// Says something with a button that does something about it.
+    pub fn offer(&mut self, text: String, task: Task, cx: &mut Context<Self>) {
+        self.toast(text, false, Some(task), cx);
     }
 
     pub fn ask_trust_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {

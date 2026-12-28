@@ -18,6 +18,24 @@ impl EditorView {
         self.part = y - self.ed.scroll_line as f32 * self.theme.size.code_row;
     }
 
+    /// How much there is from left to right, with a little room for the cursor.
+    pub(super) fn all_across(&self) -> f32 {
+        (self.widest.map_or(0, |w| w.1) + 4) as f32 * self.cell
+    }
+
+    fn max_across(&self) -> f32 {
+        (self.all_across() - f32::from(self.text.size.width)).max(0.)
+    }
+
+    pub(super) fn scroll_across(&mut self, x: f32) {
+        self.scroll_x = x.clamp(0., self.max_across());
+    }
+
+    #[cfg(test)]
+    pub fn across(&self) -> f32 {
+        self.scroll_x
+    }
+
     #[cfg(test)]
     pub fn middle(&self) -> Point<Pixels> {
         self.text.center()
@@ -43,17 +61,12 @@ impl EditorView {
         let d = e.delta.pixel_delta(px(self.theme.size.code_row));
         let (dx, dy) = (f32::from(d.x), f32::from(d.y));
         self.assist.close();
+        self.told = None;
         // A trackpad always drifts a little: follow the direction that was meant.
         if dy.abs() >= dx.abs() {
             self.scroll_to(self.scroll_px() - dy);
         } else {
-            let widest = self
-                .lines
-                .iter()
-                .map(|l| f32::from(l.shaped.width()))
-                .fold(0., f32::max);
-            let max = (widest + 4. * self.cell - f32::from(self.text.size.width)).max(0.);
-            self.scroll_x = (self.scroll_x - dx).clamp(0., max.max(self.scroll_x.min(widest)));
+            self.scroll_across(self.scroll_x - dx);
         }
         cx.stop_propagation();
         cx.notify();
@@ -90,6 +103,24 @@ impl EditorView {
         ))
     }
 
+    /// The one below, if a line is longer than the pane is wide.
+    pub fn thumb_across(&self) -> Option<Bounds<Pixels>> {
+        let max = self.max_across();
+        if max <= 0. {
+            return None;
+        }
+        let w = f32::from(self.text.size.width);
+        let len = (w * w / (w + max)).max(28.).min(w);
+        let left = (w - len) * self.scroll_x / max;
+        Some(Bounds::new(
+            point(
+                self.text.left() + px(left),
+                self.bounds.bottom() + px((BAR - 6.) / 2.),
+            ),
+            size(px(len), px(6.)),
+        ))
+    }
+
     pub fn on_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if e.position.x > self.bounds.right() - px(BAR)
@@ -103,8 +134,21 @@ impl EditorView {
                 f32::from(thumb.size.height) / 2.
             });
             self.drag_bar(e.position.y);
+        } else if e.position.y > self.bounds.bottom()
+            && let Some(thumb) = self.thumb_across()
+        {
+            let at = f32::from(e.position.x - thumb.left());
+            let wide = f32::from(thumb.size.width);
+            let inside = (0. ..=wide).contains(&at);
+            self.grabbed_across = Some(if inside { at } else { wide / 2. });
+            self.drag_across(e.position.x);
         } else {
             self.assist.close();
+            self.told = None;
+            // A click in the text is an answer to nothing: the line's number, or a command.
+            if self.ed.asks() {
+                self.ed.prompt = None;
+            }
             let pos = self.char_at(e.position);
             let define = e.modifiers.secondary(cx);
             self.ed.mouse(
@@ -172,8 +216,27 @@ impl EditorView {
 
     pub fn on_hover(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if e.pressed_button.is_none() {
-            self.point_at(self.under(e.position), cx);
+            let at = self.under(e.position);
+            self.point_link(at, e.modifiers.secondary(cx), cx);
+            self.point_at_note(Some(e.position), cx);
+            self.point_at(at, cx);
         }
+    }
+
+    /// ⌘ was pressed or let go over a name.
+    pub fn on_held(
+        &mut self,
+        e: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self.under(window.mouse_position());
+        self.point_link(at, e.modifiers.secondary(cx), cx);
+    }
+
+    /// Where the text is, in the window.
+    pub fn text_bounds(&self) -> Bounds<Pixels> {
+        self.text
     }
 
     /// The top left corner of a character, if its line is on screen.
@@ -195,15 +258,30 @@ impl EditorView {
         }
     }
 
+    fn drag_across(&mut self, x: Pixels) {
+        if let (Some(grabbed), Some(thumb)) = (self.grabbed_across, self.thumb_across()) {
+            let room = f32::from(self.text.size.width - thumb.size.width).max(1.);
+            let left = f32::from(x - self.text.left()) - grabbed;
+            self.scroll_across(left / room * self.max_across());
+        }
+    }
+
     pub fn on_drag(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.grabbed.is_some() {
             self.drag_bar(e.position.y);
+        } else if self.grabbed_across.is_some() {
+            self.drag_across(e.position.x);
         } else if self.ed.is_dragging() {
             // Past an edge, the text moves along.
             if e.position.y < self.bounds.top() {
                 self.scroll_to(self.scroll_px() - self.theme.size.code_row);
             } else if e.position.y > self.bounds.bottom() {
                 self.scroll_to(self.scroll_px() + self.theme.size.code_row);
+            }
+            if e.position.x < self.text.left() {
+                self.scroll_across(self.scroll_x - 2. * self.cell);
+            } else if e.position.x > self.text.right() {
+                self.scroll_across(self.scroll_x + 2. * self.cell);
             }
             let pos = self.char_at(e.position);
             self.ed

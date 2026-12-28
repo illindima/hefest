@@ -108,12 +108,17 @@ pub struct EditorPane {
     /// Blame annotations, shown left of the line numbers while on.
     blame: Option<Arc<Vec<BlameLine>>>,
     blame_on: bool,
+    /// The note of who changed the cursor's line, and the bar of a search, as drawn last.
+    note_area: Rect,
+    bar_area: Rect,
     /// Problems from the language server, sorted by position.
     diags: Arc<Vec<Diagnostic>>,
     /// What language servers offer and say.
     assist: assist::Assist,
 }
 
+/// In larger texts only plain words are looked up.
+const NAMED: usize = 1024 * 1024;
 /// Width of the blame column, including a space.
 const BLAME_W: u16 = 23;
 
@@ -150,6 +155,8 @@ impl EditorPane {
             marks: None,
             blame: None,
             blame_on: false,
+            note_area: Rect::default(),
+            bar_area: Rect::default(),
             diags: Arc::default(),
             assist: assist::Assist::default(),
         }
@@ -232,11 +239,24 @@ impl EditorPane {
         {
             return self.bar_click(button);
         }
+        let at = (mouse.x, mouse.y).into();
+        if mouse.kind == MouseKind::Down(MouseButton::Left) {
+            if self.bar_area.contains(at) {
+                if let Some(p) = self.ed.prompt.as_mut() {
+                    p.aside = false;
+                }
+                return PaneOutcome::Consumed;
+            }
+            // Where one clicks, there the keys go.
+            self.ed.leave_prompt();
+            if self.note_area.contains(at) {
+                return self.command(PaneCommand::LineStory);
+            }
+        }
         let Some(doc) = self.doc.clone() else {
             return PaneOutcome::Ignored;
         };
         let doc = doc.borrow();
-        let at = (mouse.x, mouse.y).into();
         let t = self.text_area;
         match mouse.kind {
             MouseKind::ScrollUp | MouseKind::ScrollDown if mouse.mods.shift => {
@@ -421,7 +441,16 @@ impl EditorPane {
             BarButton::ListAll => Key::new(KeyCode::Enter, Mods::ALT),
             BarButton::Close => Key::plain(KeyCode::Esc),
         };
-        self.handle_key(key)
+        // The keyboard stays where it is, but the button is the bar's.
+        let aside = self.ed.prompt.as_ref().is_some_and(|p| p.aside);
+        if let Some(p) = self.ed.prompt.as_mut() {
+            p.aside = false;
+        }
+        let out = self.handle_key(key);
+        if let Some(p) = self.ed.prompt.as_mut() {
+            p.aside = aside;
+        }
+        out
     }
 
     fn render_prompt(&mut self, area: Rect, buf: &mut Buffer, ctx: &RenderCtx<'_>, doc: &Document) {
@@ -528,7 +557,8 @@ impl EditorPane {
             Line::from(span).render(r, buf);
         }
         self.bar_buttons = buttons;
-        if ctx.focused {
+        self.bar_area = area;
+        if ctx.focused && !p.aside {
             let x = (area.x as usize + cursor_after).min(area.right().saturating_sub(1) as usize);
             self.cursor = Some(Position::new(x as u16, area.y));
         }
@@ -637,29 +667,15 @@ impl EditorPane {
                 .find(|m| m.start == from && (m.end == to || from == to))
                 .cloned()
         };
-        // Other uses of the name under the cursor (when not searching or selecting).
-        let occurrences =
-            if matches.is_empty() && self.ed.selection.ranges().iter().all(|r| r.is_empty()) {
-                self.ed
-                    .word_under_cursor(doc)
-                    .filter(|w| w.chars().any(|c| !c.is_ascii_digit()))
-                    .and_then(|w| {
-                        hefest_editor::search::Search::new(
-                            &w,
-                            hefest_editor::search::SearchOptions {
-                                regex: false,
-                                case_sensitive: Some(true),
-                                whole_word: true,
-                            },
-                        )
-                        .ok()
-                    })
-                    .map(|s| s.find_in(rope, start_byte..end_byte))
-                    .filter(|o| o.len() > 1)
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+        // Other uses of the selected word, or of the name under the cursor.
+        let occurrences = if matches.is_empty() {
+            self.ed.occurrences(doc, start_byte..end_byte)
+        } else {
+            Vec::new()
+        };
+        let occurrences = Some(occurrences)
+            .filter(|o| o.len() > 1)
+            .unwrap_or_default();
         let selections: Vec<(usize, usize)> = if self.ed.vim.as_ref().is_some_and(|v| v.is_visual())
         {
             hefest_editor::vim::visual_ranges(&self.ed, doc)
@@ -682,6 +698,8 @@ impl EditorPane {
         self.cursor = None;
         let diags = self.diags.clone();
         let inline = ctx.state.config.lsp.inline_messages;
+        let blamed = ctx.state.config.editor.blame;
+        self.note_area = Rect::default();
 
         for row in 0..h {
             let y = area.y + row as u16;
@@ -862,6 +880,23 @@ impl EditorPane {
                     );
                 }
             }
+            // Who changed the cursor's line, where nothing is wrong with it.
+            let told = inline && worst.is_some_and(|w| w.severity < Severity::Hint);
+            if blamed
+                && !told
+                && ctx.focused
+                && ci >= content_len
+                && line_idx == cursor_line
+                && let Some(b) = self.blame.as_ref().and_then(|b| b.get(line_idx))
+            {
+                let from = col.max(scroll_col) + 4;
+                if from + 12 < right {
+                    let x = text_x + (from - scroll_col) as u16;
+                    let note = b.note(crate::panes::git::now());
+                    let (end, _) = buf.set_stringn(x, y, note, right - from, t.dimmed());
+                    self.note_area = Rect::new(x, y, end - x, 1);
+                }
+            }
             // Cursor (or selection) at end of line.
             let eol = line_char + content_len;
             if col >= scroll_col && col < right {
@@ -943,6 +978,7 @@ impl Pane for EditorPane {
             }
         } else {
             self.bar_buttons.clear();
+            self.bar_area = Rect::default();
         }
     }
 
@@ -1001,6 +1037,17 @@ impl Pane for EditorPane {
         } else {
             self.ed.search_seed(&doc)
         }
+    }
+
+    fn name_here(&self) -> Option<String> {
+        let doc = self.doc.as_ref()?.borrow();
+        let at = self.ed.primary().head;
+        let path = doc.path.as_ref();
+        let named = path.filter(|_| doc.text().len_bytes() <= NAMED);
+        let named =
+            named.and_then(|p| hefest_editor::markup::name_at(p, &doc.text().to_string(), at));
+        let word = || self.ed.word_under_cursor(&doc);
+        named.map(|n| n.0).or_else(word)
     }
 
     fn handle_paste(&mut self, text: &str) -> PaneOutcome {
@@ -1087,6 +1134,11 @@ impl Pane for EditorPane {
                 self.blame = blame;
                 PaneOutcome::Consumed
             }
+            PaneMsg::Story { at, said } => {
+                self.assist.close();
+                self.show(at..at, None, true, said);
+                PaneOutcome::Consumed
+            }
             PaneMsg::LoadFailed { path, error } => {
                 self.doc = None;
                 self.error = Some(format!("Cannot open {}: {error}", path.display()));
@@ -1139,6 +1191,23 @@ impl Pane for EditorPane {
             | PaneCommand::ListNotes
             | PaneCommand::SearchPast => {
                 return PaneOutcome::Ignored;
+            }
+            PaneCommand::LineStory => {
+                let (line, _) = self.ed.cursor_line_col(&doc);
+                let by = self.blame.as_ref().and_then(|b| b.get(line)).cloned();
+                return match (by, &doc.path) {
+                    (Some(line), Some(path)) => {
+                        PaneOutcome::Request(Request::Git(GitRequest::Story {
+                            path: path.clone(),
+                            line,
+                            at: self.ed.primary().head,
+                        }))
+                    }
+                    _ => PaneOutcome::Action(Action::SetStatus {
+                        text: "Git knows nothing about this line yet".into(),
+                        level: hefest_tui_state::StatusLevel::Info,
+                    }),
+                };
             }
             PaneCommand::Blame => {
                 self.blame_on = !self.blame_on;

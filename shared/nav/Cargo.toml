@@ -1,0 +1,19 @@
+[package]
+name = "hefest-nav"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Hefest navigation: where the names in code and in pages are defined, found without a language server"
+
+[dependencies]
+hefest-core.workspace = true
+hefest-editor.workspace = true
+hefest-fs.workspace = true
+hefest-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

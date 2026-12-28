@@ -2,6 +2,7 @@
 //! (events), and knows nothing of the window it is in.
 
 pub mod assist;
+pub mod blame;
 pub mod diff;
 pub mod editor;
 pub mod log;

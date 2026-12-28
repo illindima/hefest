@@ -300,7 +300,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .font_family(t.size.mono)
-                    .text_size(px(t.size.small))
+                    .text_size(px(t.size.quote))
                     .child(hit_text(hit, t, FAR)),
             )
             .child(
@@ -497,7 +497,7 @@ impl Workspace {
                     return Vec::new();
                 };
                 range
-                    .map(|i| preview_row(s, &p.preview, i, this.theme.size.small, this.theme))
+                    .map(|i| preview_row(s, &p.preview, i, this.theme.size.quote, this.theme))
                     .collect()
             }),
         )
@@ -505,7 +505,7 @@ impl Workspace {
         .flex_1()
         .bg(t.plate)
         .font_family(t.size.mono)
-        .text_size(px(t.size.small));
+        .text_size(px(t.size.quote));
         let mut hints = vec![
             ("↩", "open"),
             ("⌘↩", "open in a tab"),
@@ -529,7 +529,7 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .w(px(search_width(window)))
-            .when(!blank, |d| d.h(px((h - 120.).min(820.))))
+            .when(!blank, |d| d.h(px((h - 120.).min(900.))))
             .child(head)
             .child(query)
             .when(!blank, |d| {
@@ -599,10 +599,26 @@ pub fn preview_row(s: &Search, p: &Preview, i: usize, size: f32, t: Theme) -> An
         }
         None => (usize::MAX, 0),
     };
-    let (Some(line), Some((_, hits))) = (p.lines.get(i), s.found.get(f)) else {
-        return div().h(px(t.size.code_row)).into_any_element();
+    let none = Vec::new();
+    let hits = s.found.get(f).map_or(&none, |f| &f.1);
+    let here = hits.get(h).is_some_and(|h| h.line == i + 1);
+    preview_line(p, i, hits.iter(), here, size, t)
+}
+
+/// A line of a file with the hits in it marked. `here`: it is the one looked at.
+pub fn preview_line<'a>(
+    p: &Preview,
+    i: usize,
+    hits: impl Iterator<Item = &'a Hit>,
+    here: bool,
+    size: f32,
+    t: Theme,
+) -> AnyElement {
+    let row = (size * 1.54).round();
+    let Some(line) = p.lines.get(i) else {
+        return div().h(px(row)).into_any_element();
     };
-    let of_line = hits.iter().filter(|h| h.line == i + 1);
+    let of_line = hits.filter(|h| h.line == i + 1);
     // A hit's text begins after the indent.
     let marks = of_line.flat_map(|h| h.ranges.iter()).filter_map(|r| {
         let (from, to) = (r.start + line.indent.1, r.end + line.indent.1);
@@ -615,12 +631,11 @@ pub fn preview_row(s: &Search, p: &Preview, i: usize, size: f32, t: Theme) -> An
             },
         ))
     });
-    let here = hits.get(h).is_some_and(|h| h.line == i + 1);
     let styles: Vec<_> = combine_highlights(flat(line, t), marks).collect();
     div()
         .flex()
         .items_center()
-        .h(px(t.size.code_row))
+        .h(px(row))
         .w_full()
         // Here, not at the list: it is measured by itself.
         .font_family(t.size.mono)

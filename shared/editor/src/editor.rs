@@ -79,6 +79,9 @@ pub struct Prompt {
     pub error: Option<String>,
     /// Vim-style `/` search: Enter keeps the match and closes.
     pub vim_style: bool,
+    /// It has fields of its own beside the text (in the app): keys go to the text, and what is
+    /// typed there comes through [`Editor::look_for`].
+    pub aside: bool,
     /// Cursor position when the prompt opened; incremental search starts here.
     pub origin: usize,
 }
@@ -93,6 +96,7 @@ impl Prompt {
             opts: SearchOptions::default(),
             error: None,
             vim_style: false,
+            aside: false,
             origin: 0,
         }
     }
@@ -611,6 +615,50 @@ impl Editor {
         Some("All occurrences selected".to_string())
     }
 
+    /// Where else the selected word or text stands, or without a selection the name under the
+    /// cursor. In bytes; empty if this is the only place.
+    pub fn occurrences(
+        &self,
+        doc: &Document,
+        inside: std::ops::Range<usize>,
+    ) -> Vec<std::ops::Range<usize>> {
+        let Some((text, whole_word)) = self.sought(doc) else {
+            return Vec::new();
+        };
+        let options = crate::search::SearchOptions {
+            regex: false,
+            case_sensitive: Some(true),
+            whole_word,
+        };
+        let found = crate::search::Search::new(&text, options);
+        found.map_or(vec![], |s| s.find_in(doc.text(), inside))
+    }
+
+    /// The text whose [`Editor::occurrences`] are shown, and whether it is a whole word.
+    pub fn sought(&self, doc: &Document) -> Option<(String, bool)> {
+        let ranges = self.selection.ranges();
+        if ranges.iter().all(Range::is_empty) {
+            let word = self.word_under_cursor(doc)?;
+            let name = word.chars().any(|c| !c.is_ascii_digit());
+            return name.then_some((word, true));
+        }
+        let [r] = ranges else {
+            return None;
+        };
+        let rope = doc.text();
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let (from, to) = (r.from(), r.to().min(rope.len_chars()));
+        let one_line = rope.char_to_line(from) == rope.char_to_line(to);
+        if !one_line || to - from > 200 {
+            return None;
+        }
+        let text = rope.slice(from..to).to_string();
+        let edge = |at: Option<usize>| at.and_then(|i| rope.get_char(i)).is_none_or(|c| !part(c));
+        let word = text.chars().all(part) && edge(from.checked_sub(1)) && edge(Some(to));
+        // A letter or a sign alone says little.
+        (word || text.trim().chars().count() > 1).then_some((text, word))
+    }
+
     /// Adds a cursor on the line above/below the primary one, at the same column.
     pub fn add_cursor_vertical(&mut self, doc: &Document, down: bool) {
         let rope = doc.text();
@@ -793,6 +841,9 @@ impl Editor {
 
     pub fn open_prompt(&mut self, doc: &Document, kind: PromptKind) {
         let mut prompt = Prompt::new(kind);
+        if let Some(before) = self.prompt.take().filter(|p| p.aside) {
+            prompt.replacement = before.replacement;
+        }
         prompt.origin = self.primary().from();
         if matches!(kind, PromptKind::Find | PromptKind::Replace) {
             let p = self.primary();
@@ -805,6 +856,101 @@ impl Editor {
             }
         }
         self.prompt = Some(prompt);
+    }
+
+    /// Whether keys belong to a prompt, not to the text.
+    pub fn asks(&self) -> bool {
+        self.prompt.as_ref().is_some_and(|p| !p.aside)
+    }
+
+    /// The keys go to the text again. A search stays beside it, all else is put away.
+    pub fn leave_prompt(&mut self) {
+        let Some(p) = self.prompt.as_mut() else {
+            return;
+        };
+        let search = matches!(p.kind, PromptKind::Find | PromptKind::Replace) && !p.vim_style;
+        if search && !p.query.is_empty() {
+            p.aside = true;
+            self.last_search = Some((p.query.clone(), p.opts));
+        } else {
+            self.prompt = None;
+        }
+    }
+
+    /// Opens the search beside the text, or begins it anew with what is selected.
+    pub fn open_find(&mut self, doc: &Document, replace: bool) {
+        let before = self.prompt.take().filter(|p| p.aside);
+        let kind = if replace {
+            PromptKind::Replace
+        } else {
+            PromptKind::Find
+        };
+        self.open_prompt(doc, kind);
+        let Some(p) = self.prompt.as_mut() else {
+            return;
+        };
+        p.aside = true;
+        if let Some(before) = before {
+            if p.query.is_empty() {
+                p.query = before.query;
+            }
+            (p.replacement, p.opts) = (before.replacement, before.opts);
+        }
+        self.look_again(doc, false);
+    }
+
+    /// The search beside the text looks for something else now.
+    pub fn look_for(&mut self, doc: &Document, query: &str) {
+        if let Some(p) = self.prompt.as_mut() {
+            p.query = query.to_string();
+            self.look_again(doc, true);
+        }
+    }
+
+    /// The query or its options changed. `go`: to the first match, too.
+    fn look_again(&mut self, doc: &Document, go: bool) {
+        let Some(p) = self.prompt.as_mut() else {
+            return;
+        };
+        p.error = match Search::new(&p.query, p.opts) {
+            Err(e) if !p.query.is_empty() => Some(e),
+            _ => None,
+        };
+        self.last_search = Some((p.query.clone(), p.opts)).filter(|s| !s.0.is_empty());
+        if go {
+            self.incremental_search(doc);
+        }
+    }
+
+    /// Changes how the search beside the text looks: `c`ase, `w`hole words, `r`egular
+    /// expression.
+    pub fn turn_find(&mut self, doc: &Document, option: char) {
+        let Some(p) = self.prompt.as_mut() else {
+            return;
+        };
+        match option {
+            'c' => p.opts.case_sensitive = (p.opts.case_sensitive != Some(true)).then_some(true),
+            'w' => p.opts.whole_word = !p.opts.whole_word,
+            _ => p.opts.regex = !p.opts.regex,
+        }
+        self.look_again(doc, true);
+    }
+
+    /// The search beside the text, for a list of all its matches.
+    pub fn find_request(&self, doc: &Document) -> Option<FindRequest> {
+        let p = self.prompt.as_ref().filter(|p| !p.query.is_empty())?;
+        Some(find_request(p, FindScope::File(doc.path.clone()?)))
+    }
+
+    /// Goes on to the next match, or back, also from where the cursor was moved to.
+    pub fn find_step(&mut self, doc: &Document, forward: bool) -> bool {
+        self.sync(doc);
+        let found = self.search_step(doc, forward);
+        let at = self.primary().from();
+        if let Some(p) = self.prompt.as_mut() {
+            p.origin = at;
+        }
+        found
     }
 
     /// Vim normal mode: the cursor sits on a char and search moves a point, not a range.
@@ -1129,9 +1275,19 @@ impl Editor {
         clipboard: &mut dyn Clipboard,
     ) -> Outcome {
         self.sync(doc);
-        let out = if key.mods.cmd {
+        let beside = self.prompt.as_ref().is_some_and(|p| p.aside);
+        let nothing = self.vim.is_none()
+            && self.selection.ranges().len() == 1
+            && key == Key::plain(KeyCode::Esc);
+        let out = if beside && nothing {
+            self.prompt = None;
+            Outcome::Consumed
+        } else if key.code == KeyCode::F(3) && !self.asks() && self.active_search().is_some() {
+            self.find_step(doc, !key.mods.shift);
+            Outcome::Consumed
+        } else if key.mods.cmd {
             self.cmd_key(doc, key, clipboard)
-        } else if self.prompt.is_some() {
+        } else if self.asks() {
             self.prompt_key(doc, key)
         } else if self.vim.is_some() {
             crate::vim::handle_key(self, doc, key, clipboard)
@@ -1185,7 +1341,7 @@ impl Editor {
                         ..key.mods
                     },
                 );
-                if self.prompt.is_some() {
+                if self.asks() {
                     return self.prompt_key(doc, as_ctrl);
                 }
                 self.default_key(doc, as_ctrl, clipboard)
@@ -1204,7 +1360,7 @@ impl Editor {
 
     pub fn handle_paste(&mut self, doc: &mut Document, text: &str) {
         self.sync(doc);
-        if let Some(p) = self.prompt.as_mut() {
+        if let Some(p) = self.prompt.as_mut().filter(|p| !p.aside) {
             let line = text.lines().next().unwrap_or("");
             if p.in_replacement {
                 p.replacement.push_str(line);
@@ -1475,6 +1631,90 @@ mod tests {
     use super::*;
     use crate::document::DocId;
     use hefest_core::Mods;
+
+    #[test]
+    fn the_search_beside_the_text_leaves_the_keys_to_it() {
+        let mut d = doc("one two\nOne two\none\n");
+        let mut ed = Editor::new(false);
+        ed.open_find(&d, false);
+        ed.look_for(&d, "one");
+        assert_eq!((ed.primary().from(), ed.primary().to()), (0, 3));
+        assert!(ed.find_step(&d, true));
+        assert_eq!(ed.primary().from(), 8);
+        // From here on, not from where it was opened.
+        ed.look_for(&d, "two");
+        assert_eq!(ed.primary().from(), 12);
+        // The text is typed in, while the search stays.
+        keys(&mut ed, &mut d, "right x");
+        assert_eq!(d.text().to_string(), "one two\nOne twox\none\n");
+        assert!(ed.prompt.is_some());
+        // Opened again with what is selected, and as it was set.
+        ed.turn_find(&d, 'c');
+        ed.selection = Selection::single(Range::new(8, 11));
+        ed.open_find(&d, true);
+        let p = ed.prompt.as_ref().unwrap();
+        assert_eq!(
+            (p.query.as_str(), p.opts.case_sensitive),
+            ("One", Some(true))
+        );
+        ed.look_for(&d, "[");
+        ed.turn_find(&d, 'r');
+        assert!(ed.prompt.as_ref().unwrap().error.is_some());
+    }
+
+    #[test]
+    fn a_click_in_the_text_takes_the_keys_from_the_search() {
+        let mut d = doc("one two\none two\n");
+        let mut ed = Editor::new(false);
+        keys(&mut ed, &mut d, "ctrl+f t w o");
+        ed.leave_prompt();
+        keys(&mut ed, &mut d, "right x");
+        assert_eq!(d.text().to_string(), "one twox\none two\n");
+        keys(&mut ed, &mut d, "f3");
+        assert_eq!(ed.primary().from(), 13);
+        // Back to it, with what was looked for; then away for good.
+        keys(&mut ed, &mut d, "ctrl+f");
+        assert!(ed.asks());
+        assert_eq!(ed.prompt.as_ref().unwrap().query, "two");
+        ed.leave_prompt();
+        keys(&mut ed, &mut d, "esc");
+        assert!(ed.prompt.is_none());
+        // It is known still.
+        keys(&mut ed, &mut d, "shift+f3");
+        assert_eq!(ed.primary().from(), 4);
+        keys(&mut ed, &mut d, "ctrl+l");
+        ed.leave_prompt();
+        assert!(ed.prompt.is_none());
+    }
+
+    #[test]
+    fn a_selected_word_is_found_everywhere() {
+        let d = doc("item items item\nItem = 12 12 item()\n");
+        let mut ed = Editor::new(false);
+        let all = |ed: &Editor| ed.occurrences(&d, 0..d.text().len_bytes());
+        // On the name, and with it selected by a double click.
+        assert_eq!(all(&ed), [0..4, 11..15, 29..33]);
+        for (pos, clicks) in [(12, 1), (12, 2)] {
+            let press = crate::MouseAction::Press {
+                pos,
+                clicks,
+                extend: false,
+                add: false,
+            };
+            ed.mouse(&d, press);
+            ed.mouse(&d, crate::MouseAction::Release);
+            assert_eq!(all(&ed), [0..4, 11..15, 29..33]);
+        }
+        // A part of a word is found in words; a number only when it is selected.
+        ed.selection = Selection::single(Range::new(0, 3));
+        assert_eq!(all(&ed), [0..3, 5..8, 11..14, 29..32]);
+        ed.selection = Selection::point(24);
+        assert!(all(&ed).is_empty());
+        ed.selection = Selection::single(Range::new(0, 1));
+        assert!(all(&ed).is_empty(), "one letter");
+        ed.selection = Selection::single(Range::new(0, 20));
+        assert!(all(&ed).is_empty(), "two lines");
+    }
 
     #[test]
     fn a_second_view_stays_with_its_text_while_the_first_edits() {

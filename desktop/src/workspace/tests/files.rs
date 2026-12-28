@@ -202,6 +202,105 @@ fn the_wheel_zooms_where_the_pointer_is(cx: &mut TestAppContext) {
     });
 }
 
+/// The wheel sideways, as a trackpad has it: with a little up and down.
+fn across(at: Point<Pixels>, by: f32, cx: &mut VisualTestContext) {
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(by), px(-1.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn long_lines_scroll_sideways_and_have_a_bar(cx: &mut TestAppContext) {
+    let (view, _) = edited("sideways", cx);
+    let mut cx = window(cx);
+    let editor = view.read_with(&cx, |w, _| w.editor().unwrap().clone());
+    let bar = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.thumb_across());
+    let left = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.across());
+    assert_eq!(bar(&mut cx), None, "nothing is longer than the pane");
+    let text = format!("{}end\n", "word ".repeat(100)) + &"short\n".repeat(100);
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    cx.simulate_keystrokes("cmd-v");
+    editor.update(&mut cx, |e, cx| {
+        e.go(50, 0, cx);
+    });
+    cx.run_until_parked();
+    // Also while the long line is out of sight.
+    let thumb = bar(&mut cx).unwrap();
+    assert_eq!(left(&mut cx), 0.);
+    let at = editor.read_with(&cx, |e, _| e.middle());
+    let line = editor.read_with(&cx, |e, _| e.line_at(at));
+    across(at, -60., &mut cx);
+    assert_eq!(left(&mut cx), 60.);
+    assert_eq!(editor.read_with(&cx, |e, _| e.line_at(at)), line);
+    // No further than the text goes, and back.
+    across(at, -90_000., &mut cx);
+    let most = left(&mut cx);
+    let end = bar(&mut cx).unwrap();
+    let edge = editor.read_with(&cx, |e, _| e.text_bounds().right());
+    assert!((end.right() - edge).abs() < px(1.));
+    // The bar can be dragged, also when the pointer leaves it.
+    drag_slowly(
+        end.center(),
+        thumb.center() + point(px(0.), px(-90.)),
+        &mut cx,
+    );
+    assert!(left(&mut cx) < most / 50., "{}", left(&mut cx));
+    let cursor = editor.read_with(&cx, |e, _| e.place().0);
+    assert_eq!(cursor, 50, "the text was not clicked");
+    // Without the long line there is nothing to scroll.
+    across(at, -90_000., &mut cx);
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!((left(&mut cx), bar(&mut cx)), (0., None));
+}
+
+#[gpui::test]
+fn a_diff_scrolls_sideways(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [_, api, _] = repos(dir.path());
+    let long = format!("fn of_api() {{ {} }}\n", "word(); ".repeat(100));
+    std::fs::write(api.join("a.rs"), long).unwrap();
+    let view = opened(dir.path(), &api, cx);
+    let cx = &mut window(cx);
+    view.update_in(cx, |w, window, cx| {
+        let target = hefest_core::DiffTarget::File {
+            path: "a.rs".into(),
+            staged: false,
+        };
+        w.open_diff(target, window, cx);
+    });
+    let moved = |w: &Workspace, cx: &App| match w.current() {
+        Some(Item::Diff(d)) => d.read(cx).across(),
+        _ => (0., 0.),
+    };
+    wait_for(&view, "the diff", cx, &|w, cx| moved(w, cx).1 > 0.);
+    cx.run_until_parked();
+    let bar = cx.debug_bounds("diff-across").unwrap();
+    let left = |cx: &mut VisualTestContext| view.read_with(cx, |w, cx| moved(w, cx));
+    let at = bar.center() - point(px(0.), px(60.));
+    across(at, -60., cx);
+    assert_eq!(left(cx).0, 60.);
+    across(at, -90_000., cx);
+    let (end, most) = left(cx);
+    assert!((end - most).abs() <= 1.);
+    let from = point(bar.right() - px(6.), bar.center().y);
+    drag_slowly(from, point(bar.left(), bar.center().y - px(40.)), cx);
+    assert_eq!(left(cx).0, 0.);
+    // A press beside the thumb brings it there; the keys move it, too.
+    cx.simulate_click(bar.center(), Modifiers::none());
+    let middle = left(cx).0;
+    assert!(
+        middle > most / 4. && middle < most * 0.75,
+        "{middle} of {most}"
+    );
+    cx.simulate_keystrokes("left");
+    assert!(left(cx).0 < middle);
+}
+
 #[gpui::test]
 fn a_file_in_two_panes_is_one_document(cx: &mut TestAppContext) {
     let (view, file) = edited("twins", cx);

@@ -13,11 +13,23 @@ impl EditorView {
         let total = rope.len_lines();
         let digits = total.to_string().len().max(3);
         let blame = self.blame.clone();
-        let who = blame.as_ref().map_or(0, |_| WHO + 3);
-        let gutter = (who + digits + 3) as f32 * self.cell;
+        let column = blame.as_ref().filter(|_| self.who);
+        let who = column.map_or(0, |_| WHO + 3);
+        let gutter = (who + digits + 3) as f32;
+        let version = self.doc().version();
+        if self.widest.is_none_or(|w| w.0 != version) {
+            let cells = hefest_editor::graphemes::widest(rope.chunks(), self.doc().tab_width);
+            self.widest = Some((version, cells.min(MAX_LINE_CHARS)));
+        }
+        let mut bounds = bounds;
+        let room = f32::from(bounds.size.width) - gutter * self.cell - BAR;
+        if self.all_across() > room {
+            // The scroll bar has a place of its own: it hides no line.
+            bounds.size.height = (bounds.size.height - px(BAR)).max(px(0.));
+        }
         self.bounds = bounds;
         self.text = Bounds::from_corners(
-            point(bounds.left() + px(gutter), bounds.top()),
+            point(bounds.left() + px(gutter * self.cell), bounds.top()),
             point(bounds.right() - px(BAR), bounds.bottom()),
         );
         self.ed.view_height = (f32::from(bounds.size.height) / self.theme.size.code_row) as usize;
@@ -30,6 +42,7 @@ impl EditorView {
         }
         // The window may have grown, or the file shrunk.
         self.scroll_to(self.scroll_px());
+        self.scroll_across(self.scroll_x);
 
         let rope = self.rope();
         let first = self.ed.scroll_line.min(total - 1);
@@ -41,16 +54,25 @@ impl EditorView {
             .as_ref()
             .map(|s| s.highlight(&rope, shown.clone()))
             .unwrap_or_default();
-        let found: Vec<Range<usize>> = self
-            .ed
-            .active_search()
-            .map(|s| s.find_in(&rope, shown))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| rope.byte_to_char(r.start)..rope.byte_to_char(r.end))
-            .collect();
+        let kind = self.ed.prompt.as_ref().map(|p| p.kind);
+        let finding = matches!(kind, Some(PromptKind::Find | PromptKind::Replace))
+            || self.ed.vim.is_some() && self.ed.last_search.is_some();
+        let chars = |all: Vec<Range<usize>>| -> Vec<Range<usize>> {
+            let one = |r: Range<usize>| rope.byte_to_char(r.start)..rope.byte_to_char(r.end);
+            all.into_iter().map(one).collect()
+        };
+        let search = self.ed.active_search().filter(|_| finding);
+        let found = chars(search.map_or(vec![], |s| s.find_in(&rope, shown.clone())));
+        // The other places of the selected word, or of the name at the cursor.
+        let same = match found.is_empty() {
+            true => chars(self.ed.occurrences(&self.doc(), shown)),
+            false => Vec::new(),
+        };
+        self.find_same(finding);
+        self.notes.clear();
 
         let mut frame = Frame {
+            bounds,
             text: self.text,
             behind: Vec::new(),
             lines: Vec::new(),
@@ -58,7 +80,10 @@ impl EditorView {
             carets: Vec::new(),
             bars: Vec::new(),
             waves: Vec::new(),
+            links: Vec::new(),
+            ruler: Vec::new(),
             thumb: None,
+            across: self.thumb_across(),
         };
         let (cursor_line, _) = self.ed.cursor_line_col(&self.file.borrow());
         let ranges = self.ed.selection.ranges();
@@ -120,6 +145,9 @@ impl EditorView {
             for r in &found {
                 mark(r.start, r.end, t.found);
             }
+            for r in &same {
+                mark(r.start, r.end, t.dim.opacity(0.22));
+            }
             for r in ranges {
                 mark(r.from(), r.to(), t.selection);
             }
@@ -131,6 +159,16 @@ impl EditorView {
                         size(px(2.), px(self.theme.size.code_row - 2.)),
                     ));
                 }
+            }
+            if let Some(link) = &self.link
+                && link.start >= line.first_char
+                && link.end <= end
+            {
+                let x = |at: usize| line.x(at - line.first_char);
+                frame.links.push((
+                    point(left + x(link.start), y + px(self.theme.size.code_row - 4.)),
+                    x(link.end) - x(link.start),
+                ));
             }
             let mut worst = None;
             for d in self.problems.iter().filter(|d| d.on_line(index)) {
@@ -153,10 +191,14 @@ impl EditorView {
                 ));
             }
             if index == cursor_line
-                && let Some((note, color)) = self.note(index, &t)
+                && let Some((note, color, wrong)) = self.note(index, &t)
             {
                 let note = plain_line(note.into(), &mono, t.size.code, color, window);
                 let x = left + line.shaped.width() + px(3. * self.cell);
+                if !wrong {
+                    let size = size(note.width(), px(self.theme.size.code_row));
+                    self.notes.push((Bounds::new(point(x, y), size), index));
+                }
                 frame.lines.push((point(x, y), note));
             }
             let number: SharedString = (index + 1).to_string().into();
@@ -170,9 +212,9 @@ impl EditorView {
                 point(self.text.left() - px(1.8 * self.cell) - number.width(), y),
                 number,
             ));
-            let by = blame.as_ref().and_then(|b| b.get(index));
+            let by = column.and_then(|b| b.get(index));
             // Once for lines that came together.
-            let above = blame.as_ref().and_then(|b| b.get(index.checked_sub(1)?));
+            let above = column.and_then(|b| b.get(index.checked_sub(1)?));
             if let Some(b) = by
                 && (index == first || above.is_none_or(|a| a.short != b.short))
             {
@@ -180,36 +222,84 @@ impl EditorView {
                 let x = bounds.left() + px(1.5 * self.cell);
                 frame.numbers.push((point(x, y), who));
             }
+            if column.is_some() {
+                let size = size(px(WHO as f32 * self.cell), px(self.theme.size.code_row));
+                let at = point(bounds.left() + px(1.5 * self.cell), y);
+                self.notes.push((Bounds::new(at, size), index));
+            }
             frame.lines.push((point(left, y), line.shaped.clone()));
             lines.push(line);
         }
         self.lines = lines;
+        if let Some(same) = self.same.as_ref().filter(|s| s.lines.len() > 1) {
+            // As the scroll bar stands for the whole text.
+            let high = f32::from(bounds.size.height);
+            let all = (total as f32 * self.theme.size.code_row).max(high);
+            let mut last = f32::MIN;
+            for line in &same.lines {
+                let y = (*line as f32 * self.theme.size.code_row / all * high).round();
+                if y - last >= 3. {
+                    frame.ruler.push(bounds.top() + px(y));
+                    last = y;
+                }
+            }
+        }
         frame.thumb = self.thumb();
         frame
     }
 
-    /// Beside the cursor's line: what is wrong with it, or who wrote it.
-    fn note(&self, line: usize, t: &Theme) -> Option<(String, Hsla)> {
-        if let Some(d) = self.problem_here() {
-            let text = hefest_brain::one_line(&d.full(), 160);
-            return Some((text, t.severity(d.severity).opacity(0.8)));
-        }
-        let b = self.blame.as_ref()?.get(line)?;
-        let text = if b.uncommitted {
-            "Not committed yet".to_string()
-        } else {
-            let now = hefest_sys::now();
-            let when = ago(u64::try_from(b.time).unwrap_or(0), now);
-            format!("{}, {when} ago: {}", b.author, b.summary)
+    /// Looks through the whole text for what is marked beside the scroll bar, once.
+    fn find_same(&mut self, finding: bool) {
+        let rope = self.rope();
+        let version = self.doc().version();
+        let sought = match &self.ed.prompt {
+            _ if rope.len_bytes() > NAMED => None,
+            Some(p) if finding => Some(format!("{} {:?}", p.query, p.opts)),
+            _ => self
+                .ed
+                .sought(&self.doc())
+                .map(|(text, word)| format!("{text} {word}")),
         };
-        Some((hefest_brain::one_line(&text, 160), t.faint))
+        let Some(text) = sought else {
+            self.same = None;
+            return;
+        };
+        let known = self.same.as_ref();
+        if known.is_some_and(|s| s.version == version && s.text == text) {
+            return;
+        }
+        let whole = 0..rope.len_bytes();
+        let found = match self.ed.active_search().filter(|_| finding) {
+            Some(search) => search.find_in(&rope, whole),
+            None => self.ed.occurrences(&self.doc(), whole),
+        };
+        let lines = found.iter().map(|r| rope.byte_to_line(r.start)).collect();
+        self.same = Some(Same {
+            version,
+            text,
+            lines,
+        });
     }
 
-    /// The find and go-to-line fields.
+    /// Beside the cursor's line: what is wrong with it (`true`), or who wrote it.
+    fn note(&self, line: usize, t: &Theme) -> Option<(String, Hsla, bool)> {
+        if let Some(d) = self.problem_here() {
+            let text = hefest_brain::one_line(&d.full(), 160);
+            return Some((text, t.severity(d.severity).opacity(0.8), true));
+        }
+        if !self.inline && !self.who {
+            return None;
+        }
+        let b = self.blame.as_ref()?.get(line)?;
+        let text = b.note(hefest_sys::now());
+        Some((hefest_brain::one_line(&text, 160), t.faint, false))
+    }
+
+    /// A line's number, a command, or what vim looks for.
     fn prompt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let p = self.ed.prompt.as_ref()?;
+        let p = self.ed.prompt.as_ref().filter(|p| !p.aside)?;
         let t = self.theme;
-        let field = |text: &str, empty: &'static str, active: bool| {
+        let field = |text: &str, empty: &'static str| {
             div()
                 .flex()
                 .items_center()
@@ -221,16 +311,14 @@ impl EditorView {
                 .rounded_md()
                 .bg(t.plate)
                 .border_1()
-                .border_color(if active { t.ember } else { t.line })
+                .border_color(t.steel)
                 .overflow_hidden()
                 .map(|d| {
                     if text.is_empty() {
-                        d.text_color(t.faint)
-                            .when(active, |d| d.child(caret(t.ember)))
-                            .child(empty)
+                        d.text_color(t.faint).child(caret(t.ember)).child(empty)
                     } else {
                         d.child(SharedString::from(text.to_string()))
-                            .when(active, |d| d.child(caret(t.ember)))
+                            .child(caret(t.ember))
                     }
                 })
         };
@@ -272,61 +360,15 @@ impl EditorView {
                         .shadow_lg()
                         .text_size(px(t.size.small))
                         .occlude()
-                        .child(field(&p.query, empty, !p.in_replacement))
-                        .when(p.kind == PromptKind::Replace, |d| {
-                            d.child(field(&p.replacement, "Replace with", p.in_replacement))
-                        })
-                        .when(finding, |d| {
-                            let toggle =
-                                |id: &'static str, text: &'static str, key: char, on, what| {
-                                    div()
-                                        .id(id)
-                                        .px_1()
-                                        .rounded(px(4.))
-                                        .text_color(if on { t.steel } else { t.dim })
-                                        .when(on, |d| d.bg(t.steel.opacity(0.16)))
-                                        .hover(|d| d.bg(t.hover))
-                                        .tooltip(crate::base::ui::tip(what, "", t))
-                                        .child(text)
-                                        .on_click(cx.listener(move |v, _, _, cx| {
-                                            let alt = Mods {
-                                                alt: true,
-                                                ..Mods::NONE
-                                            };
-                                            v.press(Key::new(KeyCode::Char(key), alt), cx);
-                                        }))
-                                };
-                            let o = p.opts;
-                            d.child(toggle(
-                                "case",
-                                "Aa",
-                                'c',
-                                o.case_sensitive == Some(true),
-                                "Match case",
-                            ))
-                            .child(toggle("word", "ab", 'w', o.whole_word, "Whole words"))
-                            .child(toggle(
-                                "regex",
-                                ".*",
-                                'r',
-                                o.regex,
-                                "Regular expression",
-                            ))
-                        })
+                        .child(field(&p.query, empty))
                         .children(count.map(|c| div().text_color(t.dim).min_w(px(50.)).child(c)))
-                        .when(p.kind == PromptKind::Replace, |d| {
-                            d.child(
-                                crate::base::ui::button("all", "Replace all", false, t)
-                                    .on_click(cx.listener(|v, _, _, cx| v.ctrl('a', cx))),
-                            )
-                        })
                         .children(
                             p.error
                                 .clone()
                                 .map(|e| div().text_color(t.removed).child(e)),
                         )
                         .child(
-                            crate::base::ui::tool_button("close-find", "close", t)
+                            crate::base::ui::tool_button("close-prompt", "close", t)
                                 .tooltip(crate::base::ui::tip("Close", "esc", t))
                                 .on_click(cx.listener(|v, _, _, cx| {
                                     v.press(Key::new(KeyCode::Esc, Mods::NONE), cx);
@@ -338,7 +380,7 @@ impl EditorView {
 
     /// Drags go on outside the editor, so they are watched on the whole window.
     fn listen(&self, this: &gpui::Entity<Self>, window: &mut Window) {
-        if self.grabbed.is_none() && !self.ed.is_dragging() {
+        if self.grabbed.or(self.grabbed_across).is_none() && !self.ed.is_dragging() {
             return;
         }
         let v = this.clone();
@@ -352,6 +394,7 @@ impl EditorView {
             if phase.bubble() {
                 v.update(cx, |v, cx| {
                     v.grabbed = None;
+                    v.grabbed_across = None;
                     v.ed.mouse(&v.file.borrow(), MouseAction::Release);
                     cx.notify();
                 });
@@ -473,9 +516,13 @@ pub fn shape(
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (this, that) = (cx.entity(), cx.entity());
+        if let Some(replace) = self.wants_bar.take() {
+            self.open_find(replace, window, cx);
+        }
         if !self.focus.is_focused(window) {
             self.assist.typing.close();
         }
+        let bar = self.draw_bar(window, cx);
         let t = self.theme;
         div()
             .id("editor")
@@ -485,7 +532,10 @@ impl Render for EditorView {
             .size_full()
             .bg(t.plate)
             .text_color(t.text)
-            .cursor(CursorStyle::IBeam)
+            .cursor(match self.link {
+                Some(_) => CursorStyle::PointingHand,
+                None => CursorStyle::IBeam,
+            })
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
@@ -496,8 +546,11 @@ impl Render for EditorView {
                 v.ed.select_all(&v.file.borrow());
                 cx.notify();
             }))
-            .on_action(cx.listener(Self::find))
-            .on_action(cx.listener(Self::replace))
+            .on_action(cx.listener(|v, _: &Find, window, cx| v.open_find(false, window, cx)))
+            .on_action(cx.listener(|v, _: &Replace, window, cx| v.open_find(true, window, cx)))
+            .on_action(cx.listener(|v, _: &FindNext, _, cx| v.find_step(true, cx)))
+            .on_action(cx.listener(|v, _: &FindPrevious, _, cx| v.find_step(false, cx)))
+            .on_action(cx.listener(|v, _: &LineStory, _, cx| v.tell_about_line(cx)))
             .on_action(cx.listener(|v, _: &NextProblem, _, cx| v.next_problem(true, cx)))
             .on_action(cx.listener(|v, _: &PreviousProblem, _, cx| v.next_problem(false, cx)))
             .on_action(cx.listener(Self::go_to_line))
@@ -528,9 +581,12 @@ impl Render for EditorView {
             .on_mouse_move(cx.listener(Self::on_hover))
             .on_hover(cx.listener(|v, on: &bool, _, cx| {
                 if !on {
+                    v.point_link(None, false, cx);
+                    v.point_at_note(None, cx);
                     v.point_at(None, cx);
                 }
             }))
+            .on_modifiers_changed(cx.listener(Self::on_held))
             .on_scroll(cx.listener(Self::on_wheel))
             .child(
                 canvas(
@@ -541,25 +597,24 @@ impl Render for EditorView {
                         let handler = ElementInputHandler::new(bounds, that.clone());
                         window.handle_input(&focus, handler, cx);
                         let focused = that.read(cx).focus.is_focused(window);
-                        paint(bounds, frame, &t, focused, window, cx);
+                        paint(frame, &t, focused, window, cx);
                     },
                 )
                 .size_full(),
             )
             .children(self.prompt(cx))
+            .children(bar)
             .children(self.draw_assist(window, cx))
+            .children(self.draw_story(window, cx))
     }
 }
 
-pub fn paint(
-    bounds: Bounds<Pixels>,
-    frame: Frame,
-    t: &Theme,
-    focused: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn paint(frame: Frame, t: &Theme, focused: bool, window: &mut Window, cx: &mut App) {
     let line_height = px(t.size.code_row);
+    let bounds = frame.bounds;
+    if let Some(b) = frame.across {
+        window.paint_quad(fill(b, t.thumb).corner_radii(px(3.)));
+    }
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         for (at, line) in &frame.numbers {
             let _ = line.paint(*at, line_height, TextAlign::Left, None, window, cx);
@@ -590,10 +645,25 @@ pub fn paint(
                 };
                 window.paint_underline(*at, *width, &style);
             }
+            for (at, width) in &frame.links {
+                let style = UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(t.steel),
+                    wavy: false,
+                };
+                window.paint_underline(*at, *width, &style);
+            }
             for b in &frame.carets {
                 window.paint_quad(fill(*b, if focused { t.ember } else { t.faint }));
             }
         });
+        for y in &frame.ruler {
+            let at = Bounds::new(
+                point(bounds.right() - px(BAR - 3.), *y),
+                size(px(6.), px(2.)),
+            );
+            window.paint_quad(fill(at, t.steel.opacity(0.75)));
+        }
         if let Some(b) = frame.thumb {
             window.paint_quad(fill(b, t.thumb).corner_radii(px(3.)));
         }

@@ -1,6 +1,7 @@
 //! An open file: Hefest's editor engine (cursors, undo, search, tree-sitter), drawn with GPUI.
 
 mod draw;
+mod find;
 mod mouse;
 mod typing;
 
@@ -13,9 +14,9 @@ use std::sync::Arc;
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
-    ShapedLine, SharedString, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas,
-    div, fill, font, point, prelude::*, px, size,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollEvent, ShapedLine, SharedString, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, canvas, div, fill, font, point, prelude::*, px, size,
 };
 use hefest_core::FindRequest;
 use hefest_core::model::agent::ago;
@@ -36,10 +37,13 @@ use crate::base::keys::to_key;
 use crate::base::theme::Theme;
 use crate::base::wheel::Turns;
 use crate::views::assist::Assist;
+use crate::views::blame::Told;
 
 /// Longer lines are cut on screen (the file keeps them whole).
 const MAX_LINE_CHARS: usize = 4000;
 const BAR: f32 = 12.;
+/// In larger texts only plain names are links, and nothing is marked beside the scroll bar.
+const NAMED: usize = 1024 * 1024;
 /// Characters of the column that says who wrote the lines, and when.
 const WHO: usize = 20;
 
@@ -55,6 +59,12 @@ pub enum EditorEvent {
     Find(FindRequest),
     /// ⌘-click on a name.
     Definition,
+    /// More about the commit that wrote a line.
+    Story(BlameLine),
+    /// Show a commit, by its id.
+    Commit(String),
+    /// Show who wrote each line, or stop.
+    WhoWrote,
     Menu(Point<Pixels>),
     /// What could be typed here?
     Ask(Ask),
@@ -92,6 +102,8 @@ impl Line {
 }
 
 struct Frame {
+    /// All but the scroll bar below.
+    bounds: Bounds<Pixels>,
     text: Bounds<Pixels>,
     pub behind: Vec<(Bounds<Pixels>, Hsla)>,
     lines: Vec<(Point<Pixels>, ShapedLine)>,
@@ -100,7 +112,12 @@ struct Frame {
     /// Changed lines, and squiggles under problems.
     bars: Vec<(Bounds<Pixels>, Hsla)>,
     waves: Vec<(Point<Pixels>, Pixels, Hsla)>,
+    /// What a click would go to.
+    links: Vec<(Point<Pixels>, Pixels)>,
+    /// Marks beside the scroll bar.
+    ruler: Vec<Pixels>,
     pub thumb: Option<Bounds<Pixels>>,
+    across: Option<Bounds<Pixels>>,
 }
 
 pub struct EditorView {
@@ -114,6 +131,8 @@ pub struct EditorView {
     /// How far the first visible line is scrolled out, in pixels.
     part: f32,
     scroll_x: f32,
+    /// How many cells the longest line takes, in this version of the text.
+    widest: Option<(u64, usize)>,
     turns: Turns,
     /// Where the wheel zooms, below the top edge: the line there stays there.
     zoom_at: Option<f32>,
@@ -123,16 +142,39 @@ pub struct EditorView {
     cell: f32,
     /// Dragging the scroll bar: where on the thumb it was grabbed.
     grabbed: Option<f32>,
+    /// The same for the one below.
+    grabbed_across: Option<f32>,
     saving: Rc<Cell<bool>>,
     /// Lines changed since the last commit or staging.
     pub marks: Arc<Vec<(Range<u32>, Mark)>>,
     pub problems: Arc<Vec<Diagnostic>>,
     pub blame: Option<Arc<Vec<BlameLine>>>,
+    /// It is shown for every line, and beside the cursor's.
+    pub who: bool,
+    pub inline: bool,
+    /// Where notes of who wrote a line are, by line; the one under the pointer, and what is
+    /// said about it.
+    pub notes: Vec<(Bounds<Pixels>, usize)>,
+    pub over_note: Option<(Bounds<Pixels>, usize)>,
+    pub told: Option<Told>,
+    /// The search in the file, while it is open. `wants_bar`: a key asked for it.
+    pub bar: Option<find::FindBar>,
+    wants_bar: Option<bool>,
+    /// The name under the pointer while ⌘ is held, which a click goes to.
+    link: Option<Range<usize>>,
+    same: Option<Same>,
     pub assist: Assist,
     /// Text an input method is still composing, in chars.
     composing: Option<Range<usize>>,
     /// Put the cursor's line a third down at the next drawing.
     center: bool,
+}
+
+/// The lines that have the selected word, for the marks beside the scroll bar.
+struct Same {
+    version: u64,
+    text: String,
+    lines: Vec<usize>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -188,6 +230,7 @@ impl EditorView {
             theme,
             part: 0.,
             scroll_x: 0.,
+            widest: None,
             turns: Turns::default(),
             zoom_at: None,
             lines: Vec::new(),
@@ -195,10 +238,20 @@ impl EditorView {
             bounds: Bounds::default(),
             cell: 8.,
             grabbed: None,
+            grabbed_across: None,
             saving: Rc::default(),
             marks: Arc::default(),
             problems: Arc::default(),
             blame: None,
+            who: false,
+            inline: false,
+            notes: Vec::new(),
+            over_note: None,
+            told: None,
+            bar: None,
+            wants_bar: None,
+            link: None,
+            same: None,
             assist: Assist::default(),
             composing: None,
             center: false,
@@ -224,6 +277,7 @@ impl EditorView {
             theme: self.theme,
             part: self.part,
             scroll_x: self.scroll_x,
+            widest: None,
             turns: Turns::default(),
             zoom_at: None,
             lines: Vec::new(),
@@ -231,10 +285,20 @@ impl EditorView {
             bounds: Bounds::default(),
             cell: self.cell,
             grabbed: None,
+            grabbed_across: None,
             saving: self.saving.clone(),
             marks: self.marks.clone(),
             problems: self.problems.clone(),
             blame: self.blame.clone(),
+            who: self.who,
+            inline: self.inline,
+            notes: Vec::new(),
+            over_note: None,
+            told: None,
+            bar: None,
+            wants_bar: None,
+            link: None,
+            same: None,
             assist: Assist::default(),
             composing: None,
             center: false,
@@ -279,6 +343,11 @@ impl EditorView {
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         let (old, new) = (self.theme.size, theme.size);
         self.theme = theme;
+        if let Some(bar) = &self.bar {
+            for input in [&bar.query, &bar.with] {
+                input.update(cx, |i, _| i.theme = theme);
+            }
+        }
         let at = self.zoom_at.take();
         if old.code_row != new.code_row {
             let height = f32::from(self.text.size.height);
@@ -421,6 +490,7 @@ impl EditorView {
     /// After anything that may have edited the text or moved the cursor.
     pub fn touched(&mut self, cx: &mut Context<Self>) {
         self.assist.info = None;
+        self.told = None;
         let before = self.ed.scroll_line;
         self.ed.ensure_cursor_visible(&self.file.borrow());
         let (line, col) = self.ed.cursor_line_col(&self.file.borrow());
@@ -449,6 +519,10 @@ impl EditorView {
 
     /// Runs a key the way the terminal app would. `false` if the editor has no use for it.
     fn press(&mut self, key: Key, cx: &mut Context<Self>) -> bool {
+        if self.told.take().is_some() && key.code == KeyCode::Esc {
+            cx.notify();
+            return true;
+        }
         // Esc puts away what is said about a name, and does nothing else then.
         if self.assist.info.take().is_some() {
             cx.notify();
@@ -465,6 +539,14 @@ impl EditorView {
         let outcome = self
             .ed
             .handle_key(&mut self.file.borrow_mut(), key, &mut Pasteboard(cx));
+        // The search has a bar here.
+        let find = |p: &hefest_editor::editor::Prompt| {
+            let kind = matches!(p.kind, PromptKind::Find | PromptKind::Replace);
+            kind && !p.vim_style && !p.aside
+        };
+        if let Some(p) = self.ed.prompt.take_if(|p| find(p)) {
+            self.wants_bar = Some(p.kind == PromptKind::Replace);
+        }
         match outcome {
             Outcome::Ignored => return false,
             Outcome::Save | Outcome::SaveAndClose => cx.emit(EditorEvent::Save),
@@ -486,9 +568,18 @@ impl EditorView {
         true
     }
 
-    pub fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.composing.is_some() {
+    pub fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // What a field of the search has no use for is not for the text either.
+        if self.composing.is_some() || !self.focus.is_focused(window) {
             return;
+        }
+        let nothing = self.told.is_none()
+            && self.assist.info.is_none()
+            && self.assist.typing.list.is_none()
+            && self.ed.selection.ranges().len() == 1;
+        if e.keystroke.key == "escape" && self.bar.is_some() && self.types() && nothing {
+            self.close_find(window, cx);
+            return cx.stop_propagation();
         }
         let Some(key) = to_key(&e.keystroke) else {
             return;
@@ -505,7 +596,7 @@ impl EditorView {
 
     /// Whether letters are text here, not vim commands.
     pub fn types(&self) -> bool {
-        self.ed.prompt.is_some()
+        self.ed.asks()
             || self
                 .ed
                 .vim
@@ -528,15 +619,70 @@ impl EditorView {
         self.touched(cx);
     }
 
-    fn find(&mut self, _: &Find, _: &mut Window, cx: &mut Context<Self>) {
-        self.ed.open_prompt(&self.file.borrow(), PromptKind::Find);
-        cx.notify();
+    /// The name at the cursor, whole: `shop-price` in a page, a path in quotes.
+    pub fn name_here(&self) -> Option<String> {
+        self.name_at(self.ed.primary().head).map(|n| n.0)
     }
 
-    fn replace(&mut self, _: &Replace, _: &mut Window, cx: &mut Context<Self>) {
-        self.ed
-            .open_prompt(&self.file.borrow(), PromptKind::Replace);
-        cx.notify();
+    /// What a click goes to there, and its range.
+    fn name_at(&self, at: usize) -> Option<(String, Range<usize>)> {
+        let rope = self.rope();
+        if let Some(path) = &self.path
+            && rope.len_bytes() <= NAMED
+            && let Some(found) = hefest_editor::markup::name_at(path, &rope.to_string(), at)
+        {
+            return Some(found);
+        }
+        let (range, _) = hefest_editor::editor::thing_at(&rope, at, &[])?;
+        Some((rope.slice(range.clone()).to_string(), range))
+    }
+
+    /// Whether a name leads somewhere: words in comments, and the language's own, do not.
+    fn leads(&self, name: &Range<usize>) -> bool {
+        let rope = self.rope();
+        if let Some(path) = self.path.as_ref().filter(|_| rope.len_bytes() <= NAMED) {
+            let byte = rope.char_to_byte(name.start.min(rope.len_chars()));
+            let spot = hefest_editor::markup::spot(path, &rope.to_string(), byte);
+            if spot.is_some_and(|s| s.is_native()) {
+                return false;
+            }
+        }
+        let Some(syntax) = &self.doc().syntax else {
+            return true;
+        };
+        let end = rope.len_chars();
+        let bytes = rope.char_to_byte(name.start.min(end))..rope.char_to_byte(name.end.min(end));
+        let spans = syntax.highlight(&rope, bytes.clone());
+        let over = |s: &&hefest_editor::syntax::Span| s.start <= bytes.start && s.end >= bytes.end;
+        let hl = spans.iter().rfind(over).map(|s| s.hl);
+        !matches!(hl, Some(Hl::Comment | Hl::Keyword | Hl::Number))
+    }
+
+    #[cfg(test)]
+    pub fn link(&self) -> Option<Range<usize>> {
+        self.link.clone()
+    }
+
+    /// The lines marked beside the scroll bar.
+    #[cfg(test)]
+    pub fn marked_lines(&self) -> Vec<usize> {
+        self.same.as_ref().map_or(vec![], |s| s.lines.clone())
+    }
+
+    /// The pointer is there, with ⌘ held or not.
+    pub fn point_link(&mut self, at: Option<usize>, held: bool, cx: &mut Context<Self>) {
+        let at = at.filter(|_| held);
+        if let (Some(at), Some(link)) = (at, &self.link)
+            && link.contains(&at)
+        {
+            return;
+        }
+        let link = at.and_then(|at| self.name_at(at)).map(|n| n.1);
+        let link = link.filter(|r| self.leads(r));
+        if link != self.link {
+            self.link = link;
+            cx.notify();
+        }
     }
 
     fn go_to_line(&mut self, _: &GoToLine, _: &mut Window, cx: &mut Context<Self>) {
@@ -546,7 +692,7 @@ impl EditorView {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if self.ed.prompt.is_some() {
+        if self.ed.asks() {
             if let Some(yank) = Pasteboard(cx).get() {
                 self.ed
                     .handle_paste(&mut self.file.borrow_mut(), &yank.text);
@@ -571,7 +717,7 @@ impl EditorView {
     /// Takes out what the input method wants replaced: `range` (UTF-16), else its own
     /// unfinished text.
     fn drop_composed(&mut self, range: Option<Range<usize>>) {
-        if self.ed.prompt.is_some() {
+        if self.ed.asks() {
             return;
         }
         let rope = self.rope();

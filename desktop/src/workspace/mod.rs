@@ -78,6 +78,8 @@ pub enum Msg {
     Parsed(Parsed),
     Fs(FsBatch),
     Lsp(u64, String, hefest_lsp::Event),
+    /// Build settings for a server, or that there are none.
+    Made(hefest_lsp::make::Made),
     Hits(u64, Vec<Hit>),
     /// The latest line of a fetch, pull, push or clone.
     Progress(u64, String),
@@ -87,6 +89,8 @@ struct Toast {
     id: usize,
     text: String,
     bad: bool,
+    /// What a button in it runs.
+    offer: Option<hefest_core::model::task::Task>,
 }
 
 /// What a question leads to.
@@ -175,6 +179,7 @@ pub struct Workspace {
     pub lsp: Lsp,
     pub started: Started,
     pub nav: Nav,
+    pub peek: Option<crate::code::peek::Peek>,
     /// The state last saved for this folder. None: it is not kept.
     pub saved: Option<String>,
     pub kept: crate::workspace::kept::KeptWork,
@@ -402,6 +407,7 @@ impl Workspace {
             lsp: Lsp::default(),
             started: Started::default(),
             nav: Nav::default(),
+            peek: None,
             saved: None,
             kept: Default::default(),
             diff_style: None,
@@ -471,6 +477,7 @@ impl Workspace {
             }
             Msg::Fs(batch) => self.on_fs(batch, cx),
             Msg::Lsp(run, server, event) => self.on_lsp(run, server, event, cx),
+            Msg::Made(made) => self.on_made(made, cx),
             Msg::Hits(generation, hits) => self.on_hits(generation, hits, window, cx),
             Msg::Progress(of, line) => {
                 self.at_repo(of, |this| {

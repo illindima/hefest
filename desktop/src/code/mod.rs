@@ -2,5 +2,6 @@
 
 pub mod lsp;
 pub mod nav;
+pub mod peek;
 pub mod suggest;
 pub mod tasks;

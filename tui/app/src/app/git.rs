@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use hefest_core::model::assist::Part;
 use hefest_core::model::git::{
     Blame, BlameLine, Branch, Change, Commit, CommitInfo, Side, Stash, Status, Worktree,
 };
@@ -83,14 +84,23 @@ pub enum GitReply {
     Base {
         path: PathBuf,
         base: Option<Arc<String>>,
-        /// Who wrote it, when that was asked before and there is a new commit.
+    },
+    /// Who wrote the lines of a file, for the note beside the cursor's; `None`: nothing new.
+    Who {
+        path: PathBuf,
         blame: Option<Blame>,
+    },
+    Story {
+        pane: PaneId,
+        at: usize,
+        said: Vec<Part>,
     },
     Marks {
         path: PathBuf,
         version: u64,
         marks: LineMarks,
         blame: Option<Arc<Vec<BlameLine>>>,
+        news: u32,
     },
     /// Latest progress line of a network operation.
     Progress(String),
@@ -130,6 +140,10 @@ impl Worker {
 struct MarkState {
     base: Option<Arc<String>>,
     in_flight: bool,
+    /// Git is being asked who wrote the lines.
+    asking: bool,
+    /// Goes up with every new base or blame: marks made from older ones are not the last.
+    news: u32,
     /// Document version the current marks were computed for.
     done: Option<u64>,
     /// Who wrote the committed lines, once someone asked.
@@ -204,6 +218,39 @@ impl GitService {
 
 fn send(tx: &UnboundedSender<AppMsg>, id: u64, reply: GitReply) {
     let _ = tx.send(AppMsg::Git(id, reply));
+}
+
+/// A commit in words, and what it did to a line.
+fn story(repo: &Repo, line: &BlameLine) -> Vec<Part> {
+    let who = |date: &str| format!("{}, {}{date}", line.author, line.age(hefest_sys::now()));
+    if line.uncommitted {
+        return vec![Part::Text(
+            "You wrote this line. It is not committed yet.".into(),
+        )];
+    }
+    match repo.story(line) {
+        Ok(s) => {
+            let one = |(sign, text): &(char, String)| format!("{sign} {text}");
+            let change: Vec<String> = s.change.iter().map(one).collect();
+            let files = if s.files == 1 { "file" } else { "files" };
+            let head = who(&format!(" ({})", s.date));
+            let sums = format!(
+                "{}: {} {files}, +{} -{}",
+                line.short, s.files, s.added, s.removed
+            );
+            let mut said = vec![Part::Text(format!("{head}\n\n{}\n\n{sums}", s.message))];
+            if !change.is_empty() {
+                let (lang, text) = ("diff".into(), change.join("\n"));
+                said.push(Part::Code { lang, text });
+            }
+            said
+        }
+        Err(e) => vec![Part::Text(format!(
+            "{}\n\n{}\n\n{e}",
+            who(""),
+            line.summary
+        ))],
+    }
 }
 
 fn err(e: hefest_git::GitError) -> String {
@@ -648,6 +695,7 @@ impl App {
                     let m = self.git.marks.entry(path).or_default();
                     m.blame = Some(Arc::new(blame));
                     m.done = None;
+                    m.news += 1;
                     self.update_marks();
                 }
                 Err(e) => {
@@ -677,13 +725,22 @@ impl App {
                     );
                 }
             }
-            GitReply::Base { path, base, blame } => {
-                let m = self.git.marks.entry(path.clone()).or_default();
-                m.base = base;
+            GitReply::Who { path, blame } => {
+                let m = self.git.marks.entry(path).or_default();
+                m.asking = false;
                 if let Some(blame) = blame {
                     m.blame = Some(Arc::new(blame));
+                    m.done = None;
+                    m.news += 1;
+                    self.update_marks();
                 }
+            }
+            GitReply::Story { pane, at, said } => self.send_to(pane, PaneMsg::Story { at, said }),
+            GitReply::Base { path, base } => {
+                let m = self.git.marks.entry(path.clone()).or_default();
+                m.base = base;
                 m.done = None;
+                m.news += 1;
                 if m.base.is_none() {
                     self.send_marks(&path, 0, Arc::new(Vec::new()));
                 }
@@ -694,10 +751,12 @@ impl App {
                 version,
                 marks,
                 blame,
+                news,
             } => {
                 if let Some(m) = self.git.marks.get_mut(&path) {
                     m.in_flight = false;
-                    m.done = Some(version);
+                    // Not if there was news while this was worked out.
+                    m.done = (m.news == news).then_some(version);
                 }
                 self.send_marks(&path, version, marks);
                 if blame.is_some() {
@@ -923,7 +982,7 @@ impl App {
         let id = match &req {
             GitRequest::ShowRepo(id) => return self.show_repo(*id),
             // Said below if it is in none.
-            GitRequest::Blame(path) => self.repo_of(path),
+            GitRequest::Blame(path) | GitRequest::Story { path, .. } => self.repo_of(path),
             _ => self.repo_of_diff(pane),
         };
         let id = id.unwrap_or(self.git.shown_id());
@@ -1069,6 +1128,16 @@ impl App {
                     self.set_status("This file is not in the git repository", StatusLevel::Info);
                 }
             },
+            GitRequest::Story { line, at, .. } => {
+                let Some(repo) = self.git.repo.clone() else {
+                    return;
+                };
+                let (tx, id) = (self.msg_tx.clone(), self.git.id());
+                tokio::task::spawn_blocking(move || {
+                    let said = story(&repo, &line);
+                    send(&tx, id, GitReply::Story { pane, at, said });
+                });
+            }
             GitRequest::Command(cmd) => self.git_command(cmd),
             GitRequest::ShowRepo(id) => self.show_repo(id),
         }
@@ -1200,17 +1269,11 @@ impl App {
             return;
         }
         let Some(rel) = self.rel(&path) else { return };
-        let known = self
-            .git
-            .marks
-            .entry(path.clone())
-            .or_default()
-            .blame
-            .clone();
         let untracked = status
             .entries
             .iter()
             .any(|e| e.path == rel && e.unstaged == Some(Change::Untracked));
+        self.load_blame(path.clone(), rel.clone(), untracked);
         self.on_worker(move |r| {
             let base = if untracked {
                 Some(Arc::new(String::new()))
@@ -1222,9 +1285,30 @@ impl App {
                     _ => None,
                 }
             };
-            let news = known.filter(|b| b.commit != r.head_commit());
-            let blame = news.and_then(|_| r.blame(&rel).ok());
-            GitReply::Base { path, base, blame }
+            GitReply::Base { path, base }
+        });
+    }
+
+    /// Asks who wrote the lines, for the note beside the cursor's and for the column. Again
+    /// only when there is a new commit. A long history takes git a while: other work with it
+    /// does not wait for this.
+    fn load_blame(&mut self, path: PathBuf, rel: String, new: bool) {
+        let wanted = self.state.config.editor.blame && !new;
+        let large = self.is_too_large(&path);
+        let Some(repo) = self.git.repo.clone() else {
+            return;
+        };
+        let m = self.git.marks.entry(path.clone()).or_default();
+        if large || m.asking || !(wanted || m.blame.is_some()) {
+            return;
+        }
+        m.asking = true;
+        let known = m.blame.as_ref().map(|b| b.commit.clone());
+        let (tx, id) = (self.msg_tx.clone(), self.git.id());
+        tokio::task::spawn_blocking(move || {
+            let new = known.is_none_or(|k| k != repo.head_commit());
+            let blame = if new { repo.blame(&rel).ok() } else { None };
+            send(&tx, id, GitReply::Who { path, blame });
         });
     }
 
@@ -1255,9 +1339,9 @@ impl App {
                 continue;
             }
             m.in_flight = true;
-            jobs.push((path, version, base, blame, text.to_string()));
+            jobs.push((path, version, base, blame, m.news, text.to_string()));
         }
-        for (path, version, base, blame, text) in jobs {
+        for (path, version, base, blame, news, text) in jobs {
             let (tx, id) = (self.msg_tx.clone(), self.git.id());
             tokio::task::spawn_blocking(move || {
                 // Compare without CRs so CRLF files diff cleanly against an LF index.
@@ -1274,6 +1358,7 @@ impl App {
                         version,
                         marks,
                         blame,
+                        news,
                     },
                 );
             });

@@ -182,7 +182,13 @@ impl EditorPane {
         hefest_editor::editor::thing_at(doc.text(), at, &self.diags)
     }
 
-    fn show(&mut self, chars: Range<usize>, problem: Option<usize>, by_key: bool, said: Vec<Part>) {
+    pub(super) fn show(
+        &mut self,
+        chars: Range<usize>,
+        problem: Option<usize>,
+        by_key: bool,
+        said: Vec<Part>,
+    ) {
         self.assist.info = Some(Info {
             chars,
             problem,

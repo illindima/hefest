@@ -117,8 +117,20 @@ impl Workspace {
         };
         self.next_doc += 1;
         self.bring_back(&mut doc, cx);
+        let inline = self.config.editor.blame;
         let editor = cx.new(|cx| EditorView::new(doc, worker, vim, auto_close, theme, cx));
+        editor.update(cx, |e, _| e.inline = inline);
         self.add_editor(editor, pane, window, cx);
+    }
+
+    /// Searches in the file in front, wherever the keyboard is.
+    pub fn find_here(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.current().is_some_and(|i| matches!(i, Item::Editor(_)));
+        match self.editor().cloned().filter(|_| front) {
+            Some(editor) => editor.update(cx, |e, cx| e.open_find(replace, window, cx)),
+            // A terminal may have a use for the key.
+            None => cx.propagate(),
+        }
     }
 
     fn add_editor(
@@ -138,7 +150,16 @@ impl Workspace {
                     this.refresh_git(cx);
                 }
                 EditorEvent::Message(m) => this.say(m.clone(), cx),
-                EditorEvent::Definition => this.go_to_definition(cx),
+                EditorEvent::Definition => this.go_to_definition(false, cx),
+                EditorEvent::Story(of) => return this.ask_story(editor, of.clone(), cx),
+                EditorEvent::Commit(oid) => {
+                    let path = editor.read(cx).path().cloned();
+                    if let Some(id) = path.and_then(|p| this.repo_of(&p)) {
+                        let commit = hefest_core::DiffTarget::Commit(oid.clone());
+                        this.at_repo(id, |this| this.open_diff(commit, window, cx));
+                    }
+                }
+                EditorEvent::WhoWrote => this.toggle_blame(cx),
                 EditorEvent::Ask(ask) => this.ask_suggestions(editor, *ask, cx),
                 EditorEvent::Tell(id) => return this.ask_more(editor, *id, None, cx),
                 EditorEvent::Accepted(done) => {

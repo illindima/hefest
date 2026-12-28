@@ -1,23 +1,21 @@
 //! Going to definitions, and back.
 //!
-//! A running language server is asked first (`lsp.rs`). Without one: a whole-word search finds the files that mention the
-//! name, and each is parsed for what it defines. The terminal app does the same.
+//! A running language server is asked first (`lsp.rs`). Without one, or when it knows nothing,
+//! `hefest-nav` looks for the definition in the files. One is gone to; several are shown under
+//! the name (`peek.rs`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{Context, Window};
-use hefest_core::model::files::Places;
-use hefest_core::model::find::{Hit, SearchQuery};
+use hefest_core::model::find::Hit;
 use hefest_editor::Lang;
-use hefest_editor::symbols::definitions_in_text;
+use hefest_nav::{Definition, Question};
 
 use crate::workspace::Workspace;
 
-/// Files parsed for one name, at most.
-const MAX_FILES: usize = 2000;
 const DEPTH: usize = 100;
 
 /// A file, and a 0-based line and column in it.
@@ -29,6 +27,8 @@ pub struct Nav {
     forward: Vec<Place>,
     generation: u64,
     cancel: Arc<AtomicBool>,
+    /// The definition is only to be shown, not gone to.
+    peek: bool,
 }
 
 impl Workspace {
@@ -86,10 +86,9 @@ impl Workspace {
         }
     }
 
-    pub fn go_to_definition(&mut self, cx: &mut Context<Self>) {
-        let word = self
-            .editor()
-            .and_then(|e| e.read(cx).ed.word_under_cursor(&e.read(cx).doc()));
+    /// `peek`: shows it here instead.
+    pub fn go_to_definition(&mut self, peek: bool, cx: &mut Context<Self>) {
+        let word = self.editor().and_then(|e| e.read(cx).name_here());
         let (Some(word), Some(here)) = (word, self.here(cx)) else {
             self.say(
                 "Put the cursor on a name to go to its definition".into(),
@@ -97,11 +96,26 @@ impl Workspace {
             );
             return;
         };
-        self.nav.cancel.store(true, Ordering::Relaxed);
-        self.nav.generation += 1;
+        self.stop_lookup();
+        self.nav.peek = peek;
         if !self.ask_definition(&word, &here, cx) {
             self.search_definition(word, here, cx);
         }
+    }
+
+    fn stop_lookup(&mut self) {
+        self.nav.cancel.store(true, Ordering::Relaxed);
+        self.nav.generation += 1;
+    }
+
+    /// From a template to its component, or from the component to its template.
+    pub fn go_to_other_side(&mut self, cx: &mut Context<Self>) {
+        let Some(here) = self.here(cx) else {
+            return;
+        };
+        self.stop_lookup();
+        self.nav.peek = false;
+        self.look_up(String::new(), here, hefest_nav::other_side, cx);
     }
 
     /// The number of the lookup under way; answers to earlier ones come too late.
@@ -111,17 +125,19 @@ impl Workspace {
 
     /// Looks for a definition in the text of the files, without a language server.
     pub fn search_definition(&mut self, word: String, here: Place, cx: &mut Context<Self>) {
+        self.look_up(word, here, hefest_nav::definitions, cx);
+    }
+
+    fn look_up(
+        &mut self,
+        word: String,
+        here: Place,
+        how: fn(&Question, &AtomicBool) -> Vec<Definition>,
+        cx: &mut Context<Self>,
+    ) {
         self.nav.cancel = Arc::default();
         self.nav.generation += 1;
         let (generation, cancel) = (self.nav.generation, self.nav.cancel.clone());
-        let places = self.index.places().clone();
-        let files: Vec<String> = self
-            .index
-            .files()
-            .iter()
-            .filter(|f| Lang::detect(Path::new(f)).is_some_and(Lang::has_definitions))
-            .cloned()
-            .collect();
         // Text as edited wins over the file on disk.
         let open: HashMap<PathBuf, String> = self
             .editors()
@@ -130,11 +146,20 @@ impl Workspace {
                 Some((doc.path.clone()?, doc.text().to_string()))
             })
             .collect();
-        let (name, from) = (word.clone(), here.0.clone());
+        let question = Question {
+            places: self.index.places().clone(),
+            files: self.index.files().to_vec(),
+            open,
+            here: here.0.clone(),
+            line: here.1,
+            col: here.2,
+            word: word.clone(),
+        };
         self.job(
-            move || definitions(&places, &files, &open, &from, &name, &cancel),
+            move || how(&question, &cancel),
             move |this, found, window, cx| {
                 if this.nav.generation == generation {
+                    let found = found.into_iter().map(|d| (d.path, d.hit)).collect();
                     this.on_definitions(word, here, found, window, cx);
                 }
             },
@@ -160,13 +185,21 @@ impl Workspace {
             let name = h.col..=h.col + word.chars().count();
             *p == here.0 && h.line == here.1 + 1 && name.contains(&here.2)
         });
-        if on_it {
+        if on_it && !self.nav.peek {
             // Already there: show where it is used.
             self.usages_of(word, window, cx);
             return;
         }
         found.sort_by_key(|(p, h)| (*p != here.0, h.rel.clone(), h.line));
         match found.as_slice() {
+            [] if word.is_empty() => {
+                let text = "No component has this file as its template, and it has none itself";
+                self.say(text.into(), cx);
+            }
+            // A path or a tag: its uses are no answer.
+            [] if word.contains(['/', '.', '-']) => {
+                self.say(format!("Nothing here defines {word}"), cx);
+            }
             [] => {
                 self.say(
                     format!("No definition of {word} here. These are its uses."),
@@ -174,104 +207,11 @@ impl Workspace {
                 );
                 self.usages_of(word, window, cx);
             }
-            [(path, h)] => {
+            [(path, h)] if !self.nav.peek => {
                 self.push_nav(cx);
                 self.open_at(path, h.line - 1, h.col, window, cx);
             }
-            many => {
-                let title = format!("{} definitions of {word}", many.len());
-                let hits = found.into_iter().map(|(_, h)| h).collect();
-                self.show_hits(title, hits, window, cx);
-            }
+            _ => self.open_peek(&here, found, window, cx),
         }
-    }
-}
-
-fn definitions(
-    places: &Places,
-    files: &[String],
-    open: &HashMap<PathBuf, String>,
-    here: &Path,
-    word: &str,
-    cancel: &AtomicBool,
-) -> Vec<(PathBuf, Hit)> {
-    let query = SearchQuery {
-        pattern: word.to_string(),
-        whole_word: true,
-        case_sensitive: Some(true),
-        ..SearchQuery::default()
-    };
-    let mut mention = BTreeSet::from([here.to_path_buf()]);
-    let _ = hefest_fs::search::search(places, files, &query, 50_000, cancel, |hits| {
-        mention.extend(hits.iter().map(|h| places.abs(&h.rel)));
-    });
-    let mut out = Vec::new();
-    for path in mention.into_iter().take(MAX_FILES) {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let text = match open.get(&path) {
-            Some(t) => t.clone(),
-            None => match hefest_sys::files::read(&path, hefest_sys::files::LARGE) {
-                Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-                Err(_) => continue,
-            },
-        };
-        let rel = places.show(&path);
-        for d in definitions_in_text(&path, &text) {
-            if d.name != word {
-                continue;
-            }
-            let line = text.lines().nth(d.line).unwrap_or_default();
-            let indent = line.len() - line.trim_start().len();
-            let at = line
-                .char_indices()
-                .nth(d.col)
-                .map_or(line.len(), |(i, _)| i)
-                .saturating_sub(indent);
-            let shown = line.trim().to_string();
-            let end = (at + word.len()).min(shown.len());
-            out.push((
-                path.clone(),
-                Hit {
-                    rel: rel.clone(),
-                    line: d.line + 1,
-                    col: d.col,
-                    ranges: (at < end).then_some(at..end).into_iter().collect(),
-                    text: shown,
-                },
-            ));
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-
-    #[test]
-    fn finds_definitions_in_edited_text() {
-        let root = std::env::temp_dir().join(format!("hefest-app-nav-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("a.rs"), "pub fn forge() {}\n").unwrap();
-        std::fs::write(root.join("b.rs"), "fn main() { forge(); }\n").unwrap();
-        let files = ["a.rs", "b.rs"].map(String::from);
-        let open = HashMap::from([(root.join("a.rs"), "\n  pub fn forge() {}\n".to_string())]);
-        let here = root.join("b.rs");
-        let found = definitions(
-            &Places::one(root.clone()),
-            &files,
-            &open,
-            &here,
-            "forge",
-            &AtomicBool::new(false),
-        );
-        assert_eq!(found.len(), 1);
-        let hit = &found[0].1;
-        assert_eq!((hit.rel.as_str(), hit.line, hit.col), ("a.rs", 2, 9));
-        assert_eq!(&hit.text[hit.ranges[0].clone()], "forge");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

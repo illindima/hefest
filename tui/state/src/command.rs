@@ -105,6 +105,8 @@ commands! {
     "search.project", "Find in files (whole project)…" => Action::FindInFiles(FindRequest::PROJECT);
     "search.usages", "Find usages of the word under the cursor" => Action::FindUsages;
     "nav.definition", "Go to definition (usages when on it)" => Action::GotoDefinition;
+    "nav.peek", "Peek at the definition, without leaving the file" => Action::PeekDefinition;
+    "nav.other_side", "Go to the template, or its component" => Action::GotoOtherSide;
     "terminal.new", "Terminal: new (below the focused pane)" => Action::NewTerminal { shell: None };
     "terminal.choose", "Terminal: new with shell…" =>
         Action::OpenPrompt { kind: PromptKind::TerminalShell, text: String::new() };
@@ -183,6 +185,9 @@ commands! {
     "editor.format", "Editor: format the file (Prettier, Ruff or the language server)" =>
         Action::RewriteFile { fix: false };
     "editor.fix", "Editor: fix what the linter can (ESLint, Ruff)" => Action::RewriteFile { fix: true };
+    "editor.restart_servers", "Editor: restart the language servers" => Action::RestartServers;
+    "editor.line_story", "Git: who changed this line, and what they did to it" =>
+        Action::PaneCommand(PaneCommand::LineStory);
     "editor.blame", "Git: blame (who changed each line)" => Action::PaneCommand(PaneCommand::Blame);
     "editor.next_problem", "Go to the next problem (error, warning)" =>
         Action::PaneCommand(PaneCommand::NextProblem);

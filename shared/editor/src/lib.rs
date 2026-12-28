@@ -9,6 +9,7 @@ pub mod editor;
 pub mod graphemes;
 pub mod history;
 pub mod lines;
+pub mod markup;
 pub mod mouse;
 pub mod pairs;
 pub mod review;

@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use gpui::{Context, Entity};
-use hefest_core::model::git::{Blame, Change};
+use hefest_core::model::git::{BlameLine, Change};
+use hefest_editor::document::DocId;
 use hefest_git::Version;
 
 use super::*;
@@ -31,27 +32,20 @@ impl Workspace {
             e.path == rel && e.unstaged == Some(Change::Untracked)
         };
         let new = status.entries.iter().find(new).is_some();
-        let marks = self.marks.get(&id).filter(|m| m.blame);
-        // Asked again only when there is a new commit.
-        let blame = marks.map(|m| m.blamed.clone());
+        self.load_blame(id, &rel, new, cx);
         self.git_job(
             move |r| {
-                let base = if new {
-                    Some(String::new())
+                if new {
+                    Some(Arc::new(String::new()))
                 } else {
                     let bytes = r.read(&rel, Version::Index).ok().flatten();
                     let text = bytes.filter(|b| !hefest_diff::is_binary(b));
-                    text.and_then(|b| String::from_utf8(b).ok())
-                };
-                // Line ends are git's business.
-                let base = base.map(|b| Arc::new(b.replace("\r\n", "\n")));
-                let news = |known: &Option<Arc<Blame>>| {
-                    known.as_ref().is_none_or(|b| b.commit != r.head_commit())
-                };
-                let blame = blame.filter(news).map(|_| r.blame(&rel));
-                (base, blame)
+                    let text = text.and_then(|b| String::from_utf8(b).ok());
+                    // Line ends are git's business.
+                    text.map(|b| Arc::new(b.replace("\r\n", "\n")))
+                }
             },
-            move |this, (base, blame), _, cx| {
+            move |this, base, _, cx| {
                 // It may have been closed, or only this view of it.
                 let views = this.views(id, cx);
                 let Some(editor) = views.first() else {
@@ -61,22 +55,57 @@ impl Workspace {
                 if m.base != base {
                     m.base = base;
                     m.done = None;
-                }
-                let mut failed = None;
-                match blame {
-                    Some(Ok(blame)) if m.blame => {
-                        m.blamed = Some(Arc::new(blame));
-                        m.done = None;
-                    }
-                    Some(Err(e)) if m.blamed.is_none() => {
-                        m.blame = false;
-                        failed = Some(format!("Git cannot say who wrote this: {e}"));
-                    }
-                    _ => {}
+                    m.news += 1;
                 }
                 this.mark_changes(editor, cx);
-                if let Some(failed) = failed {
-                    this.warn(failed, cx);
+            },
+            cx,
+        );
+    }
+
+    /// Asks who wrote the lines, for the note beside the cursor's line and for the column.
+    /// Again only when there is a new commit. A long history takes git a while: other work with
+    /// it does not wait for this.
+    fn load_blame(&mut self, id: DocId, rel: &str, new: bool, cx: &mut Context<Self>) {
+        let wanted = self.config.editor.blame && !new;
+        let large = |e: &Entity<EditorView>| e.read(cx).doc().text().len_bytes() > MARKED;
+        let large = self.views(id, cx).first().is_none_or(large);
+        let Some(repo) = self.git.repo.clone() else {
+            return;
+        };
+        let m = self.marks.entry(id).or_default();
+        if large || !(wanted || m.blame) || m.asking {
+            return;
+        }
+        m.asking = true;
+        let known = m.blamed.as_ref().map(|b| b.commit.clone());
+        let rel = rel.to_string();
+        self.job(
+            move || {
+                let new = known.is_none_or(|k| k != repo.head_commit());
+                new.then(|| repo.blame(&rel))
+            },
+            move |this, blame, _, cx| {
+                let views = this.views(id, cx);
+                let Some(m) = this.marks.get_mut(&id) else {
+                    return;
+                };
+                m.asking = false;
+                match blame {
+                    Some(Ok(blame)) => {
+                        m.blamed = Some(Arc::new(blame));
+                        m.done = None;
+                        m.news += 1;
+                        if let Some(editor) = views.first() {
+                            this.mark_changes(editor, cx);
+                        }
+                    }
+                    // Nobody asked for the note.
+                    Some(Err(e)) if m.blame && m.blamed.is_none() => {
+                        m.blame = false;
+                        this.warn(format!("Git cannot say who wrote this: {e}"), cx);
+                    }
+                    _ => {}
                 }
             },
             cx,
@@ -106,6 +135,7 @@ impl Workspace {
             return;
         }
         m.running = true;
+        let news = m.news;
         self.job(
             move || {
                 let text = text.to_string().replace("\r\n", "\n");
@@ -116,15 +146,16 @@ impl Workspace {
             move |this, (marks, blame), _, cx| {
                 if let Some(m) = this.marks.get_mut(&id) {
                     m.running = false;
-                    m.done = Some(version);
-                    // It may have been turned off meanwhile.
-                    let blame = blame.filter(|_| m.blame);
+                    // Not if there was news while this was worked out.
+                    m.done = (m.news == news).then_some(version);
+                    let who = m.blame;
                     let marks = Arc::new(marks);
                     let views = this.views(id, cx);
                     for e in &views {
                         e.update(cx, |e, cx| {
                             e.marks = marks.clone();
                             e.blame = blame.clone();
+                            e.who = who;
                             cx.notify();
                         });
                     }
@@ -140,11 +171,12 @@ impl Workspace {
 
     /// As if git had said who wrote the file in front.
     #[cfg(test)]
-    pub fn set_blame(&mut self, blame: Blame, cx: &mut Context<Self>) {
+    pub fn set_blame(&mut self, blame: hefest_core::model::git::Blame, cx: &mut Context<Self>) {
         let editor = self.editor().cloned().unwrap();
         let id = editor.read(cx).doc().id;
         let m = self.marks.entry(id).or_default();
         (m.blame, m.blamed, m.done) = (true, Some(Arc::new(blame)), None);
+        m.news += 1;
         self.mark_changes(&editor, cx);
     }
 
@@ -165,16 +197,38 @@ impl Workspace {
         let id = editor.read(cx).doc().id;
         let m = self.marks.entry(id).or_default();
         m.blame = !m.blame;
-        if m.blame {
-            self.load_base_of(&editor, cx);
-        } else {
-            m.blamed = None;
-            for e in self.views(id, cx) {
-                e.update(cx, |e, cx| {
-                    e.blame = None;
-                    cx.notify();
-                });
-            }
+        let on = m.blame;
+        for e in self.views(id, cx) {
+            e.update(cx, |e, cx| {
+                e.who = on;
+                cx.notify();
+            });
         }
+        if on {
+            self.load_base_of(&editor, cx);
+        }
+    }
+
+    /// Asks for more about the commit that wrote a line.
+    pub fn ask_story(
+        &mut self,
+        editor: &Entity<EditorView>,
+        of: BlameLine,
+        cx: &mut Context<Self>,
+    ) {
+        let path = editor.read(cx).path().cloned();
+        let Some(id) = path.and_then(|p| self.repo_of(&p)) else {
+            return;
+        };
+        let repo = self.repos().find(|r| r.0 == id);
+        let Some(repo) = repo.and_then(|(_, g)| g.repo.clone()) else {
+            return;
+        };
+        let (editor, line) = (editor.clone(), of.clone());
+        self.job(
+            move || repo.story(&line).map_err(|e| e.to_string()),
+            move |_, story, _, cx| editor.update(cx, |e, cx| e.story(&of, story, cx)),
+            cx,
+        );
     }
 }

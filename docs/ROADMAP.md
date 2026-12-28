@@ -458,6 +458,22 @@ against servers that answer as the trackers' documentation says, not against rea
 
 Open: the helper that deletes the rest after the app has ended has not been seen at work in an installed Hefest.
 
+## 0.15.0: an editor that knows the project (2026-12-29) ✅
+- [x] From a page to what it uses: tags, inputs, outputs, pipes, names in expressions, CSS classes and paths lead to
+  their definition in HTML, Angular, Vue and JSX, without a language server. A look at a definition in place
+  (`alt+F12`), a component's template and back (`ctrl+F12`), and in the app names are underlined while `⌘` is held
+- [x] Angular up to version 22: colors for `@if`, `@for`, `@defer`, `@let` and expressions, and the language server is
+  asked for in the project's own version
+- [x] Who changed the cursor's line stands beside it, with the message and the change on demand (`editor.blame`)
+- [x] Search in a file has fields of its own in the app, a click in the text gives it the keys, and `F3` goes on
+- [x] The other places of a double-clicked word are marked; the search popup has the editor's size and colors
+- [x] Long lines scroll sideways in the editor and in diffs, in the app with a bar
+- [x] Projects are set up for their language server, in trusted folders: build settings from Xcode, CMake and Meson,
+  an offer to install missing packages, and no errors that only come from that. "Restart the language servers"
+
+Open: setting up projects has not been tried with the real tools of Dart, PHP, Kotlin, Elixir, Haskell and
+Microsoft's C# server.
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

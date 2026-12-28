@@ -8,7 +8,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 #[cfg(unix)]
 use hefest_core::AgentStatus;
 use hefest_core::{Config, InputEvent, Mouse, MouseButton, MouseKind, PaneId, PaneKind};
-use hefest_tui_state::{Keymap, Mode, PromptKind};
+use hefest_tui_state::{Keymap, Mode, PaneCommand, PromptKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -618,6 +618,85 @@ async fn go_to_definition_back_forward_and_usages() {
     assert_eq!(location(&a).map(|l| l.1), Some(1));
     type_keys(&mut a, "ctrl+alt+right");
     pump(&mut a, "forward", at_def).await;
+}
+
+#[tokio::test]
+async fn a_page_leads_to_its_component_and_back() {
+    let (_dir, root) = workspace();
+    let page = root.join("cart.component.html");
+    let code = root.join("cart.component.ts");
+    std::fs::write(&page, "<shop-price />\n").unwrap();
+    std::fs::write(
+        &code,
+        "@Component({ selector: 'shop-cart', templateUrl: './cart.component.html' })\n\
+         export class CartComponent {}\n",
+    )
+    .unwrap();
+    let price = root.join("price.component.ts");
+    std::fs::write(
+        &price,
+        "@Component({ selector: 'shop-price', template: '' })\n\
+         export class PriceComponent {}\n",
+    )
+    .unwrap();
+    let mut a = app(&root);
+    a.open_workspace(root.clone());
+    pump(&mut a, "index", |a| a.indexed).await;
+    let open = |a: &mut App| {
+        a.dispatch(Action::OpenFile {
+            path: page.clone(),
+            line: Some(0),
+        })
+    };
+    open(&mut a);
+    pump(&mut a, "load", |a| editor_text(a).is_some()).await;
+    let is = |file: &PathBuf, a: &App| location(a).is_some_and(|l| l.0 == *file);
+    // A look, without leaving the page.
+    type_keys(&mut a, "home right right right alt+f12");
+    pump(&mut a, "the peek", |a| a.find.is_some()).await;
+    let find = a.find.as_ref().unwrap();
+    assert_eq!(find.title(), Some("Definition of shop-price"));
+    assert!(is(&page, &a));
+    type_keys(&mut a, "esc f12");
+    pump(&mut a, "the component", |a| is(&price, a)).await;
+    open(&mut a);
+    pump(&mut a, "the page", |a| is(&page, a)).await;
+    type_keys(&mut a, "ctrl+f12");
+    pump(&mut a, "its own component", |a| is(&code, a)).await;
+    type_keys(&mut a, "ctrl+f12");
+    pump(&mut a, "the page again", |a| is(&page, a)).await;
+}
+
+#[tokio::test]
+async fn the_line_of_the_cursor_says_who_changed_it() {
+    let (_dir, root) = repo();
+    let file = root.join("retry.rs");
+    for (text, message) in [
+        ("let tries = 1;\n", "Send payments"),
+        ("let tries = 3;\n", "Retry payments"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        git(&root, &["add", "retry.rs"]);
+        git(&root, &["commit", "-qm", message]);
+    }
+    let mut a = app(&root);
+    a.open_workspace(root.clone());
+    pump(&mut a, "index", |a| a.indexed).await;
+    a.dispatch(Action::OpenFile {
+        path: file.clone(),
+        line: Some(0),
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !screen(&mut a).contains("T, just now: Retry payments") {
+        assert!(Instant::now() < deadline, "{}", screen(&mut a));
+        settle(&mut a, Duration::from_millis(50)).await;
+    }
+    a.dispatch(Action::PaneCommand(PaneCommand::LineStory));
+    while !screen(&mut a).contains("- let tries = 1;") {
+        assert!(Instant::now() < deadline, "{}", screen(&mut a));
+        settle(&mut a, Duration::from_millis(50)).await;
+    }
+    assert!(screen(&mut a).contains("1 file, +1 -1"));
 }
 
 #[tokio::test]
@@ -1288,6 +1367,47 @@ async fn servers_wait_for_trust_in_the_folder() {
     a.set_trust(&root, true);
     a.open_workspace(elsewhere);
     assert_eq!(a.trusts.answer(a.index.root()), None);
+}
+
+#[tokio::test]
+async fn false_errors_are_hidden_until_the_project_is_set_up() {
+    let (_dir, root) = workspace();
+    let write = |rel: &str| {
+        let file = root.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "let a = b\n").unwrap();
+        file
+    };
+    write("App.xcodeproj/project.pbxproj");
+    write("Core/Package.swift");
+    let (app_file, core) = (write("App/a.swift"), write("Core/Sources/Core/b.swift"));
+    let wrong = serde_json::json!({"severity": 1, "message": "Cannot find 'b' in scope",
+        "range": {"start": {"line": 0, "character": 8}, "end": {"line": 0, "character": 9}}});
+    let fake = hefest_lsp::fake::Server::start(move |_, _| vec![wrong.clone()]);
+    let mut a = app(&root);
+    a.lsp = lsp::Lsp::with_connect(Box::new(move |_, root, on_event| {
+        Ok(fake.connect(root, on_event))
+    }));
+    a.open_workspace(root.clone());
+    a.set_trust(&root, true);
+    let shown = |a: &App, file: &Path| a.lsp.shown(file);
+    let open = |a: &mut App, path: &Path| {
+        a.dispatch(Action::OpenFile {
+            path: path.to_path_buf(),
+            line: None,
+        });
+    };
+    open(&mut a, &core);
+    pump(&mut a, "the package's", |a| shown(a, &core) == Some(1)).await;
+    open(&mut a, &app_file);
+    pump(&mut a, "none of the app's", |a| {
+        shown(a, &app_file) == Some(0)
+    })
+    .await;
+    let said = a.state.status.as_ref().map(|s| s.text.clone());
+    assert!(said.is_some_and(|s| s.contains("are hidden: this Xcode project")));
+    std::fs::write(root.join("buildServer.json"), "{}").unwrap();
+    pump(&mut a, "the app's", |a| shown(a, &app_file) == Some(1)).await;
 }
 
 #[tokio::test]

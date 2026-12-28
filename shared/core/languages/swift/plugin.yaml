@@ -6,3 +6,14 @@ servers:
     run:
       - command: sourcekit-lsp
         install: install Xcode or a Swift toolchain
+    # Xcode keeps the build settings to itself. Without them each file is checked alone, and
+    # everything from another file or a package is said not to exist.
+    needs:
+      - files: ["*.xcodeproj", "*.xcworkspace"]
+        ready: [Package.swift, buildServer.json, compile_commands.json]
+        once: true
+        make:
+          - {file: "*.xcworkspace", command: xcodebuild}
+          - {file: "*.xcodeproj", command: xcodebuild}
+        args: [--compilation-db-search-path, "{made:relative}"]
+        missing: this Xcode project has no build settings for the Swift server

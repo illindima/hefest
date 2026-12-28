@@ -7,7 +7,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::action::Action;
 use crate::command::COMMANDS;
-use hefest_core::plugin::PluginCommand;
+use hefest_core::model::task::Task;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaletteItem {
@@ -24,8 +24,8 @@ pub struct PaletteState {
     pub query: String,
     pub selected: usize,
     pub items: Vec<PaletteItem>,
-    /// From plugins, after Hefest's own.
-    more: Vec<PluginCommand>,
+    /// From plugins, and what sets up a project, after Hefest's own.
+    more: Vec<Task>,
 }
 
 impl PaletteState {
@@ -33,7 +33,7 @@ impl PaletteState {
         Self::with(Vec::new())
     }
 
-    pub fn with(more: Vec<PluginCommand>) -> Self {
+    pub fn with(more: Vec<Task>) -> Self {
         let mut s = Self {
             more,
             ..Self::default()
@@ -57,7 +57,7 @@ impl PaletteState {
         own.chain(self.more.iter().map(|c| PaletteItem {
             id: "",
             title: c.title.clone().into(),
-            action: Action::StartTask(c.task()),
+            action: Action::StartTask(c.clone()),
             indices: Vec::new(),
         }))
     }
@@ -119,6 +119,7 @@ impl PaletteState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hefest_core::plugin::PluginCommand;
 
     #[test]
     fn empty_query_lists_everything() {
@@ -134,7 +135,7 @@ mod tests {
             run: "k9s".into(),
             ..PluginCommand::default()
         };
-        let mut p = PaletteState::with(vec![pods]);
+        let mut p = PaletteState::with(vec![pods.task()]);
         assert_eq!(p.items.len(), p.total());
         p.set_query("kube pods".into());
         match p.selected_action() {

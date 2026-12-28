@@ -134,6 +134,9 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+f` / `ctrl+shift+f` | Find in the file / in the project (Find in Files) |
 | `alt+F7` / `shift+F12` | Find usages of the name under the cursor |
 | `ctrl+b` / `F12` / `ctrl+click` | Go to definition (on the definition: its usages) |
+| `alt+F12` | Look at the definition without leaving the file |
+| `ctrl+F12` | From a component to its template, and back |
+| `F3` / `shift+F3` | Next / previous match of the last search in the file |
 | `ctrl+alt+left` / `ctrl+alt+right` | Navigate back / forward |
 | `ctrl+s` / `ctrl+r` / `ctrl+l` | Save / replace / go to line |
 | `ctrl+g` / `ctrl+shift+g` | Source control / history |
@@ -187,7 +190,8 @@ lists every key for the modifier in use.
 Mouse: click a pane or tab to focus it, drag a pane border to resize, and the wheel scrolls
 whatever is under the pointer. In the editor, click places the cursor, drag selects,
 double/triple click selects a word/line, `shift+click` extends, `alt+click` adds a cursor and
-clicking a line number selects the line. One click opens a search result, or a file in the tree
+clicking a line number selects the line. Lines longer than the pane scroll sideways, with a trackpad or
+`shift` and the wheel, and in the app with the bar below them, too. One click opens a search result, or a file in the tree
 (the tree keeps focus, so you can keep browsing: `ctrl+]` and an arrow moves to the file); the palette and go-to-file lists are clickable too.
 
 **Keyboard support.** At start Hefest asks the terminal for the kitty keyboard protocol
@@ -213,7 +217,9 @@ switch to it. `ui.tabs: compact` (or a window under 20 rows) gives the one-line 
   like a scrollbar. `enter` / `shift+enter` (or `↑` `↓`, `F3`) go to the next / previous
   match. `alt+c` match case, `alt+w` whole word and `alt+r` regex are also buttons on the
   bar, next to `All` (`alt+enter`: every match in the file as a list with a preview) and
-  `×`.
+  `×`. A click in the text gives it the keyboard back while the bar and the marks stay, and
+  `F3` goes on from there. In the app the bar has fields like any other, `⌘F` selects what is in
+  them, `⌘G` goes on, `tab` goes to the text to replace with, and `esc` leaves the match selected.
 - **Find in Files** (`ctrl+shift+f`, or `ctrl+f` again in the find bar): a popup that
   searches while you type, starting with the selection or the word under the cursor.
   Toggles for match case, whole word and regex; a **file mask** (`tab`: `*.rs, src/**,
@@ -224,7 +230,8 @@ switch to it. `ui.tabs: compact` (or a window under 20 rows) gives the one-line 
   the results in the Find window (`search.window` in the palette).
 - **Usages** (`alt+F7`, "Find usages" in the palette): every whole-word, case-sensitive
   use of the name under the cursor, in the same popup. In the editor, other uses of the
-  name under the cursor are always lightly highlighted.
+  name under the cursor, or of the word you double-click, are always lightly highlighted. The app
+  marks them beside the scroll bar, too.
 
 ## Code navigation
 
@@ -234,12 +241,21 @@ switch to it. `ui.tabs: compact` (or a window under 20 rows) gives the one-line 
   the same language as the file you are in win over same-named ones in other languages.
   Pressed on a definition, it shows the **usages** instead, as JetBrains IDEs do. If no
   definition is found, it shows the uses of the name.
+- **A look at it** (`alt+F12`, `⌥F12` in the app): the definition with the lines around it, right
+  under the name in the app and in a popup in the terminal version. `enter` goes there, `esc`
+  puts it away. In the app, several definitions show like this too, and holding `⌘` (`Ctrl` on
+  Windows) underlines the name a click would follow.
+- **Pages and components.** In HTML, Angular and Vue templates, JSX and stylesheets there is more to
+  follow than names: a tag (`<shop-price>`) leads to its component, an attribute to the input,
+  output or directive it sets, a pipe to its class, a name in an expression to the component's
+  field, `class="card"` to its CSS rule, and a path in quotes to the file. `ctrl+F12` (`⌘F12` in
+  the app) goes from a component to its template and back.
 - **Back / forward** (`ctrl+alt+left` / `ctrl+alt+right`; `cmd+alt+left/right` with the
   kitty keyboard protocol): returns to where you jumped from, after go to definition, a
   usage, or a Find in Files result.
 - How it works: without a language server, definitions come from tree-sitter. A whole-word
   search finds the files that mention the name, and only those are parsed. It works in
-  every language below except JSON, TOML, YAML, Markdown, HTML, CSS, XML, HCL and Vue, and needs
+  every language below except JSON, TOML, YAML, Markdown, XML and HCL, and needs
   no setup. It matches by name, so two unrelated `run` methods both show up. With a
   language server (below), the exact definition comes from it instead.
 
@@ -257,7 +273,7 @@ shows what it reports as you type:
 |---|---|
 | Rust | `rust-analyzer`: `cargo check` runs on save |
 | TypeScript, JavaScript, TSX | TypeScript 7 checks by itself (the project's own `tsc`); up to TypeScript 6, `typescript-language-server` |
-| Angular | besides TypeScript, `ngserver` for templates, in `.html` files and in components |
+| Angular | besides TypeScript, `ngserver` for templates, in `.html` files and in components. It has to be of the same version as the project's Angular: `npm i -D @angular/language-server@22` for Angular 22. Hefest names the right one when it is missing |
 | JavaScript, TypeScript, Vue, HTML, CSS, JSON, Markdown, YAML | the project's own ESLint and Prettier, in projects that have them |
 | Python | `pyright`, `basedpyright`, `ty` or `pylsp` for types, and Ruff for style |
 | C# | Microsoft's `roslyn-language-server`, or `csharp-ls` |
@@ -437,8 +453,31 @@ need an argument such as `--stdio`). `lsp.enabled: false` turns all checking off
 language server for rust: rust-analyzer not found…") or stops ("rust-analyzer: the
 server stopped: …", with the server's own reason). A server that runs but reports
 nothing usually needs its project file: `Cargo.toml`, `tsconfig.json` or `package.json`,
-`pyproject.toml`, `go.mod`, `compile_commands.json` for C/C++. Open the folder that
-holds it.
+`pyproject.toml`, `go.mod`. Open the folder that holds it.
+
+**When it shows errors the code does not have,** the server does not know how the project is
+built, or its packages are not installed. In a folder you trust, Hefest sees to that:
+
+| Project | What Hefest does |
+|---|---|
+| Swift, C, C++ and Objective-C in **Xcode** | asks `xcodebuild` for the build settings, for the scheme and the files you open. Nothing is built, and `xcode-build-server` is not needed. Xcode has to be installed, not only its command line tools |
+| C and C++ with **CMake** or **Meson** | has it write a `compile_commands.json` |
+| C and C++ with a **Makefile** | cannot know: run `bear -- make` once, which writes `compile_commands.json` |
+| JavaScript, TypeScript, Angular | offers `npm install`, or that of pnpm, yarn or bun |
+| Dart, Flutter, PHP, C# | offers `dart pub get`, `flutter pub get`, `composer install`, `dotnet restore` |
+| Python | offers `uv sync` or `pdm install`, else says that there is no `.venv` |
+
+What it gets is kept in Hefest's own state folder, not in the project. Commands that install
+something are only offered: they run in a terminal when you say so. Until a project is set up,
+errors that only come from that are left out, and a notice says so. Settings that a project has
+already (`compile_commands.json`, `buildServer.json`, `Package.swift`) always win. Rust, Go,
+Terraform and Elixir servers get what they need themselves.
+
+`lsp.prepare: false` turns the first part off, `lsp.hide_false_errors: false` the second.
+
+**A Swift project still shows nothing?** Look whether Xcode itself is chosen (`xcode-select -p`
+ends in `Xcode.app/Contents/Developer`) and has been opened once, and that the project has a
+scheme. **Restart the language servers** in the palette asks for everything again.
 
 ## Terminals
 
@@ -753,7 +792,8 @@ Java, Kotlin, Swift, Scala, Dart, Zig, JavaScript, TypeScript, TSX, Python, Ruby
 Lua, Elixir, Erlang, Haskell, Julia, R, Bash/zsh, PowerShell, SQL, HTML, CSS, XML, JSON,
 TOML, YAML, Markdown, Nix, HCL/Terraform, Protocol Buffers, Makefiles and Vue single-file
 components (the template, with `<script>` as JavaScript or the TypeScript of
-`lang="ts"`/`"tsx"`, and `<style>` as CSS). Files are
+`lang="ts"`/`"tsx"`, and `<style>` as CSS). In Angular and Vue templates the expressions have the
+colors of TypeScript, and `@if`, `@for`, `@switch`, `@defer` and `@let` those of keywords. Files are
 recognized by extension and by name (`Makefile`, `Gemfile`, `.bashrc`, `PKGBUILD`…).
 
 ## Git
@@ -784,15 +824,19 @@ git on `PATH`; your credential helper and SSH agent work as usual.
   change and, after the last one, to the next file; `]` / `[` go from file to file.
   `shift+arrows` select lines, `y` copies them (`⌘C` in the app). `s` / `u` / `d` stage,
   unstage or discard the selection, or the hunk under the cursor. `enter` on a line opens
-  the file there. `diff:` in `config.yaml` sets how a diff looks at first.
+  the file there. `←` / `→` move long lines, both sides together, as do a trackpad, `shift` with
+  the wheel and, in the app, the bar at the bottom. `diff:` in `config.yaml` sets how a diff looks at first.
 - **Conflicts** (`enter` on a conflicted file): for each conflict `o` ours, `t` theirs, `b`
   both, `shift+b` both with theirs first; `w` writes the file and stages it once every
   conflict is decided.
 - **History** (`ctrl+shift+g`): `enter` shows a commit, `a` all branches, `y` copies the
   hash.
-- **Editor**: changed lines are marked in the gutter; "Git: blame" in the palette ("Git: Who
-  wrote this line" in the app) shows who last changed each line, and when. It follows what you
-  type, and lines that are in no commit say so.
+- **Editor**: changed lines are marked in the gutter. Beside the cursor's line stands who last
+  changed it, when, and in which commit. Rest the pointer on that (in the terminal version, click
+  it), or run "Git: Who changed this line", for the whole message, the date and what the commit did
+  to the line; the app has buttons there to open the commit and to copy its id.
+  `editor.blame: false` turns the note off. "Git: blame" ("Git: Who wrote each line" in the app)
+  shows it for every line. All of it follows what you type, and lines that are in no commit say so.
 - **Closing views**: `esc` closes the diff, commit, history, help and search views (in
   Source Control it first leaves the message box). Every pane also has a `×` in its title
   bar.

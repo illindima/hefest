@@ -11,6 +11,8 @@ mod answers;
 pub mod client;
 pub mod edits;
 pub mod fake;
+pub mod make;
+pub mod needs;
 pub mod position;
 pub mod servers;
 mod sources;

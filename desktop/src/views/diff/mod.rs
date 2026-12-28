@@ -98,6 +98,9 @@ pub struct Remark {
     pub text: String,
 }
 
+/// So much of a line is drawn.
+const LONG: usize = 2000;
+
 /// A remark is broken into rows of so many letters: all rows of the list are as high.
 const REMARK: usize = 72;
 
@@ -160,6 +163,8 @@ pub struct DiffView {
     dragging: bool,
     /// The strip on the right is being dragged.
     sliding: bool,
+    /// The bar below is being dragged: where on it it was grabbed.
+    across: Option<f32>,
     left: f32,
     turns: Turns,
     /// A file to scroll to when it is there.
@@ -168,6 +173,7 @@ pub struct DiffView {
     zoom_at: Option<f32>,
     scroll: UniformListScrollHandle,
     strip_at: Bounds<Pixels>,
+    across_at: Bounds<Pixels>,
     focus: FocusHandle,
     theme: Theme,
 }
@@ -211,12 +217,14 @@ impl DiffView {
             picked: None,
             dragging: false,
             sliding: false,
+            across: None,
             left: 0.,
             turns: Turns::default(),
             wanted: None,
             zoom_at: None,
             scroll: UniformListScrollHandle::new(),
             strip_at: Bounds::default(),
+            across_at: Bounds::default(),
             focus: cx.focus_handle(),
             theme,
         }
@@ -301,6 +309,26 @@ impl DiffView {
         self.style.view.divides((self.width / self.char()) as usize)
     }
 
+    /// How wide the code of one side is.
+    fn room(&self) -> f32 {
+        let columns = if self.split { 2. } else { 1. };
+        (self.width / columns - self.numbers * 2. / columns - 40.).max(1.)
+    }
+
+    /// How far it can be moved to the left.
+    fn most(&self) -> f32 {
+        (self.longest - self.room()).max(0.)
+    }
+
+    fn scroll_across(&mut self, x: f32) {
+        self.left = x.clamp(0., self.most()).round();
+    }
+
+    #[cfg(test)]
+    pub fn across(&self) -> (f32, f32) {
+        (self.left, self.most())
+    }
+
     /// The wheel with `⌘` held.
     fn zoom(&mut self, e: &ScrollEvent, top: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(up) = self.turns.turn(e.delta) {
@@ -317,6 +345,7 @@ impl DiffView {
             if split != self.split {
                 self.rearrange(|v| v.split = split);
             }
+            self.scroll_across(self.left);
             cx.notify();
         }
     }

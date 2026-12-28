@@ -13,11 +13,14 @@ use futures::channel::oneshot;
 use gpui::{Context, Entity, Task, Window};
 use hefest_core::config::lsp::{language_id, language_key};
 use hefest_core::model::diagnostic::{Diagnostic, Severity, counts};
+use hefest_core::model::task;
 use hefest_editor::complete::{Accepted, Ask};
 use hefest_editor::document::Indent;
 use hefest_lsp::client::OnEvent;
+use hefest_lsp::make::{Made, Makers, Making};
+use hefest_lsp::needs::{self, Unready, Watch};
 use hefest_lsp::position::unit_col;
-use hefest_lsp::servers::{self, Fix, Launch};
+use hefest_lsp::servers::{self, Fix, Folder, Launch};
 use hefest_lsp::{Answer, Client, Encoding, Event, Pos, Rewrite};
 
 use crate::base::actions::ShowProblems;
@@ -44,6 +47,8 @@ struct Open {
     fixer: Option<(String, Fix)>,
     /// By the server that found them.
     problems: BTreeMap<String, Vec<Diagnostic>>,
+    /// Its project is not set up: not all its problems are real.
+    unready: Option<Unready>,
 }
 
 /// A request a server has not answered yet.
@@ -103,6 +108,8 @@ pub struct Lsp {
     pub servers: HashMap<String, (String, Client)>,
     /// What has no server, and servers that failed: told once.
     skipped: HashSet<String>,
+    /// The projects of which was said that they are not set up.
+    told: HashSet<String>,
     open: HashMap<PathBuf, Open>,
     problems: HashMap<PathBuf, Arc<Vec<Diagnostic>>>,
     asked: HashMap<u64, Asked>,
@@ -110,6 +117,11 @@ pub struct Lsp {
     pub offered: Offered,
     /// The folders something was not started for because they are not trusted.
     pub held: BTreeSet<PathBuf>,
+    /// Gets the build settings some projects lack.
+    makers: Makers,
+    watch: Watch,
+    /// The next look at what the projects have is due.
+    looking: bool,
     /// Counts the resets: what servers from before one still say is dropped.
     pub run: u64,
     /// Tests start servers with this instead.
@@ -117,7 +129,7 @@ pub struct Lsp {
     pub fake: Option<hefest_lsp::fake::Server>,
     /// What they said: a test's window cannot be woken from another thread.
     #[cfg(test)]
-    pub heard: Arc<std::sync::Mutex<Vec<(String, Event)>>>,
+    pub heard: Arc<std::sync::Mutex<Vec<(u64, String, Event)>>>,
 }
 
 impl Lsp {
@@ -136,6 +148,7 @@ impl Lsp {
         self.asked.clear();
         self.offered = Offered::default();
         self.held.clear();
+        self.watch.clear();
         self.run += 1;
     }
 
@@ -143,8 +156,8 @@ impl Lsp {
     fn start(&self, server: &Launch, root: &Path, on_event: OnEvent) -> std::io::Result<Client> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            let (heard, id) = (self.heard.clone(), server.id.clone());
-            let hear = move |event| heard.lock().unwrap().push((id.clone(), event));
+            let (heard, id, run) = (self.heard.clone(), server.id.clone(), self.run);
+            let hear = move |event| heard.lock().unwrap().push((run, id.clone(), event));
             return Ok(fake.connect(root, Box::new(hear)));
         }
         Client::spawn(server, root, on_event)
@@ -198,15 +211,13 @@ impl Workspace {
             }
             let key = language_key(lang.name());
             let which = |program: &str| self.lsp.which(program);
-            let plan = servers::plan(
-                &self.config.lsp,
-                &self.plugins,
-                &key,
-                &path,
-                &which,
-                &root,
-                self.trusts.yes(&root),
-            );
+            let made = self.paths.as_ref().map(|p| p.state_dir.join("made"));
+            let folder = Folder {
+                root: &root,
+                trusted: self.trusts.yes(&root),
+                made: made.as_deref(),
+            };
+            let plan = servers::plan(&self.config.lsp, &self.plugins, &key, &path, &which, folder);
             let plan = match self.root.as_ref() == Some(&root) {
                 true => plan,
                 false => plan.for_folder(&root),
@@ -219,6 +230,10 @@ impl Workspace {
                     self.say(m.text, cx);
                 }
             }
+            if let Some(said) = plan.making.and_then(|m| self.want_settings(&m, &path)) {
+                self.say(said, cx);
+            }
+            self.lsp.watch.opened(&self.plugins, &key, &path, &root);
             let text = text.to_string();
             let mut ids = Vec::new();
             for server in plan.servers {
@@ -235,6 +250,7 @@ impl Workspace {
                 formatter: plan.formatter,
                 fixer: plan.fixer,
                 problems: BTreeMap::new(),
+                unready: plan.unready,
             };
             self.lsp.open.insert(path, open);
         }
@@ -245,12 +261,84 @@ impl Workspace {
             }
             self.lsp.open.remove(&path);
             self.lsp.problems.remove(&path);
+            self.lsp.watch.closed(&path);
         }
+        self.look_soon(cx);
         self.ask_trust_if_needed(cx);
     }
 
-    /// Ends every server and starts those that may run.
+    fn want_settings(&mut self, making: &Making, file: &Path) -> Option<String> {
+        if !self.lsp.makers.ready() {
+            let send = self.send.clone();
+            self.lsp.makers = Makers::new(move |made| {
+                let _ = send.unbounded_send(Msg::Made(made));
+            });
+        }
+        self.lsp.makers.want(making, file)
+    }
+
+    pub fn on_made(&mut self, made: Made, cx: &mut Context<Self>) {
+        let then = self.lsp.makers.on_made(made);
+        if let Some(said) = then.say {
+            self.warn(said, cx);
+        }
+        if then.restart {
+            self.start_lsp_again(cx);
+        }
+    }
+
+    /// A file was changed, here or by a program.
+    pub fn lsp_file_changed(&mut self, path: &Path) {
+        self.lsp.makers.saved(path);
+    }
+
+    /// Looks every now and then whether the projects are set up now.
+    fn look_soon(&mut self, cx: &mut Context<Self>) {
+        let files = self.lsp.watch.files();
+        if self.lsp.looking || (files.is_empty() && !self.lsp.makers.any()) {
+            return;
+        }
+        self.lsp.looking = true;
+        let timer = cx.background_executor().timer(needs::LOOK);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                let (plugins, run) = (this.plugins.clone(), this.lsp.run);
+                let files = this.lsp.watch.files();
+                this.job(
+                    move || needs::look_at_all(&plugins, files),
+                    move |this, looks, _, cx| {
+                        this.lsp.looking = false;
+                        this.lsp.makers.look();
+                        // What was looked at may be another folder's by now.
+                        if this.lsp.run == run && this.lsp.watch.changed(looks) {
+                            this.start_lsp_again(cx);
+                        }
+                        this.look_soon(cx);
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    /// What the user can run so that the open files are checked, once for each project.
+    pub fn installs(&self) -> Vec<task::Task> {
+        let open = self.lsp.open.values();
+        let all = open.filter_map(|o| Some(o.unready.as_ref()?.install.as_ref()?.task()));
+        let all: BTreeMap<String, task::Task> = all.map(|t| (t.slot.clone(), t)).collect();
+        all.into_values().collect()
+    }
+
+    /// Ends every server, and what gets settings for them, and starts those that may run.
     pub fn restart_lsp(&mut self, cx: &mut Context<Self>) {
+        self.lsp.makers = Makers::default();
+        self.lsp.told.clear();
+        self.start_lsp_again(cx);
+    }
+
+    fn start_lsp_again(&mut self, cx: &mut Context<Self>) {
         self.lsp.reset();
         for e in self.editors().cloned().collect::<Vec<_>>() {
             e.update(cx, |e, cx| {
@@ -329,6 +417,11 @@ impl Workspace {
                 items,
                 ..
             } => {
+                let unready = self.lsp.open.get(&path).and_then(|o| o.unready.clone());
+                let (items, hidden) = match &unready {
+                    Some(u) => u.real(&server, items),
+                    None => (items, false),
+                };
                 let mut all = self.editors();
                 let Some(first) = all.find(|e| e.read(cx).path() == Some(&path)) else {
                     return;
@@ -338,6 +431,9 @@ impl Workspace {
                 if let Some(open) = self.lsp.open.get_mut(&path) {
                     open.problems.insert(server, found);
                     self.show_problems(&path, cx);
+                }
+                if let Some(unready) = unready.filter(|_| hidden) {
+                    self.tell_unready(&unready, cx);
                 }
             }
             Event::Exited(why) => {
@@ -363,6 +459,17 @@ impl Workspace {
             self.tune_typing(e, cx);
         }
         cx.notify();
+    }
+
+    /// Says once for a project why not all is shown.
+    fn tell_unready(&mut self, unready: &Unready, cx: &mut Context<Self>) {
+        if self.lsp.makers.busy(&unready.folder) || !self.lsp.told.insert(unready.what()) {
+            return;
+        }
+        match &unready.install {
+            Some(install) => self.offer(unready.text.clone(), install.task(), cx),
+            None => self.warn(unready.text.clone(), cx),
+        }
     }
 
     /// Gives a file's editors what all its servers found.

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["shared/*", "tui/*"]
 
 [workspace.package]
-version = "0.14.3"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.92"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -18,6 +18,7 @@ hefest-brain = { path = "shared/brain" }
 hefest-fs = { path = "shared/fs" }
 hefest-git = { path = "shared/git" }
 hefest-lsp = { path = "shared/lsp" }
+hefest-nav = { path = "shared/nav" }
 hefest-plugins = { path = "shared/plugins" }
 hefest-preview = { path = "shared/preview" }
 hefest-sys = { path = "shared/sys" }

@@ -73,7 +73,7 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) {
         // The find field takes only finished text.
-        if self.ed.prompt.is_some() {
+        if self.ed.asks() {
             return;
         }
         self.drop_composed(range);

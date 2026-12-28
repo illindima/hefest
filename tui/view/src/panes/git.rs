@@ -1050,10 +1050,14 @@ fn tab_width(r: &RepoTab) -> u16 {
 }
 
 /// "3m", "5h", "2d", "4w", "8mo", "2y" since `time` (seconds since the epoch).
-pub(crate) fn ago(time: i64) -> String {
-    let now = std::time::SystemTime::now()
+pub(crate) fn now() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+        .map_or(0, |d| d.as_secs())
+}
+
+pub(crate) fn ago(time: i64) -> String {
+    let now = now() as i64;
     let s = (now - time).max(0);
     match s {
         0..60 => "now".into(),

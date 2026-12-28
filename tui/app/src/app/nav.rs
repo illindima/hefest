@@ -1,28 +1,23 @@
 //! Go to definition and back / forward navigation.
 //!
 //! A running language server is asked first (`lsp.rs`). Without one, or when it has no
-//! answer, definitions come from tree-sitter: a whole-word text search
-//! finds the files that mention the name, then each one (in a language that has a
-//! definitions query) is parsed and its definitions read. On a definition already, the
-//! command shows the usages instead, as JetBrains IDEs do.
+//! answer, `hefest-nav` looks for the definition in the files. On a definition already, the
+//! command shows the usages instead.
 
-use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hefest_core::model::files::Places;
-use hefest_core::model::find::{Hit, SearchQuery};
+use hefest_core::model::find::Hit;
 use hefest_editor::Lang;
-use hefest_editor::symbols::definitions_in_text;
+use hefest_nav::Question;
 use hefest_tui_state::{Action, StatusLevel};
 use hefest_tui_view::FindPopup;
 
 use super::App;
 use crate::services::AppMsg;
 
-/// Files parsed per lookup, at most (the ones mentioning the name, nearest first).
-const MAX_CANDIDATES: usize = 2000;
 /// Places remembered for back / forward.
 const NAV_DEPTH: usize = 100;
 
@@ -51,6 +46,8 @@ pub(crate) struct Nav {
     forward: Vec<Location>,
     generation: u64,
     cancel: Option<Arc<AtomicBool>>,
+    /// The definition is only to be shown, not gone to.
+    peek: bool,
 }
 
 impl App {
@@ -107,11 +104,11 @@ impl App {
         self.open_at(target.path, target.line, target.col);
     }
 
-    pub(super) fn goto_definition(&mut self) {
+    /// `peek`: shows it here instead.
+    pub(super) fn goto_definition(&mut self, peek: bool) {
         let pane = self.panes.get(self.state.focused());
-        let word = pane.and_then(|p| p.search_seed(true));
-        let here = self.here();
-        let Some(word) = word else {
+        let word = pane.and_then(|p| p.name_here());
+        let (Some(word), here) = (word, self.here()) else {
             self.set_status(
                 "Put the cursor on a name to go to its definition",
                 StatusLevel::Info,
@@ -119,8 +116,17 @@ impl App {
             return;
         };
         self.stop_lookup();
+        self.nav.peek = peek;
         if !here.as_ref().is_some_and(|h| self.ask_definition(&word, h)) {
             self.search_definition(word, here);
+        }
+    }
+
+    /// From a template to its component, or from the component to its template.
+    pub(super) fn goto_other_side(&mut self) {
+        if let Some(here) = self.here() {
+            self.nav.peek = false;
+            self.look_up(String::new(), Some(here), hefest_nav::other_side);
         }
     }
 
@@ -139,39 +145,59 @@ impl App {
 
     /// Looks for a definition in the text of the files, without a language server.
     pub(super) fn search_definition(&mut self, word: String, here: Option<Location>) {
-        let generation = self.stop_lookup();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.nav.cancel = Some(cancel.clone());
-
-        let places = self.index.places().clone();
-        let files: Vec<String> = self
-            .index
-            .files()
-            .iter()
-            .filter(|f| Lang::detect(Path::new(f)).is_some_and(Lang::has_definitions))
-            .cloned()
-            .collect();
-        // Edited text wins over the file on disk (positions must match the editor).
-        let open: HashMap<PathBuf, String> = self
-            .docs
-            .all()
-            .filter_map(|d| {
-                let d = d.borrow();
-                let keep = d.is_dirty()
-                    || here
-                        .as_ref()
-                        .is_some_and(|h| Some(&h.path) == d.path.as_ref());
-                keep.then(|| Some((d.path.clone()?, d.text().to_string())))
-                    .flatten()
-            })
-            .collect();
         self.set_status(
             format!("Looking for {word}{}", self.glyphs.ellipsis),
             StatusLevel::Info,
         );
+        self.look_up(word, here, hefest_nav::definitions);
+    }
+
+    fn look_up(
+        &mut self,
+        word: String,
+        here: Option<Location>,
+        how: fn(&Question, &AtomicBool) -> Vec<hefest_nav::Definition>,
+    ) {
+        let generation = self.stop_lookup();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.nav.cancel = Some(cancel.clone());
+        // Text as edited wins over the file on disk.
+        let docs = self.docs.all();
+        let open: HashMap<PathBuf, String> = docs
+            .filter_map(|d| {
+                let d = d.borrow();
+                Some((d.path.clone()?, d.text().to_string()))
+            })
+            .collect();
+        let at = here.clone();
+        let question = Question {
+            places: self.index.places().clone(),
+            files: self.index.files().to_vec(),
+            open,
+            line: at.as_ref().map_or(0, |h| h.line),
+            col: at.as_ref().map_or(0, |h| h.col),
+            here: at.map(|h| h.path).unwrap_or_default(),
+            word: word.clone(),
+        };
         let tx = self.msg_tx.clone();
         tokio::task::spawn_blocking(move || {
-            let defs = find_definitions(&places, &files, &open, here.as_ref(), &word, &cancel);
+            let found = how(&question, &cancel);
+            // The kind first, as in a list of definitions.
+            let defs = found.into_iter().map(|d| {
+                let kind = format!("{:<9} ", d.kind);
+                let name = d.hit.ranges.first().cloned().unwrap_or_default();
+                Definition {
+                    at: Location {
+                        path: d.path,
+                        line: d.hit.line.saturating_sub(1),
+                        col: d.hit.col,
+                    },
+                    rel: d.hit.rel,
+                    name: name.start + kind.len()..name.end + kind.len(),
+                    text: format!("{kind}{}", d.hit.text),
+                }
+            });
+            let defs = defs.collect();
             if !cancel.load(Ordering::Relaxed) {
                 let _ = tx.send(AppMsg::Definitions {
                     generation,
@@ -214,7 +240,7 @@ impl App {
                     && (d.at.col..=d.at.col + word.chars().count()).contains(&f.col)
             })
         });
-        if on_definition {
+        if on_definition && !self.nav.peek {
             self.find_usages_of(word);
             return;
         }
@@ -224,6 +250,14 @@ impl App {
             (other_file, d.rel.clone(), d.at.line)
         });
         match defs.len() {
+            0 if word.is_empty() => self.set_status(
+                "No component has this file as its template, and it has none itself",
+                StatusLevel::Info,
+            ),
+            // A path or a tag: its uses are no answer.
+            0 if word.contains(['/', '.', '-']) => {
+                self.set_status(format!("Nothing here defines {word}"), StatusLevel::Info);
+            }
             0 => {
                 self.set_status(
                     format!("No definition of {word} found; showing its uses"),
@@ -231,7 +265,7 @@ impl App {
                 );
                 self.find_usages_of(word);
             }
-            1 => {
+            1 if !self.nav.peek => {
                 let d = defs.remove(0);
                 self.push_nav();
                 self.open_at(d.at.path, d.at.line, d.at.col);
@@ -247,7 +281,10 @@ impl App {
                         ranges: vec![d.name.clone()],
                     })
                     .collect();
-                let title = format!("Definitions of {word} ({n})");
+                let title = match n {
+                    1 => format!("Definition of {word}"),
+                    n => format!("Definitions of {word} ({n})"),
+                };
                 let popup = FindPopup::with_results(title, self.index.places().clone(), word, hits);
                 self.find = Some(popup);
                 self.dispatch(Action::ShowFindPopup);
@@ -258,71 +295,4 @@ impl App {
             }
         }
     }
-}
-
-/// Definitions named `word` in the files that mention it (blocking).
-fn find_definitions(
-    places: &Places,
-    files: &[String],
-    open: &HashMap<PathBuf, String>,
-    here: Option<&Location>,
-    word: &str,
-    cancel: &AtomicBool,
-) -> Vec<Definition> {
-    let query = SearchQuery {
-        pattern: word.to_string(),
-        whole_word: true,
-        case_sensitive: Some(true),
-        ..SearchQuery::default()
-    };
-    let mut candidates: BTreeSet<PathBuf> = BTreeSet::new();
-    if let Some(h) = here {
-        candidates.insert(h.path.clone());
-    }
-    let _ = hefest_fs::search::search(places, files, &query, 50_000, cancel, |hits| {
-        for h in hits {
-            candidates.insert(places.abs(&h.rel));
-        }
-    });
-    let mut out = Vec::new();
-    for path in candidates.into_iter().take(MAX_CANDIDATES) {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let text = match open.get(&path) {
-            Some(t) => t.clone(),
-            None => match hefest_sys::files::read(&path, hefest_sys::files::LARGE) {
-                Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-                Err(_) => continue,
-            },
-        };
-        let defs = definitions_in_text(&path, &text);
-        if !defs.iter().any(|d| d.name == word) {
-            continue;
-        }
-        let lines: Vec<&str> = text.lines().collect();
-        let rel = places.show(&path);
-        for d in defs.into_iter().filter(|d| d.name == word) {
-            let line = lines.get(d.line).copied().unwrap_or_default();
-            let indent = line.len() - line.trim_start().len();
-            let name_byte = line
-                .char_indices()
-                .nth(d.col)
-                .map_or(line.len(), |(i, _)| i);
-            // "fn  pub fn parse(…)": the kind first, as IDEs list definitions.
-            let prefix = format!("{:<9} ", d.kind.label());
-            let start = prefix.len() + name_byte.saturating_sub(indent);
-            out.push(Definition {
-                at: Location {
-                    path: path.clone(),
-                    line: d.line,
-                    col: d.col,
-                },
-                rel: rel.clone(),
-                text: format!("{prefix}{}", line.trim()),
-                name: start..start + word.len(),
-            });
-        }
-    }
-    out
 }

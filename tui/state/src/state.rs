@@ -88,6 +88,8 @@ pub struct AppState {
     pub config: Config,
     /// What is known about languages and tools.
     pub plugins: Plugins,
+    /// What would set up the projects of the open files, for the palette.
+    pub installs: Vec<Task>,
     /// Branch and changes of the workspace repository, when there is one.
     pub git: Option<GitSummary>,
     /// Recently opened workspaces, newest first.
@@ -147,6 +149,7 @@ impl AppState {
             keymap,
             config,
             plugins: Plugins::default(),
+            installs: Vec::new(),
             git: None,
             recent: Vec::new(),
             shells: Vec::new(),

@@ -22,6 +22,16 @@ servers:
     # The virtual environment's, or it finds none of the packages.
     settings:
       python: {pythonPath: "{python}"}
+    # Imports that are found nowhere else either, in pyright's, ty's and pylsp's words.
+    needs:
+      - files: [pyproject.toml, "requirements*.txt", Pipfile, setup.py, setup.cfg]
+        ready: [.venv/pyvenv.cfg, venv/pyvenv.cfg]
+        above: true
+        codes: [reportMissingImports, reportMissingModuleSource, unresolved-import, import-error]
+        install:
+          - {has: uv.lock, run: uv sync}
+          - {has: pdm.lock, run: pdm install}
+        missing: there is no virtual environment (.venv) with its packages
 
   - id: ruff
     name: ruff

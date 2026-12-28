@@ -7,6 +7,7 @@ pub use gpui::{
 pub use hefest_sys::trust;
 
 pub mod agents;
+mod code;
 mod files;
 mod panes;
 mod program;
@@ -189,8 +190,8 @@ pub fn wait_for(
     for _ in 0..500 {
         view.update(cx, |w, cx| {
             let heard = std::mem::take(&mut *w.lsp.heard.lock().unwrap());
-            for (server, event) in heard {
-                w.on_lsp(w.lsp.run, server, event, cx);
+            for (run, server, event) in heard {
+                w.on_lsp(run, server, event, cx);
             }
         });
         cx.run_until_parked();

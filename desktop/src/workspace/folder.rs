@@ -346,6 +346,7 @@ impl Workspace {
                 FsChange::File(rel) => {
                     notes |= of_notes(&rel);
                     self.reload(&self.index.abs(&rel), cx);
+                    self.lsp_file_changed(&self.index.abs(&rel));
                     self.preview_changes(&self.index.abs(&rel), cx);
                     self.look_at_spec(Some(self.index.abs(&rel)), cx);
                     self.index.insert(rel);

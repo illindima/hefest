@@ -7,7 +7,7 @@ impl DiffView {
         let t = self.theme;
         let mut out = String::with_capacity(text.len());
         let mut runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-        for (i, c) in text.char_indices().take(2000) {
+        for (i, c) in text.char_indices().take(LONG) {
             let start = out.len();
             match c {
                 '\t' => out.push_str("    "),
@@ -465,6 +465,63 @@ impl DiffView {
             .child(canvas(measure, paint).size_full())
     }
 
+    /// Below the code, if a line is longer than there is room: moves both sides.
+    fn bar_across(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let (thumb, view) = (self.thumb_across(), cx.entity());
+        let paint = move |b: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            let (from, wide) = thumb;
+            let at = b.origin + point(px(from), px((STRIP - 6.) / 2.));
+            let thumb = fill(Bounds::new(at, size(px(wide), px(6.))), t.thumb);
+            window.paint_quad(thumb.corner_radii(px(3.)));
+        };
+        let measure = move |b: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            view.update(cx, |v, _| v.across_at = b);
+        };
+        div()
+            .id("across")
+            .debug_selector(|| "diff-across".into())
+            .flex_none()
+            .h(px(STRIP))
+            .mr(px(STRIP))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    let (from, wide) = this.thumb_across();
+                    let at = f32::from(e.position.x - this.across_at.left()) - from;
+                    let inside = (0. ..=wide).contains(&at);
+                    this.across = Some(if inside { at } else { wide / 2. });
+                    this.slide_across(e.position, cx);
+                }),
+            )
+            .child(canvas(measure, paint).size_full())
+    }
+
+    /// Where its thumb begins, and how wide it is.
+    fn thumb_across(&self) -> (f32, f32) {
+        let (room, most) = (self.room(), self.most().max(1.));
+        let wide = (self.width * room / (room + most)).max(28.).min(self.width);
+        ((self.width - wide) * self.left / most, wide)
+    }
+
+    fn slide_across(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(grabbed) = self.across else { return };
+        let (_, wide) = self.thumb_across();
+        let from = f32::from(to.x - self.across_at.left()) - grabbed;
+        self.scroll_across(from / (self.width - wide).max(1.) * self.most());
+        cx.notify();
+    }
+
+    fn drag_bars(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !e.dragging() {
+            (self.sliding, self.across) = (false, None);
+        } else if self.sliding {
+            self.slide(e.position, cx);
+        } else {
+            self.slide_across(e.position, cx);
+        }
+    }
+
     /// Puts the middle of what is seen where the strip is pressed.
     fn slide(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
         let b = self.strip_at;
@@ -530,7 +587,7 @@ impl Render for DiffView {
                 .child(label)
         };
         let view = cx.entity();
-        let zoomed = view.clone();
+        let (zoomed, dragged, row) = (view.clone(), view.clone(), px(t.size.code_row));
         div()
             .id("diff")
             .key_context("Diff")
@@ -718,14 +775,30 @@ impl Render for DiffView {
                                 window.insert_hitbox(b, HitboxBehavior::Normal)
                             },
                             move |b, hitbox, window, _| {
+                                // A bar that is held follows the pointer wherever it goes.
+                                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                                    if phase.bubble() {
+                                        dragged.update(cx, |v, cx| v.drag_bars(e, cx));
+                                    }
+                                });
                                 window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
                                     // Before the list, which would scroll.
-                                    if phase.capture()
-                                        && e.modifiers.secondary(cx)
-                                        && hitbox.should_handle_scroll(window)
-                                    {
+                                    if !phase.capture() || !hitbox.should_handle_scroll(window) {
+                                        return;
+                                    }
+                                    if e.modifiers.secondary(cx) {
                                         cx.stop_propagation();
                                         zoomed.update(cx, |v, cx| v.zoom(e, b.top(), window, cx));
+                                        return;
+                                    }
+                                    let d = e.delta.pixel_delta(row);
+                                    // Fingers always drift a little: the way that was meant.
+                                    if d.x.abs() > d.y.abs() {
+                                        cx.stop_propagation();
+                                        zoomed.update(cx, |v, cx| {
+                                            v.scroll_across(v.left - f32::from(d.x));
+                                            cx.notify();
+                                        });
                                     }
                                 });
                             },
@@ -750,26 +823,13 @@ impl Render for DiffView {
                     )
                     .when(!self.rows.is_empty(), |d| d.child(self.strip(cx))),
             )
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                this.sliding &= e.dragging();
-                if this.sliding {
-                    this.slide(e.position, cx);
-                }
-            }))
+            .when(self.most() > 0. && self.width > 0., |d| {
+                d.child(self.bar_across(cx))
+            })
             .on_action(cx.listener(|this, _: &CopyText, _, cx| {
                 let text = this.copied();
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-            }))
-            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                let d = e.delta.pixel_delta(px(this.theme.size.code_row));
-                if d.x.abs() > d.y.abs() {
-                    let columns = if this.split { 2. } else { 1. };
-                    let room = this.width / columns - this.numbers * 2. / columns - 40.;
-                    let most = (this.longest - room).max(0.);
-                    this.left = (this.left - f32::from(d.x)).clamp(0., most);
-                    cx.notify();
                 }
             }))
     }

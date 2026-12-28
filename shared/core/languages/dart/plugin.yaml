@@ -7,3 +7,11 @@ servers:
       - command: dart
         args: [language-server]
         install: install the Dart SDK
+    needs:
+      - files: pubspec.yaml
+        ready: .dart_tool/package_config.json
+        above: true
+        install:
+          - {holds: 'sdk:\s*flutter', run: flutter pub get}
+          - {run: dart pub get}
+        missing: its packages are not installed

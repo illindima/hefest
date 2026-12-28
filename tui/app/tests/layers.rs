@@ -4,7 +4,7 @@
 //! shared/   what both versions are built from
 //!   domain    diff ← core ← editor                              no I/O
 //!   adapters  sys, fs, git, term, brain, lsp, plugins, preview,    the outside world, behind
-//!             tracker, update, agents                           domain types
+//!             tracker, update, agents, nav                    domain types
 //! tui/      the terminal version: state ← view (+ store) ← app
 //! desktop/  the one with its own window: a workspace of its own
 //! ```
@@ -43,6 +43,11 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "hefest-git",
         ],
     ),
+    // Definitions without a language server: finds files, reads them, and parses them.
+    (
+        "hefest-nav",
+        &["hefest-core", "hefest-editor", "hefest-sys", "hefest-fs"],
+    ),
     ("hefest-tui-state", &["hefest-core"]),
     ("hefest-tui-store", &[]),
     // The terminal pane draws the emulator's grid directly: copying it into a domain type
@@ -72,6 +77,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "hefest-tui-store",
             "hefest-brain",
             "hefest-lsp",
+            "hefest-nav",
             "hefest-plugins",
             "hefest-update",
             "hefest-agents",

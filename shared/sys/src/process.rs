@@ -172,6 +172,11 @@ impl ProcessTree {
         self.pid
     }
 
+    /// The process ended by itself: its number may soon be another one's.
+    pub fn forget(mut self) {
+        self.pid = None;
+    }
+
     /// Ends the process and its descendants. Safe to call more than once.
     pub fn kill(&mut self) {
         let Some(pid) = self.pid.take() else { return };

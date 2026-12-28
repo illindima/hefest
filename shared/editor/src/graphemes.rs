@@ -80,6 +80,29 @@ pub fn line_len_without_break(line: RopeSlice<'_>) -> usize {
     }
 }
 
+/// How many cells the widest line takes, nearly: for a scroll bar. It looks at every byte once and
+/// shapes nothing, so that it is quick for large files, too.
+pub fn widest<'a>(chunks: impl Iterator<Item = &'a str>, tab_width: usize) -> usize {
+    let tab = tab_width.max(1);
+    let (mut most, mut col) = (0, 0);
+    for b in chunks.flat_map(str::bytes) {
+        match b {
+            b'\n' => {
+                most = most.max(col);
+                col = 0;
+            }
+            b'\r' => {}
+            b'\t' => col += tab - col % tab,
+            // The rest of a letter that has begun.
+            0x80..=0xbf => {}
+            // Chinese, Japanese and Korean, and pictures.
+            0xe3..=0xed | 0xf0.. => col += 2,
+            _ => col += 1,
+        }
+    }
+    most.max(col)
+}
+
 /// Visual column of `char_in_line` (a char offset inside the line).
 pub fn visual_col(line: RopeSlice<'_>, char_in_line: usize, tab_width: usize) -> usize {
     let end = char_in_line.min(line_len_without_break(line));
@@ -219,6 +242,17 @@ pub fn next_word_end(rope: &Rope, pos: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_widest_line_is_found() {
+        let of = |t: &str| widest(std::iter::once(t), 4);
+        assert_eq!(of(""), 0);
+        assert_eq!(of("ab\n\tabc\r\nx"), 7);
+        assert_eq!(of("a\tb"), 5);
+        assert_eq!(of("Привіт\n日本"), 6);
+        // A line may be spread over several pieces.
+        assert_eq!(widest(["ab", "cd\ne"].into_iter(), 4), 4);
+    }
 
     #[test]
     fn crlf_and_combining_are_single_graphemes() {

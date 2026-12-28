@@ -15,12 +15,15 @@ use hefest_core::PaneId;
 use hefest_core::config::lsp::{language_id, language_key};
 use hefest_core::model::diagnostic::Diagnostic;
 use hefest_core::model::find::Hit;
+use hefest_core::model::task::Task;
 use hefest_editor::complete::{Accepted, Ask};
 use hefest_editor::document::Indent;
 use hefest_editor::{DocId, Selection};
 use hefest_lsp::client::OnEvent;
+use hefest_lsp::make::{Made, Makers, Making};
+use hefest_lsp::needs::{self, Unready, Watch};
 use hefest_lsp::position::unit_col;
-use hefest_lsp::servers::{self, Fix, Launch};
+use hefest_lsp::servers::{self, Fix, Folder, Launch};
 use hefest_lsp::{Answer, Client, Encoding, Event, Pos, RawDiagnostic, Rewrite};
 use hefest_tui_state::StatusLevel;
 use hefest_tui_view::PaneMsg;
@@ -49,6 +52,8 @@ struct Open {
     version: u64,
     formatter: Option<String>,
     fixer: Option<(String, Fix)>,
+    /// Its project is not set up: not all its problems are real.
+    unready: Option<Unready>,
 }
 
 #[derive(Default)]
@@ -116,6 +121,14 @@ pub struct Lsp {
     servers: HashMap<String, Server>,
     /// What has no server to run (told once), and servers that failed.
     skipped: HashSet<String>,
+    /// The projects of which was said that they are not set up.
+    told: HashSet<String>,
+    /// Gets the build settings some projects lack, and where they are kept.
+    pub(super) makers: Makers,
+    pub(super) made: Option<PathBuf>,
+    watch: Watch,
+    /// The next look at what the projects have is due.
+    looking: bool,
     open: HashMap<PathBuf, Open>,
     problems: HashMap<PathBuf, Problems>,
     generation: u64,
@@ -154,6 +167,13 @@ impl Lsp {
         }
     }
 
+    /// How many problems of a file are known, once a server has said so.
+    #[cfg(test)]
+    pub fn shown(&self, path: &Path) -> Option<usize> {
+        let all = &self.problems.get(path)?.by_server;
+        Some(all.values().map(|(_, items)| items.len()).sum())
+    }
+
     /// The running servers of an open file.
     fn of(&self, path: &Path) -> impl Iterator<Item = &Server> {
         let ids = self.open.get(path).into_iter().flat_map(|o| &o.servers);
@@ -179,11 +199,20 @@ impl Lsp {
 
     /// Forgets everything (a new workspace); servers stop as their clients drop.
     pub fn reset(&mut self) {
-        let connect = self.connect.take();
-        let sources = self.sources.take();
+        self.makers = Makers::default();
+        self.told.clear();
+        self.start_again();
+    }
+
+    /// Ends the servers; those that are needed start with the next update.
+    fn start_again(&mut self) {
         *self = Lsp {
-            connect,
-            sources,
+            connect: self.connect.take(),
+            sources: self.sources.take(),
+            made: self.made.take(),
+            makers: std::mem::take(&mut self.makers),
+            told: std::mem::take(&mut self.told),
+            looking: self.looking,
             // Late answers must not be taken for new ones.
             token: self.token,
             run: self.run + 1,
@@ -231,6 +260,12 @@ impl App {
             let text = d.text().to_string();
             drop(d);
             let testing = self.lsp.connect.is_some();
+            let made = self.lsp.made.clone();
+            let folder = Folder {
+                root: &root,
+                trusted: self.trusts.yes(&root),
+                made: made.as_deref(),
+            };
             let plan = servers::plan(
                 &self.state.config.lsp,
                 &self.state.plugins,
@@ -242,8 +277,7 @@ impl App {
                     }
                     hefest_sys::shells::which(program)
                 },
-                &root,
-                self.trusts.yes(&root),
+                folder,
             );
             let plan = match root == self.index.root() {
                 true => plan,
@@ -257,6 +291,11 @@ impl App {
                     self.set_status(m.text, StatusLevel::Info);
                 }
             }
+            if let Some(said) = plan.making.and_then(|m| self.want_settings(&m, &path)) {
+                self.set_status(said, StatusLevel::Info);
+            }
+            let plugins = &self.state.plugins;
+            self.lsp.watch.opened(plugins, &key, &path, &root);
             let mut ids = Vec::new();
             for launch in plan.servers {
                 if self.start_server(&launch, &root)
@@ -271,6 +310,7 @@ impl App {
                 version,
                 formatter: plan.formatter,
                 fixer: plan.fixer,
+                unready: plan.unready,
             };
             self.lsp.open.insert(path, open);
         }
@@ -293,10 +333,79 @@ impl App {
                 }
             }
             self.lsp.problems.remove(&path);
+            self.lsp.watch.closed(&path);
         }
+        self.state.installs = self.installs();
+        self.look_soon();
         self.push_problems();
         self.tune_typing();
         self.ask_trust_if_needed();
+    }
+
+    fn want_settings(&mut self, making: &Making, file: &Path) -> Option<String> {
+        if !self.lsp.makers.ready() {
+            let tx = self.msg_tx.clone();
+            self.lsp.makers = Makers::new(move |made| {
+                let _ = tx.send(AppMsg::Made(made));
+            });
+        }
+        self.lsp.makers.want(making, file)
+    }
+
+    pub(super) fn on_made(&mut self, made: Made) {
+        let then = self.lsp.makers.on_made(made);
+        if let Some(said) = then.say {
+            self.set_status(said, StatusLevel::Warn);
+        }
+        if then.restart {
+            self.lsp.start_again();
+        }
+    }
+
+    /// Looks every now and then whether the projects are set up now.
+    fn look_soon(&mut self) {
+        let files = self.lsp.watch.files();
+        if self.lsp.looking || (files.is_empty() && !self.lsp.makers.any()) {
+            return;
+        }
+        self.lsp.looking = true;
+        let (tx, run) = (self.msg_tx.clone(), self.lsp.run);
+        let plugins = self.state.plugins.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(needs::LOOK).await;
+            tokio::task::spawn_blocking(move || {
+                let _ = tx.send(AppMsg::LspLooked(run, needs::look_at_all(&plugins, files)));
+            });
+        });
+    }
+
+    pub(super) fn on_looked(&mut self, run: u64, looks: Vec<(PathBuf, u64)>) {
+        self.lsp.looking = false;
+        self.lsp.makers.look();
+        // What was looked at may be another folder's by now.
+        if self.lsp.run == run && self.lsp.watch.changed(looks) {
+            self.lsp.start_again();
+        }
+    }
+
+    /// What the user can run so that the open files are checked, once for each project.
+    fn installs(&self) -> Vec<Task> {
+        let open = self.lsp.open.values();
+        let all = open.filter_map(|o| Some(o.unready.as_ref()?.install.as_ref()?.task()));
+        let all: BTreeMap<String, Task> = all.map(|t| (t.slot.clone(), t)).collect();
+        all.into_values().collect()
+    }
+
+    /// Says once for a project why not all is shown.
+    fn tell_unready(&mut self, unready: &Unready) {
+        if self.lsp.makers.busy(&unready.folder) || !self.lsp.told.insert(unready.what()) {
+            return;
+        }
+        let how = match &unready.install {
+            Some(_) => " (it is in the palette, too)",
+            None => "",
+        };
+        self.set_status(format!("{}{how}", unready.text), StatusLevel::Info);
     }
 
     /// Lets editors know what their files' servers can do.
@@ -380,6 +489,15 @@ impl App {
                 items,
                 ..
             } => {
+                let unready = self.lsp.open.get(&path).and_then(|o| o.unready.clone());
+                let mut items = items;
+                if let Some(unready) = unready {
+                    let hidden;
+                    (items, hidden) = unready.real(&server, items);
+                    if hidden {
+                        self.tell_unready(&unready);
+                    }
+                }
                 self.lsp.generation += 1;
                 // An empty list is kept too: editors showing the file clear it.
                 let problems = self.lsp.problems.entry(path).or_default();

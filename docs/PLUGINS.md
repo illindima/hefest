@@ -80,12 +80,13 @@ The first program of `run` that is there is used.
 | `id` | makes it a tool that runs **besides** the language's own server, such as a linter. Without it, it is the language's own server, of which a file has one. The name is also its key in `lsp.servers` in `config.yaml` |
 | `name` | for messages |
 | `when` | conditions, below |
-| `replaces` | languages whose own server is not needed beside it |
+| `replaces` | languages whose own server is not needed beside it: it runs if it is there, and nothing is said if it is not |
 | `formats: true` | it formats the file, before the language's own server |
 | `fixer` | how it fixes what it finds: a kind of code action (`source.fixAll.ruff`), or a request of its own (`tool/fix`) |
 | `settings` | its settings, by the section it asks for; `"{python}"` is the virtual environment's Python |
 | `modules` | npm packages; `{modules}` in `args` becomes the `node_modules` folders that have them |
-| `missing` | what to say when its program is not there. Without it nothing is said |
+| `missing` | what to say when its program is not there. Without it nothing is said. `{major:package}` in it becomes the major version of an npm package the project uses |
+| `needs` | what a project needs before the server can check it, below |
 
 **Conditions** look for something in the file's folder or the nearest one above it. All of them
 have to hold.
@@ -96,6 +97,34 @@ when:
   - {has: node_modules/typescript/lib, without: tsserver.js}  # and this is not inside
   - {near: program, has: lib}                                 # around the program instead
 ```
+
+**What a project needs:** without its packages or build settings, a server reports errors the code
+does not have. `needs` is a list; the nearest folder with one of `files` counts.
+
+```yaml
+needs:
+  - files: [CMakeLists.txt]              # such a project; * is anything: "*.xcodeproj"
+    ready: [compile_commands.json]       # one of these beside it: nothing to do
+    above: true                          # or in a folder above it
+    signs: [pp_file_not_found]           # only if the server reports one of these codes
+    make:                                # Hefest gets the settings, in a folder of its own
+      - {file: CMakeLists.txt, command: cmake, args: [-S, "{folder}", -B, "{made}"]}
+    args: ["--compile-commands-dir={made}"]   # what the server is told then
+    missing: this project has no compile_commands.json
+  - files: package.json
+    holds: '"dependencies"'              # only if the file has this (a regular expression)
+    ready: node_modules
+    codes: ["2307"]                      # only problems with these codes are false
+    install:                             # offered to the user; the first that fits
+      - {has: pnpm-lock.yaml, run: pnpm install}
+      - {run: npm install}
+    missing: its packages are not installed
+```
+
+`{made:relative}` is the same folder as seen from the opened one, and `once: true` is for a server
+that reads `ready` only when it starts. `command: xcodebuild` without `args` is Hefest's own way with
+Xcode projects. What `make` runs is only run in folders the user trusts, and shown with the other
+programs when a plugin is installed.
 
 **Its own code:** an argument `"{text:server.js}"` becomes the text of the file `server.js` in the
 plugin's folder, for `node -e` or `python3 -c`. The `eslint-prettier` plugin works like that.

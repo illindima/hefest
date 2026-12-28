@@ -11,6 +11,11 @@ pub struct LspConfig {
     pub enabled: bool,
     /// Show each problem's message at the end of its line.
     pub inline_messages: bool,
+    /// Get build settings from Xcode, CMake and Meson when a project has none for its
+    /// server, and keep them in Hefest's own folder. Only in folders the user trusts.
+    pub prepare: bool,
+    /// Hide the errors a server reports only because the project is not set up yet.
+    pub hide_false_errors: bool,
     /// Per language (lowercase name, as in the status bar): the server to run instead of
     /// the built-in choice. An empty `command` turns checking off for that language.
     /// `angular`, `eslint`, `prettier` and `ruff` name the tools that come on top.
@@ -22,6 +27,8 @@ impl Default for LspConfig {
         Self {
             enabled: true,
             inline_messages: true,
+            prepare: true,
+            hide_false_errors: true,
             servers: BTreeMap::new(),
         }
     }

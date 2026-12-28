@@ -344,7 +344,7 @@ impl Lang {
     /// The query that finds code of other languages inside this one.
     fn injection_source(self) -> Option<&'static str> {
         match self {
-            Lang::Vue => Some(include_str!("../queries/vue_injections.scm")),
+            Lang::Vue | Lang::Html => Some(include_str!("../queries/vue_injections.scm")),
             _ => None,
         }
     }
@@ -642,6 +642,41 @@ fn injected_ranges(config: &LangConfig, tree: &Tree, rope: &Rope) -> Vec<(Lang, 
     out
 }
 
+/// The expressions in a page, for the parser: Angular's, Vue's and those of others are close
+/// enough to TypeScript. All else is blank, so that each stays where it is, and each is a
+/// statement of its own: two of them are not one call.
+fn expressions_alone(rope: &Rope) -> Option<Rope> {
+    let text = rope.to_string();
+    let found = crate::markup::expressions(&text);
+    if found.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let blank = |out: &mut String, part: &str| {
+        out.extend(part.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }));
+    };
+    let mut done = 0;
+    for r in found {
+        // One inside another is part of it.
+        if r.start < done {
+            continue;
+        }
+        blank(&mut out, &text[done..r.start]);
+        out.push_str(&text[r.clone()]);
+        done = r.end;
+        if text
+            .as_bytes()
+            .get(done)
+            .is_some_and(|b| b.is_ascii() && *b != b'\n')
+        {
+            out.push(';');
+            done += 1;
+        }
+    }
+    blank(&mut out, &text[done..]);
+    Some(Rope::from_str(&out))
+}
+
 /// Parses the code embedded in `tree` (a Vue file's script and style), each language as
 /// one tree over its ranges.
 pub fn parse_injections(
@@ -651,7 +686,16 @@ pub fn parse_injections(
     parsers: &mut HashMap<Lang, Parser>,
 ) -> Vec<Injection> {
     let mut out = Vec::new();
-    for (lang, ranges) in injected_ranges(config, tree, rope) {
+    let inside = injected_ranges(config, tree, rope);
+    let inside = inside.into_iter().filter(|(_, r)| !r.is_empty());
+    let mut inside: Vec<_> = inside.map(|(l, r)| (l, r, None)).collect();
+    if matches!(config.lang, Lang::Html | Lang::Vue)
+        && let Some(alone) = expressions_alone(rope)
+    {
+        // Last, and apart from the scripts: it is a tree of its own.
+        inside.push((Lang::TypeScript, Vec::new(), Some(alone)));
+    }
+    for (lang, ranges, alone) in inside {
         let Some(inner) = lang.config() else {
             continue;
         };
@@ -665,7 +709,7 @@ pub fn parse_injections(
         if parser.set_included_ranges(&ranges).is_err() {
             continue;
         }
-        let parsed = parse(parser, rope, None);
+        let parsed = parse(parser, alone.as_ref().unwrap_or(rope), None);
         // The parser is shared: give it the whole text back for the next document.
         let _ = parser.set_included_ranges(&[]);
         if let Some(tree) = parsed {
@@ -733,6 +777,15 @@ impl Syntax {
         let mut spans = highlight(rope, tree, &self.config, byte_range.clone());
         for inj in &self.injections {
             spans.extend(highlight(rope, &inj.tree, &inj.config, byte_range.clone()));
+        }
+        if self.config.lang == Lang::Html {
+            let shown = rope.byte_slice(byte_range.clone()).to_string();
+            let words = crate::markup::steering(&shown).into_iter();
+            spans.extend(words.map(|r| Span {
+                start: byte_range.start + r.start,
+                end: byte_range.start + r.end,
+                hl: Hl::Keyword,
+            }));
         }
         spans
     }
@@ -938,8 +991,18 @@ pub fn highlight_code(lang: &str, path: &std::path::Path, text: &str) -> Vec<Spa
 
 /// Like [`highlight_code`], for all of the code at once: the ranges do not overlap.
 pub fn color_code(lang: &str, text: &str) -> Vec<(std::ops::Range<usize>, Hl)> {
+    flat(&highlight_code(lang, std::path::Path::new(""), text), text)
+}
+
+/// The colors of one line of the file at `path`, without the lines around it.
+pub fn color_line(path: &std::path::Path, line: &str) -> Vec<(std::ops::Range<usize>, Hl)> {
+    flat(&highlight_text(path, line), line)
+}
+
+/// One color for each piece: the innermost span's.
+fn flat(spans: &[Span], text: &str) -> Vec<(std::ops::Range<usize>, Hl)> {
     let mut looks: Vec<Option<Hl>> = vec![None; text.len()];
-    for s in highlight_code(lang, std::path::Path::new(""), text) {
+    for s in spans {
         let end = s.end.min(looks.len());
         looks[s.start.min(end)..end].fill(Some(s.hl));
     }
@@ -956,6 +1019,46 @@ pub fn color_code(lang: &str, text: &str) -> Vec<(std::ops::Range<usize>, Hl)> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn templates_have_the_colors_of_their_code() {
+        let text = "@if (count > 1) {\n  <p [a]=\"b.c(true)\" class=\"x\">{{ 'hi' }} if</p>\n}\n\
+                    <script>const n = 1;</script>\n";
+        let spans = highlight_text(std::path::Path::new("a.html"), text);
+        let of = |what: &str| {
+            let from = text.find(what).unwrap_or(usize::MAX);
+            let over = |s: &&Span| s.start <= from && s.end >= from + what.len();
+            spans.iter().rfind(over).map(|s| s.hl)
+        };
+        assert_eq!(of("@if"), Some(Hl::Keyword));
+        assert_eq!(of("1"), Some(Hl::Number));
+        assert_eq!(of("c"), of("count"));
+        assert_eq!(of("'hi'"), Some(Hl::String));
+        assert_eq!(of(" if<"), None);
+        assert_eq!(of("const"), Some(Hl::Keyword));
+        assert_eq!(of("true"), highlight_of("true"));
+    }
+
+    #[test]
+    fn expressions_next_to_each_other_are_not_one() {
+        let text = "<a [b]=\"sum\" c=\"EUR\" />\n<d (e)=\"pay()\" [f]=\"[1]\">{{ é }}</d>\n";
+        let spans = highlight_text(std::path::Path::new("a.html"), text);
+        let of = |what: &str| {
+            let from = text.find(what).unwrap_or(usize::MAX);
+            let over = |s: &&Span| s.start <= from && s.end >= from + what.len();
+            spans.iter().rfind(over).map(|s| s.hl)
+        };
+        assert_eq!(of("EUR"), Some(Hl::String));
+        assert_eq!(of("pay"), Some(Hl::Function));
+        assert_ne!(of("sum"), of("pay"));
+        assert_eq!(of("d "), of("a "), "a tag is a tag");
+    }
+
+    fn highlight_of(code: &str) -> Option<Hl> {
+        highlight_code("typescript", std::path::Path::new(""), code)
+            .last()
+            .map(|s| s.hl)
+    }
 
     #[test]
     fn code_gets_one_colour_at_each_place() {

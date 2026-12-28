@@ -121,7 +121,7 @@ fn stem(path: &str) -> &str {
 }
 
 /// Whether a file is called that, where `*` is anything.
-fn named(path: &str, patterns: &[String]) -> bool {
+pub fn named(path: &str, patterns: &[String]) -> bool {
     let name = file(path).to_lowercase();
     patterns.iter().any(|p| {
         let p = p.to_lowercase();

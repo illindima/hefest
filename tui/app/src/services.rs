@@ -41,6 +41,10 @@ pub enum AppMsg {
         server: String,
         event: hefest_lsp::Event,
     },
+    /// Build settings for a server, or that there are none.
+    Made(hefest_lsp::make::Made),
+    /// What the projects of the open files have now, and in which run of the servers.
+    LspLooked(u64, Vec<(PathBuf, u64)>),
     /// The request with this token has had its time.
     LspLate(u64),
     /// What of the folder's projects can be run, tested or built.

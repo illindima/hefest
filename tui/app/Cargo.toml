@@ -22,6 +22,7 @@ hefest-brain.workspace = true
 hefest-agents.workspace = true
 hefest-preview.workspace = true
 hefest-lsp.workspace = true
+hefest-nav.workspace = true
 hefest-plugins.workspace = true
 hefest-tracker.workspace = true
 hefest-update.workspace = true

@@ -50,6 +50,10 @@ pub struct Marks {
     /// Whether the editor shows who wrote its lines, and who wrote the committed ones.
     blame: bool,
     blamed: Option<Arc<Blame>>,
+    /// Git is being asked who.
+    asking: bool,
+    /// Goes up with every new base or blame: marks made from older ones are not the last.
+    news: u32,
 }
 
 pub struct Git {

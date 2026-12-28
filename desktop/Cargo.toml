@@ -4,7 +4,7 @@
 
 [package]
 name = "hefest-app"
-version = "0.14.3"
+version = "0.15.0"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
@@ -21,6 +21,7 @@ hefest-editor = { path = "../shared/editor" }
 hefest-fs = { path = "../shared/fs" }
 hefest-git = { path = "../shared/git" }
 hefest-lsp = { path = "../shared/lsp" }
+hefest-nav = { path = "../shared/nav" }
 hefest-plugins = { path = "../shared/plugins" }
 hefest-preview = { path = "../shared/preview" }
 hefest-sys = { path = "../shared/sys" }

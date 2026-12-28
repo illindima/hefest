@@ -41,6 +41,8 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     // Code navigation: ctrl+b as in JetBrains, F12 as in VS Code.
     ("ctrl+b", "nav.definition"),
     ("f12", "nav.definition"),
+    ("alt+f12", "nav.peek"),
+    ("ctrl+f12", "nav.other_side"),
     ("ctrl+alt+left", "nav.back"),
     ("ctrl+alt+right", "nav.forward"),
     ("ctrl+shift+o", "workspace.open"),

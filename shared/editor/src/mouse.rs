@@ -129,7 +129,14 @@ impl Editor {
             .len_lines()
             .saturating_sub(self.view_height.max(1));
         self.scroll_line = self.scroll_line.saturating_add_signed(lines).min(max_line);
-        self.scroll_col = self.scroll_col.saturating_add_signed(cols);
+        if cols != 0 {
+            // A little room after the longest line, for the cursor.
+            let all = crate::graphemes::widest(doc.text().chunks(), doc.tab_width) + 4;
+            let most = all.saturating_sub(self.view_width);
+            // The cursor may have led further than that.
+            let most = most.max(self.scroll_col.min(all));
+            self.scroll_col = self.scroll_col.saturating_add_signed(cols).min(most);
+        }
     }
 
     /// Whether a mouse drag is in progress.
@@ -233,6 +240,9 @@ mod tests {
         assert_eq!(ed.scroll_line, 3);
         ed.scroll_by(&d, -10, 0);
         assert_eq!(ed.scroll_line, 0);
+        ed.view_width = 20;
+        ed.scroll_by(&d, 0, 50);
+        assert_eq!(ed.scroll_col, 0, "nothing is longer than the view");
         ed.scroll_by(&d, 1000, 0);
         assert_eq!(ed.scroll_line, 91);
         assert_eq!(ed.primary().head, 0, "the cursor does not move");

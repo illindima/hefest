@@ -39,7 +39,7 @@ mod trees;
 
 pub use diff::{CommitInfo, FileDiffView, PickedLine, Side};
 pub use log::{Commit, GraphBuilder};
-pub use refs::{Blame, BlameLine, Branch, Stash, Worktree};
+pub use refs::{Blame, BlameLine, Branch, LineStory, Stash, Worktree};
 pub use status::{Change, Entry, Head, Operation, Status};
 pub use trees::{RepoTrees, TreeFile, TreeState, home_of};
 

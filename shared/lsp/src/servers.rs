@@ -19,6 +19,9 @@ use hefest_sys::paths::OsDirs;
 use hefest_sys::shells::which_in;
 use serde_json::Value;
 
+use crate::make::Making;
+use crate::needs::{self, Unready};
+
 /// A server to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
@@ -75,6 +78,10 @@ pub struct Plan {
     pub fixer: Option<(String, Fix)>,
     /// Something there was not started because the folder is not trusted.
     pub held: bool,
+    /// The project is not set up for its server: some of what that reports is not so.
+    pub unready: Option<Unready>,
+    /// The settings Hefest can get for it, whether it did before or not.
+    pub making: Option<Making>,
 }
 
 /// The nearest `name` in one of these folders.
@@ -85,7 +92,7 @@ fn nearest<'p>(mut dirs: impl Iterator<Item = &'p Path>, name: &str) -> Option<P
 /// The topmost folder whose programs count for the opened one: itself, or the repository it is
 /// a part of. That has to be the user's own, in their home folder: above it, anyone with an
 /// account here may have put a `node_modules`.
-fn top(root: &Path, home: Option<&Path>) -> PathBuf {
+pub(crate) fn top(root: &Path, home: Option<&Path>) -> PathBuf {
     let home = home.filter(|h| root.starts_with(h));
     let mut above = root
         .ancestors()
@@ -314,20 +321,69 @@ impl Plan {
         self.servers.iter_mut().for_each(|s| own(&mut s.id));
         self.formatter.iter_mut().for_each(own);
         self.fixer.iter_mut().for_each(|f| own(&mut f.0));
+        self.unready.iter_mut().for_each(|u| own(&mut u.server));
         self
+    }
+
+    /// Looks at what the project needs for this server, and tells the server where the
+    /// settings are that Hefest got for it.
+    fn set_up(
+        &mut self,
+        mut launch: Launch,
+        known: &Server,
+        find: &Finder,
+        config: &LspConfig,
+        folder: &Folder,
+    ) -> Launch {
+        let found = needs::look(&known.needs, find.file, &find.top);
+        let Some(found) = found.filter(|f| f.ready.is_none()) else {
+            return launch;
+        };
+        // One the user names in place of the known ones may not know these arguments.
+        let ours = launch.program.file_stem().is_some_and(|p| {
+            let mut all = known.run.iter();
+            all.any(|r| Some(r.command.as_str()) == p.to_str())
+        });
+        if let Some(made) = folder.made
+            && config.prepare
+            && folder.trusted
+            && ours
+            && let Some(making) = Making::of(&found, find.file, &find.top, find.path, made)
+        {
+            let there = making.settings().is_file();
+            let args = there.then(|| making.fill(&found.need.args, folder.root));
+            self.making = Some(making);
+            if let Some(args) = args.flatten() {
+                launch.id = format!("{} {}", launch.id, args.join(" "));
+                launch.args.extend(args);
+                return launch;
+            }
+        }
+        if config.hide_false_errors {
+            self.unready = Some(Unready::new(&found, &launch.id, &find.top));
+        }
+        launch
     }
 }
 
-/// The servers for `file`, in the language `key`. `path` finds a program on `PATH`; `trusted`
-/// is whether `root`, the opened folder, may run code of its own.
+/// The opened folder a file is in.
+#[derive(Debug, Clone, Copy)]
+pub struct Folder<'a> {
+    pub root: &'a Path,
+    /// Whether it may run code of its own.
+    pub trusted: bool,
+    /// Where Hefest keeps the settings it gets for projects. Without it, it gets none.
+    pub made: Option<&'a Path>,
+}
+
+/// The servers for `file`, in the language `key`. `path` finds a program on `PATH`.
 pub fn plan(
     config: &LspConfig,
     plugins: &Plugins,
     key: &str,
     file: &Path,
     path: &dyn Fn(&str) -> Option<PathBuf>,
-    root: &Path,
-    trusted: bool,
+    folder: Folder,
 ) -> Plan {
     let mut plan = Plan::default();
     if !config.enabled {
@@ -335,9 +391,9 @@ pub fn plan(
     }
     let find = Finder {
         file,
-        top: top(root, OsDirs::detect().home.as_deref()),
+        top: top(folder.root, OsDirs::detect().home.as_deref()),
         path,
-        trusted,
+        trusted: folder.trusted,
         held: Cell::new(false),
     };
     let configured = |name: &str| {
@@ -365,20 +421,24 @@ pub fn plan(
         let none = Server::default();
         let known = own.first().map_or(&none, |(_, s)| *s);
         match find.launch(known, None, "", Some(&run)) {
-            Some(server) => plan.servers.push(server),
+            Some(server) => {
+                let server = plan.set_up(server, known, &find, config, &folder);
+                plan.servers.push(server);
+            }
             None if find.held.get() => plan.held = true,
             None => plan.missing.push(unchecked(key, &run)),
         }
-    } else if !replaced && !config.off(key) {
+    } else if !config.off(key) {
         let own: Vec<_> = own.into_iter().filter(|(_, s)| find.applies(s)).collect();
         let mut found = own
             .iter()
-            .filter_map(|(p, s)| find.launch(s, Some(&p.texts), &p.name, None));
-        if let Some(server) = found.next() {
+            .filter_map(|(p, s)| Some((*s, find.launch(s, Some(&p.texts), &p.name, None)?)));
+        if let Some((known, server)) = found.next() {
+            let server = plan.set_up(server, known, &find, config, &folder);
             plan.servers.push(server);
         } else if find.held.get() {
             plan.held = true;
-        } else {
+        } else if !replaced {
             let mut runs = own.iter().flat_map(|(_, s)| &s.run);
             let hint = runs.clone().find(|r| !r.install.is_empty());
             if let Some(run) = hint.or(runs.next()) {
@@ -407,12 +467,41 @@ pub fn plan(
             }),
             (None, None) if !server.missing.is_empty() => plan.missing.push(Missing {
                 what: id.to_string(),
-                text: server.missing.clone(),
+                text: with_major(&server.missing, file),
             }),
             (None, None) => {}
         }
     }
     plan
+}
+
+/// `{major:package}` in a text becomes the major version of a package the project uses, for
+/// tools that have to be of the same version. `latest`, where that is not known.
+fn with_major(text: &str, file: &Path) -> String {
+    let Some((before, rest)) = text.split_once("{major:") else {
+        return text.to_string();
+    };
+    let Some((package, after)) = rest.split_once('}') else {
+        return text.to_string();
+    };
+    let version = |path: PathBuf, at: &[&str]| -> Option<u32> {
+        let text = hefest_sys::files::read(&path, 1024 * 1024).ok()?;
+        let all: serde_json::Value = serde_json::from_slice(&text).ok()?;
+        let found = at.iter().try_fold(&all, |v, key| v.get(key))?.as_str()?;
+        // `^20.1.0`, `~20`, `>=20 <21`: the first number.
+        let digits = found.trim_start_matches(|c: char| !c.is_ascii_digit());
+        let end = digits.find(|c: char| !c.is_ascii_digit());
+        digits[..end.unwrap_or(digits.len())].parse().ok()
+    };
+    let known = file.ancestors().skip(1).find_map(|dir| {
+        let installed = dir.join("node_modules").join(package).join("package.json");
+        let wanted = |of| version(dir.join("package.json"), &[of, package]);
+        version(installed, &["version"])
+            .or_else(|| wanted("dependencies"))
+            .or_else(|| wanted("devDependencies"))
+    });
+    let known = known.map_or("latest".into(), |v| v.to_string());
+    format!("{before}{known}{after}")
 }
 
 /// A language without its server.
@@ -451,7 +540,14 @@ mod tests {
         }
     }
 
-    /// With the plugins that come with Hefest.
+    fn open(root: &Path, trusted: bool) -> Folder<'_> {
+        Folder {
+            root,
+            trusted,
+            made: None,
+        }
+    }
+
     /// The test's folder: the one the system made for it.
     fn base(file: &Path) -> &Path {
         let temp = std::env::temp_dir();
@@ -459,6 +555,7 @@ mod tests {
         file.ancestors().find(own).unwrap_or(Path::new("/"))
     }
 
+    /// With the plugins that come with Hefest.
     fn plan(
         config: &LspConfig,
         key: &str,
@@ -471,8 +568,7 @@ mod tests {
             key,
             file,
             path,
-            base(file),
-            true,
+            open(base(file), true),
         )
     }
 
@@ -614,6 +710,18 @@ mod tests {
         assert!(ts.servers[1].args[2].contains(&*modules.to_string_lossy()));
         let html = see(&config, "html", "a.component.html");
         assert_eq!(names(&html), ["ngserver", lint, style]);
+        // The language's own server helps with the rest of a page, but nobody has to have it.
+        assert!(html.missing.is_empty());
+        let both = |p: &str| {
+            let there = p == "vscode-html-language-server";
+            node(p).or_else(|| there.then(|| PathBuf::from("/bin/html")))
+        };
+        let html = root.join("apps/shop/src/a.component.html");
+        let html = plan(&config, "html", &html, &both);
+        assert_eq!(
+            names(&html)[..2],
+            ["vscode-html-language-server", "ngserver"]
+        );
         // Other languages have nothing to do with either.
         let rust = see(&config, "rust", "main.rs");
         assert!(rust.servers.is_empty() && rust.formatter.is_none());
@@ -637,6 +745,43 @@ mod tests {
         assert!(ts.fixer.is_some());
         config.enabled = false;
         assert_eq!(see(&config, "typescript", "a.ts"), Plan::default());
+    }
+
+    #[test]
+    fn a_missing_tool_is_asked_for_in_the_projects_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(root, &["angular.json"]);
+        let file = root.join("src/app.component.html");
+        let said = || {
+            let found = plan(&LspConfig::default(), "html", &file, &|_| None);
+            let angular = found.missing.into_iter().find(|m| m.what == "angular");
+            angular.unwrap().text
+        };
+        assert!(
+            said().ends_with("@angular/language-server@latest"),
+            "{}",
+            said()
+        );
+        let package = |text: &str| std::fs::write(root.join("package.json"), text).unwrap();
+        package(r#"{"dependencies": {"@angular/core": "^20.3.0"}}"#);
+        assert!(
+            said().ends_with("@angular/language-server@20"),
+            "{}",
+            said()
+        );
+        // Whatever stands there, only a number gets into a command.
+        package(r#"{"dependencies": {"@angular/core": "; rm 1; x"}}"#);
+        assert!(said().ends_with("@angular/language-server@1"), "{}", said());
+        // What is installed counts more.
+        let core = root.join("node_modules/@angular/core");
+        std::fs::create_dir_all(&core).unwrap();
+        std::fs::write(core.join("package.json"), r#"{"version": "22.3.4"}"#).unwrap();
+        assert!(
+            said().ends_with("@angular/language-server@22"),
+            "{}",
+            said()
+        );
     }
 
     #[test]
@@ -692,7 +837,8 @@ mod tests {
         let nothing = |_: &str| None;
         let see = |key: &str, path: &dyn Fn(&str) -> Option<PathBuf>| {
             let file = root.join("src/a");
-            super::plan(&config, &Plugins::default(), key, &file, path, root, false)
+            let folder = open(root, false);
+            super::plan(&config, &Plugins::default(), key, &file, path, folder)
         };
         for key in [
             "typescript",
@@ -709,7 +855,12 @@ mod tests {
                 for s in &plan.servers {
                     assert!(s.program.starts_with("/bin"), "{key}: {s:?}");
                     assert!(
-                        ["ruff", "vscode-css-language-server"].contains(&&*s.name),
+                        [
+                            "ruff",
+                            "vscode-css-language-server",
+                            "vscode-html-language-server"
+                        ]
+                        .contains(&&*s.name),
                         "{key}: {s:?}"
                     );
                     assert!(s.settings.is_null() && !s.inside);
@@ -736,8 +887,7 @@ mod tests {
             "go",
             &root.join("a.go"),
             &everything,
-            root,
-            false,
+            open(root, false),
         );
         assert!(go.held && go.servers.is_empty());
         // Nothing there to start: nothing to ask about.
@@ -777,10 +927,201 @@ mod tests {
                 key,
                 &file,
                 &|_| None,
-                &loose,
-                true,
+                open(&loose, true),
             )
         };
         assert!(see("python").servers.is_empty() && see("typescript").servers.is_empty());
+    }
+
+    /// What a file's project needs, with every program there.
+    fn unready(key: &str, file: &Path) -> Option<Unready> {
+        let on_path = |p: &str| Some(PathBuf::from("/bin").join(p));
+        plan(&LspConfig::default(), key, file, &on_path).unready
+    }
+
+    #[test]
+    fn swift_in_an_xcode_project_needs_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(
+            root,
+            &[
+                "light/Light.xcodeproj/project.pbxproj",
+                "light/App/Main.swift",
+                "light/Core/Package.swift",
+                "both/Both.xcodeproj/project.pbxproj",
+                "both/buildServer.json",
+                "space/Space.xcworkspace/contents.xcworkspacedata",
+                "loose/a.swift",
+            ],
+        );
+        let see = |file: &str| unready("swift", &root.join(file));
+        let app = see("light/App/Main.swift").unwrap();
+        assert_eq!(app.folder, root.join("light"));
+        assert!(
+            app.text.starts_with("Errors in light are hidden: "),
+            "{}",
+            app.text
+        );
+        // A package inside is set up, though both have the same server.
+        assert_eq!(see("light/Core/Sources/Core/a.swift"), None);
+        assert_eq!(see("both/App/a.swift"), None);
+        assert!(see("space/App/a.swift").is_some());
+        assert_eq!(see("loose/a.swift"), None);
+        let on_path = |p: &str| Some(PathBuf::from("/bin").join(p));
+        let id = |file: &str| {
+            let plan = plan(&LspConfig::default(), "swift", &root.join(file), &on_path);
+            plan.servers[0].id.clone()
+        };
+        assert_eq!(app.server, id("light/App/Main.swift"));
+        assert_eq!(app.server, id("light/Core/Sources/Core/a.swift"));
+        // The user may want to see them all.
+        let config = LspConfig {
+            hide_false_errors: false,
+            ..LspConfig::default()
+        };
+        let all = plan(
+            &config,
+            "swift",
+            &root.join("light/App/Main.swift"),
+            &on_path,
+        );
+        assert_eq!((all.unready, all.servers.len()), (None, 1));
+    }
+
+    #[test]
+    fn each_language_knows_what_its_projects_need() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |file: &str, text: &str| {
+            let p = root.join(file);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let run = |key: &str, file: &str| {
+            let found = unready(key, &root.join(file))?;
+            let install = found.install.map(|i| (i.folder, i.run));
+            Some(install.map(|(f, r)| {
+                let folder = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                (folder, r)
+            }))
+        };
+        let step = |folder: &str, run: &str| Some(Some((folder.to_string(), run.to_string())));
+
+        // Packages of a workspace are installed where its lock file is.
+        write("web/package.json", r#"{"workspaces": ["packages/*"]}"#);
+        write("web/pnpm-lock.yaml", "");
+        write(
+            "web/packages/a/package.json",
+            r#"{"devDependencies": {"vite": "7"}}"#,
+        );
+        write("web/packages/b/package.json", r#"{"dependencies": {}}"#);
+        assert_eq!(
+            run("typescript", "web/packages/a/a.ts"),
+            step("web", "pnpm install")
+        );
+        assert_eq!(run("tsx", "web/packages/b/b.tsx"), None, "it needs none");
+        write("web/node_modules/vite/package.json", "{}");
+        assert_eq!(run("typescript", "web/packages/a/a.ts"), None);
+        write("js/package.json", r#"{"dependencies": {"a": "1"}}"#);
+        assert_eq!(run("javascript", "js/src/a.js"), step("js", "npm install"));
+
+        write("py/requirements-dev.txt", "");
+        assert_eq!(run("python", "py/a.py"), Some(None));
+        write("py/uv.lock", "");
+        assert_eq!(run("python", "py/a.py"), step("py", "uv sync"));
+        write("py/.venv/pyvenv.cfg", "");
+        assert_eq!(run("python", "py/a.py"), None);
+
+        write("api/src/Api.csproj", "");
+        assert_eq!(run("c#", "api/src/a.cs"), step("api/src", "dotnet restore"));
+        write("api/src/obj/project.assets.json", "");
+        assert_eq!(run("c#", "api/src/a.cs"), None);
+
+        write(
+            "app/pubspec.yaml",
+            "dependencies:\n  flutter:\n    sdk: flutter\n",
+        );
+        assert_eq!(
+            run("dart", "app/lib/a.dart"),
+            step("app", "flutter pub get")
+        );
+        write("app/pubspec.yaml", "name: a\n");
+        assert_eq!(run("dart", "app/lib/a.dart"), step("app", "dart pub get"));
+
+        write("php/composer.json", r#"{"require": {"php": ">=8"}}"#);
+        assert_eq!(run("php", "php/a.php"), None, "it needs none");
+        write(
+            "php/composer.json",
+            r#"{"require": {"php": ">=8", "a/b": "1"}}"#,
+        );
+        assert_eq!(run("php", "php/a.php"), step("php", "composer install"));
+
+        write("c/Makefile", "");
+        assert_eq!(run("c", "c/src/a.c"), Some(None));
+        write("c/build/compile_commands.json", "[]");
+        assert_eq!(run("c++", "c/src/a.cpp"), None);
+        for (key, file) in [("rust", "a.rs"), ("go", "a.go"), ("kotlin", "a.kt")] {
+            assert_eq!(run(key, file), None);
+        }
+    }
+
+    #[test]
+    fn settings_that_hefest_got_are_handed_to_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(
+            root,
+            &[
+                "w/CMakeLists.txt",
+                "w/src/CMakeLists.txt",
+                "w/src/a.c",
+                "w/App.xcodeproj/project.pbxproj",
+                "w/App/a.swift",
+            ],
+        );
+        let made = root.join("state/made");
+        let config = LspConfig::default();
+        let on_path = |p: &str| Some(PathBuf::from("/bin").join(p));
+        let see = |config: &LspConfig, key: &str, file: &str, trusted: bool| {
+            let root = root.join("w");
+            let folder = Folder {
+                made: Some(&made),
+                ..open(&root, trusted)
+            };
+            let file = root.join(file);
+            super::plan(config, &Plugins::default(), key, &file, &on_path, folder)
+        };
+        for (key, file) in [("c", "src/a.c"), ("swift", "App/a.swift")] {
+            let before = see(&config, key, file, true);
+            let making = before.making.unwrap();
+            assert!(before.unready.is_some() && making.settings().starts_with(&made));
+            std::fs::create_dir_all(making.settings().parent().unwrap()).unwrap();
+            std::fs::write(making.settings(), "[]").unwrap();
+            let after = see(&config, key, file, true);
+            assert!(after.unready.is_none(), "{key}");
+            assert_eq!(
+                after.making.as_ref(),
+                Some(&making),
+                "it is kept up to date"
+            );
+            let args = &after.servers[0].args;
+            let last = Path::new(
+                args.last()
+                    .unwrap()
+                    .trim_start_matches("--compile-commands-dir="),
+            );
+            let there = root.join("w").join(last).join("compile_commands.json");
+            assert!(there.is_file(), "{key}: {args:?}");
+            assert_ne!(after.servers[0].id, before.servers[0].id);
+            // Its tools run code of the project.
+            assert_eq!(see(&config, key, file, false).making, None);
+            let off = LspConfig {
+                prepare: false,
+                ..config.clone()
+            };
+            let off = see(&off, key, file, true);
+            assert!(off.making.is_none() && off.unready.is_some());
+        }
     }
 }

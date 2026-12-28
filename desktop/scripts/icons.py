@@ -198,6 +198,7 @@ ICONS = {
     "right": lambda p: arrow(p, "right"),
     "left": lambda p: arrow(p, "left"),
     "up": lambda p: (p.line("M0 -6V6"), arrow(p, "up", y=small(p, -2, -3 if p.reach == 6 else -4))),
+    "above": lambda p: arrow(p, "up"),
     "fold": lambda p: (arrow(p, "down", y=-4, k=3), arrow(p, "up", y=4, k=3)),
     "unfold": lambda p: (arrow(p, "up", y=-3, k=3), arrow(p, "down", y=3, k=3)),
     "warning": lambda p: (p.curve("M0 -6L7 6H-7Z", True), p.line("M0 -1V1"), p.dot(0, 4)),

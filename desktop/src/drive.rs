@@ -1,7 +1,7 @@
 //! Drives the real window from a script and saves pictures of it (`--features drive`).
 //!
 //! One step a line: `key cmd-p`, `type text`, `click x y [count]`, `jump x y` (⌘ held), `menu x y`
-//! (right click), `hover x y`, `drag x y x y`, `hold x y x y` (a drag not let go),
+//! (right click), `hover x y`, `link x y` (the same, ⌘ held), `drag x y x y`, `hold x y x y` (a drag not let go),
 //! `shift` (twice), `scroll x y dy`, `zoom x y dy` (the same, ⌘ held), `wait ms`, `shot file.png`,
 //! `sharp file` (twice as sharp, in quarters: `file-0.png` to `file-3.png`), `frames n` (redraw n times and print how
 //! long each took), `expect text` (in the terminal), `open folder` (in a new window),
@@ -167,6 +167,14 @@ pub async fn step(line: &str, cx: &mut AsyncApp) -> Result<(), String> {
             }
         }
         "hover" => events.push(to(0, false)),
+        "link" => {
+            let held = on_window(cx, |_, cx| Modifiers::secondary_key(cx))?;
+            events.push(PlatformInput::MouseMove(MouseMoveEvent {
+                position: at(0),
+                pressed_button: None,
+                modifiers: held,
+            }));
+        }
         // Held at the end, to see where it would drop.
         "hold" => events = vec![to(0, false), down(0, 1), to(2, true), to(2, true)],
         "drag" => {
