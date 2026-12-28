@@ -826,18 +826,34 @@ async fn missing_or_corrupt_layout_reports_status() {
     ));
 }
 
+/// Writes a program that is run at once. Another process does it: while this one had the file open,
+/// a program started by another test would have it too for a moment, and Linux runs no file that
+/// somebody may still write to.
+#[cfg(unix)]
+fn write_program(path: &Path, text: &str) {
+    use std::io::Write as _;
+    let mut sh = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$0" && chmod 755 "$0""#])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = sh.stdin.take().unwrap();
+    input.write_all(text.as_bytes()).unwrap();
+    drop(input);
+    assert!(sh.wait().unwrap().success());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn an_agent_writes_the_commit_message() {
-    use std::os::unix::fs::PermissionsExt;
     let (_dir, root) = repo();
     std::fs::write(root.join("a.txt"), "short\n").unwrap();
     let own = tempfile::tempdir().unwrap();
     let agent = own.path().join("writer");
     let kept = own.path().join("input");
     let script = format!("#!/bin/sh\ncat > '{}'\necho 'Shorten a'\n", kept.display());
-    std::fs::write(&agent, script).unwrap();
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&agent, &script);
     let mut app = app(&root);
     app.set_agent_dir(own.path().join("agents"), false);
     app.state.config.agents.claude = agent.display().to_string();
@@ -879,9 +895,8 @@ async fn an_agent_writes_the_commit_message() {
 /// typed works on it, then finishes or (for "perm") asks for permission.
 #[cfg(unix)]
 fn fake_claude(dir: &std::path::Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let script = dir.join("fake-claude");
-    std::fs::write(
+    write_program(
         &script,
         r#"#!/bin/sh
 printf '%s\n' "$*" > "$HEFEST_AGENT_EVENTS.args"
@@ -898,9 +913,7 @@ while IFS= read -r line; do
   esac
 done
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     script
 }
 

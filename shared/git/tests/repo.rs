@@ -470,9 +470,7 @@ fn nothing_a_submodule_names_runs_before_it_is_trusted() {
 
     let (program, ran) = (r.root.join(".git/planted.sh"), r.root.join(".git/ran"));
     let script = format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat\n", ran.display());
-    std::fs::write(&program, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&program, &script);
     let program = program.display().to_string();
     r.git(&["config", "diff.submodule", "diff"]);
     for name in [
@@ -510,9 +508,7 @@ fn nothing_a_repository_names_runs_before_it_is_trusted() {
     let program = r.root.join(".git/planted.sh");
     let ran = r.root.join(".git/ran");
     let script = format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat\n", ran.display());
-    std::fs::write(&program, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&program, &script);
     let program = program.display().to_string();
     for name in [
         "filter.x.clean",
@@ -598,17 +594,33 @@ fn line_endings_that_git_converts_are_not_changes() {
     assert_eq!(r.git(&["show", ":a.txt"]), "one\nTWO\nthree\n");
 }
 
+/// Writes a program that is run at once. Another process does it: while this one had the file open,
+/// a program started by another test would have it too for a moment, and Linux runs no file that
+/// somebody may still write to.
+#[cfg(unix)]
+fn write_program(path: &Path, text: &str) {
+    use std::io::Write as _;
+    let mut sh = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$0" && chmod 755 "$0""#])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = sh.stdin.take().unwrap();
+    input.write_all(text.as_bytes()).unwrap();
+    drop(input);
+    assert!(sh.wait().unwrap().success());
+}
+
 /// An agent that answers what `script` prints. Its input and arguments are kept beside it.
 #[cfg(unix)]
 fn writer(dir: &Path, script: &str) -> hefest_git::Writer {
-    use std::os::unix::fs::PermissionsExt;
     let program = dir.join("claude");
     let kept = dir.display();
     let text = format!(
         "#!/bin/sh\ncat > {kept}/input\npwd > {kept}/pwd\necho \"$@\" >> {kept}/args\n{script}\n"
     );
-    std::fs::write(&program, text).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&program, &text);
     let config = hefest_core::config::AgentsConfig {
         claude: program.display().to_string(),
         ..Default::default()
