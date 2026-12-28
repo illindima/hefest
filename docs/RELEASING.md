@@ -23,7 +23,7 @@ itself download them.
 
 ## Steps
 
-1. Check that everything passes (see the README's Development section).
+1. Check that everything passes (see [DEVELOPING.md](DEVELOPING.md)).
 2. Set the version in the root `Cargo.toml` (`[workspace.package] version`), then
    `cargo build` so `Cargo.lock` follows. Set the same one in `desktop/Cargo.toml` and
    run `cargo build` there too. Add the changes to `docs/ROADMAP.md`.

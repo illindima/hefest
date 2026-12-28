@@ -11,18 +11,7 @@ The editor, syntax colors, terminal, diffs, git, brain, language servers and fil
 the crates in [`shared/`](../shared), the same as in a terminal. Only the drawing and input are here;
 how the source is divided is in [ARCHITECTURE.md](../docs/ARCHITECTURE.md#the-desktop-version-desktop).
 
-To build it yourself:
-
-```sh
-scripts/bundle.sh             # builds target/Hefest.app
-scripts/bundle.sh --install   # and puts it in ~/Applications, where `hefest ui` finds it
-```
-
-On Windows, `scripts/bundle.ps1` builds `target\Hefest.exe` and `scripts/bundle.ps1 -Install` puts it where
-`hefest ui` finds it. That needs the Visual Studio build tools with the Windows SDK.
-
-On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself because of
-`rust-toolchain.toml`.
+Building it, its icons and its tests: [DEVELOPING.md](../docs/DEVELOPING.md#the-desktop-version).
 
 ## The window
 
@@ -60,7 +49,7 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
 - **Specs:** one page about what will work when it is done, written by an agent, before anything is built. "New spec" is
   above the agents; the palette has it in every mode. You answer its questions with a click, mark words to comment on
   them, and after it is built see at each point whether its test passes and which changes were made for it.
-  Several can go on at once, each with a tab and an agent of its own ([more](../README.md#specs)).
+  Several can go on at once, each with a tab and an agent of its own ([more](../docs/GUIDE.md#specs)).
 - **Sessions** (Parallel and Crew): several things at once in one window. Each session is a worktree, with its
   own files, tabs, panes, terminals, changes and agents. A click on its card, or `⌥⌘1` to `⌥⌘9`, switches
   the window to it; the others go on.
@@ -108,7 +97,7 @@ On macOS it needs Xcode. Both need Rust 1.100.1, which rustup installs by itself
 - **The terminal** (`⌘J`) starts below the rest. Drag it anywhere, as any pane; hidden and shown again it is
   where you put it.
 - **Talk to an agent**: under its terminal, "Dictate" (`⌥⌘V`) writes what you say into its
-  prompt, and "Voice chat" (`⌥⌘B`) is a spoken conversation. See the [README](../README.md#talking-to-them).
+  prompt, and "Voice chat" (`⌥⌘B`) is a spoken conversation. See the [guide](../docs/GUIDE.md#talking-to-them).
 - **×** closes a tab, a pane, the side panel, the terminals, a dialog or a message. Unsaved
   work shows a dot in its place until you point at it, and is asked about, as is an agent
   that has not finished.
@@ -210,23 +199,3 @@ and has been tried with a stand-in, not yet with the real program.
 - The Windows app is new: the release job builds it and asks it for its version, but nobody
   has worked in it on a real Windows computer yet.
 - Layouts are kept apart from the terminal app's. A setup with several tabs opens as one.
-
-## Drawing
-
-Icons are drawn on whole pixels for one size each: 18, 20 for the ones named `-big` (the title
-bar and the menu) and 14 for `-small` (buttons). At any other size they blur, most of all on
-displays that are not Retina. The shared heights of rows, buttons and headers follow the text
-and are in `src/sizes.rs`.
-
-The app's own icon, an H cut from one hot block, is `assets/app-icon.svg`; `./icon.sh` makes
-`assets/Hefest.icns` and `assets/Hefest.ico` from it.
-
-## Checking it
-
-`cargo test` covers unsaved-file questions, saving, panes, comments, keys and what the hooks
-report. With `--features drive` the app follows a script and saves pictures of its real
-window (`shot`, or `sharp` for one with twice the pixels); the steps are listed in `src/drive.rs`:
-
-```sh
-HEFEST_DRIVE=steps.txt cargo run --features drive -- ~/some/project
-```
