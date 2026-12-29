@@ -96,7 +96,8 @@ impl Repo {
         let out = self.cli().run([
             "show",
             "--format=%B%x00%ad%x00",
-            "--date=format-local:%-d %B %Y, %H:%M",
+            // `%-d` would be without the zero, but Windows does not know that.
+            "--date=format-local:%d %B %Y, %H:%M",
             "-M",
             "--diff-merges=first-parent",
             "--no-ext-diff",
@@ -110,7 +111,7 @@ impl Repo {
         let mut next = || parts.next().unwrap_or_default().trim().to_string();
         let mut story = LineStory {
             message: next(),
-            date: next(),
+            date: next().trim_start_matches('0').to_string(),
             ..LineStory::default()
         };
         for file in next().lines() {
