@@ -67,7 +67,15 @@ jobs:
           # SQLite and the tree-sitter grammars are C, compiled for musl too.
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked -p hefest --target ${{ matrix.target }}
+        # GitHub lost its Intel Macs in the middle of this, more than once. They keep a core for
+        # what tells it that they are still there.
+        run: |
+          gently=()
+          if [[ $RUNNER_OS == macOS ]]; then
+            export CARGO_BUILD_JOBS=3
+            gently=(nice -n 10)
+          fi
+          "${gently[@]}" cargo build --release --locked -p hefest --target ${{ matrix.target }}
 
       - name: Package
         shell: bash
