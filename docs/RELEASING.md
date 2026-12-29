@@ -23,7 +23,8 @@ itself download them.
 
 ## Steps
 
-1. Check that everything passes (see [DEVELOPING.md](DEVELOPING.md)).
+1. Check that everything passes (see [DEVELOPING.md](DEVELOPING.md)). On a Mac or on Linux,
+   `scripts/lint_windows.sh` finds what only Windows would complain about.
 2. Set the version in the root `Cargo.toml` (`[workspace.package] version`), then
    `cargo build` so `Cargo.lock` follows. Set the same one in `desktop/Cargo.toml` and
    run `cargo build` there too. Add the changes to `docs/ROADMAP.md`.

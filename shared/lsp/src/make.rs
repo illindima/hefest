@@ -774,7 +774,9 @@ fn remove_old(all: &Path, kept: Duration) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use std::sync::mpsc::{Receiver, channel};
+    #[cfg(unix)]
+    use std::sync::mpsc::Receiver;
+    use std::sync::mpsc::channel;
 
     const SAID: &str = r#"note: one line before it
 {"Shop": {
