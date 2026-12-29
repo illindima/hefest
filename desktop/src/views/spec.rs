@@ -150,6 +150,8 @@ pub struct Known {
     /// Agents whose work may change it, and those that work on something else.
     pub at_work: usize,
     pub others: usize,
+    /// Those of the first that wait for a yes.
+    pub asking: usize,
     /// The one that writes it is among them.
     pub own: bool,
     /// The test that runs, of how many.
@@ -694,7 +696,7 @@ impl SpecView {
     }
 
     fn at_work(&self) -> String {
-        still(self.known.at_work).unwrap_or_default()
+        still(self.known.at_work, self.known.asking).unwrap_or_default()
     }
 
     fn is_new(&self, piece: &Piece) -> bool {
@@ -813,7 +815,13 @@ impl SpecView {
                     .gap_2()
                     .text_color(t.ask_text)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(icon("asking", t.ask_text))
+                    // In the middle of the first line, should there be more.
+                    .child(
+                        div()
+                            .flex_none()
+                            .mt(px(3.))
+                            .child(icon("asking", t.ask_text)),
+                    )
                     .child(div().flex_1().min_w_0().child(ask.question.clone())),
             )
             .child(

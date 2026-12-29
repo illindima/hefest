@@ -6,6 +6,10 @@
 //! `sharp file` (twice as sharp, in quarters: `file-0.png` to `file-3.png`), `frames n` (redraw n times and print how
 //! long each took), `expect text` (in the terminal), `open folder` (in a new window),
 //! `window n` (the next steps go to it), `yes` (to every question from here on), `quit`.
+//!
+//! To measure: `watch` (from here on, how long the window could do nothing), `stall name` (print the longest of
+//! that, and begin anew), `ready [again]` (wait for the files and git, and print how long they took), `session folder`
+//! (go there as a click on that folder does).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -42,7 +46,30 @@ pub fn says_yes(question: &str, detail: &str) -> bool {
     YES.load(Ordering::Relaxed)
 }
 
+/// When the program began, or nearly.
+static BEGUN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// The longest time in which the window could not do anything, in milliseconds.
+static STALL: AtomicUsize = AtomicUsize::new(0);
+
+fn begun() -> Instant {
+    *BEGUN.get_or_init(Instant::now)
+}
+
+fn watch(cx: &mut AsyncApp) {
+    const TICK: Duration = Duration::from_millis(4);
+    cx.spawn(async move |cx| {
+        loop {
+            let from = Instant::now();
+            cx.background_executor().timer(TICK).await;
+            let late = from.elapsed().saturating_sub(TICK).as_millis() as usize;
+            STALL.fetch_max(late, Ordering::Relaxed);
+        }
+    })
+    .detach();
+}
+
 pub fn start(cx: &mut App) {
+    begun();
     let Some(path) = std::env::var_os("HEFEST_DRIVE") else {
         return;
     };
@@ -246,6 +273,57 @@ pub async fn step(line: &str, cx: &mut AsyncApp) -> Result<(), String> {
                 times[n / 2],
                 times[n - 1]
             );
+        }
+        // From here on, how long the window ever kept somebody waiting; then says it.
+        "watch" => watch(cx),
+        "stall" => println!(
+            "{rest}: the longest wait was {} ms, at {} ms",
+            STALL.swap(0, Ordering::Relaxed),
+            begun().elapsed().as_millis()
+        ),
+        // Until the files and what git says of them are there.
+        "ready" => {
+            let asked = begun().elapsed();
+            let (mut files, mut git) = (None, None);
+            while files.is_none() || git.is_none() {
+                let (n, status) = cx.update(|cx| {
+                    let window = cx.windows().get(front()).copied();
+                    let all = window.map(|w| crate::workspace::sessions::in_window(w, cx));
+                    let view = all.into_iter().flatten().find(|v| !v.read(cx).behind);
+                    view.map_or((0, false), |v| v.read(cx).known())
+                });
+                let now = (begun().elapsed()
+                    - if rest.is_empty() {
+                        Duration::ZERO
+                    } else {
+                        asked
+                    })
+                .as_millis();
+                if n > 0 {
+                    files.get_or_insert((n, now));
+                }
+                if status {
+                    git.get_or_insert(now);
+                }
+                if begun().elapsed() > asked + Duration::from_secs(50) {
+                    return Err(format!("not ready: {files:?} files, git {git:?}"));
+                }
+                wait(cx, 5).await;
+            }
+            println!("ready {rest}: (files, ms) {files:?}, git ms {git:?}");
+        }
+        // What a click on a folder does: a worktree gets a session of its own.
+        "session" => {
+            let path = std::path::PathBuf::from(rest);
+            cx.update(|cx| {
+                let window = cx.windows().get(front()).copied()?;
+                let mut all = crate::workspace::sessions::in_window(window, cx).into_iter();
+                let view = all.find(|v| !v.read(cx).behind)?;
+                window
+                    .update(cx, |_, w, cx| view.update(cx, |v, cx| v.open(&path, w, cx)))
+                    .ok()
+            });
+            wait(cx, 500).await;
         }
         "open" => {
             let path = std::path::PathBuf::from(rest);

@@ -26,8 +26,7 @@ impl Workspace {
             .child(self.terminal_button(cx))
             .child(divider(t))
             .child(self.mode_button(cx))
-            .child(self.awake_button(cx))
-            .child(self.palette_button(cx));
+            .child(self.awake_button(cx));
         div()
             .flex()
             .flex_col()

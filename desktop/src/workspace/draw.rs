@@ -67,7 +67,7 @@ impl Workspace {
             .children(choices.iter().enumerate().map(|(i, c)| {
                 let run = c.run.clone();
                 let two = c.on.is_some() && !c.detail.is_empty();
-                div()
+                let row = div()
                     .id(i)
                     .debug_selector(|| format!("menu-{i}"))
                     .flex()
@@ -97,7 +97,11 @@ impl Workspace {
                         this.menu = None;
                         run(this, window, cx);
                         cx.notify();
-                    }))
+                    }));
+                let line = c.apart && i > 0;
+                div()
+                    .when(line, |d| d.mt_1().pt_1().border_t_1().border_color(t.line))
+                    .child(row)
             }));
         let place = anchored().position(*at).snap_to_window_with_margin(px(8.));
         Some(deferred(place.child(list)).with_priority(2))
@@ -111,13 +115,18 @@ impl Workspace {
         div()
             .absolute()
             .right_3()
-            // Not at the bottom: there are the buttons one answers and talks to agents with.
-            .top(px(t.size.bar + t.size.head + 12. + search))
+            // Not at the bottom: there are the buttons one answers and talks to agents with. Nor
+            // over the tabs and buttons of a pane.
+            .top(px(t.size.bar
+                + self.above_panes()
+                + 2. * t.size.head
+                + 8.
+                + search))
             .flex()
             .flex_col()
             .items_end()
             .gap_2()
-            .children(self.toasts.iter().map(|toast| {
+            .children(self.toasts.iter().filter(|t| !t.brief()).map(|toast| {
                 let id = toast.id;
                 popup(t)
                     .id(("toast", id))
@@ -154,6 +163,27 @@ impl Workspace {
                         this.toasts.retain(|t| t.id != id);
                         cx.notify();
                     }))
+            }))
+    }
+
+    /// A short word about what was just done, in the line at the bottom: over nothing.
+    fn draw_said(&self, said: &Toast, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (t, id) = (self.theme, said.id);
+        div()
+            .id(("said", id))
+            .debug_selector(|| "said".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1p5()
+            .max_w(gpui::relative(0.6))
+            .px_1p5()
+            .text_color(t.text)
+            .child(icon("check", t.accent))
+            .child(div().min_w_0().truncate().child(said.text.clone()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toasts.retain(|t| t.id != id);
+                cx.notify();
             }))
     }
 
@@ -208,7 +238,14 @@ impl Workspace {
                     .overflow_hidden()
                     .children(self.draw_path(cx)),
             )
-            .children(self.draw_notes(cx))
+            .children(match self.toasts.iter().rev().find(|t| t.brief()) {
+                Some(said) => vec![self.draw_said(said, cx).into_any_element()],
+                None => self
+                    .draw_notes(cx)
+                    .map(|d| d.into_any_element())
+                    .into_iter()
+                    .collect(),
+            })
             .children(
                 self.git
                     .iter()
@@ -288,34 +325,41 @@ impl Workspace {
     }
 }
 
-/// An editor's right-click menu.
-pub fn editor_menu() -> Vec<Choice> {
+/// An editor's right-click menu. A template and its component lead to each other.
+pub fn editor_menu(component: bool) -> Vec<Choice> {
     pub fn act(
         a: impl gpui::Action,
     ) -> impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) {
         move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx)
     }
-    vec![
-        Choice::new("right", "Go to definition", act(GoToDefinition)).hint("F12"),
-        Choice::new("eye", "Peek at the definition", act(PeekDefinition)).hint("⌥F12"),
-        Choice::new(
-            "layout",
-            "Go to the template or component",
-            act(GoToOtherSide),
-        )
-        .hint("⌘F12"),
-        Choice::new("search", "Find uses", act(FindUsages)).hint("⇧F12"),
-        Choice::new("note", "What is this", act(ShowInfo)).hint("F1"),
-        Choice::new("edit", "Format the file", act(FormatFile)).hint("⇧⌥F"),
-        Choice::new("comment", "Comment for an agent…", act(CommentForAgent)).hint("⌥⌘L"),
-        Choice::new("agent", "Send to an agent", act(SendToAgent)).hint("⌘L"),
-        Choice::new("note", "Note from selection", act(NoteFromSelection)),
-        Choice::new("history", "Who changed this line", act(LineStory)),
-        Choice::new("user", "Who wrote each line", act(Blame)),
-        Choice::new("minus", "Cut", act(Cut)).hint("⌘X"),
+    let mut all = vec![
+        Choice::new("cut", "Cut", act(Cut)).hint("⌘X"),
         Choice::new("copy", "Copy", act(Copy)).hint("⌘C"),
         Choice::new("file", "Paste", act(Paste)).hint("⌘V"),
-    ]
+        Choice::new("right", "Go to definition", act(GoToDefinition))
+            .hint("F12")
+            .apart(),
+        Choice::new("eye", "Peek at the definition", act(PeekDefinition)).hint("⌥F12"),
+    ];
+    if component {
+        let name = "Go to the template or component";
+        all.push(Choice::new("layout", name, act(GoToOtherSide)).hint("⌘F12"));
+    }
+    all.extend([
+        Choice::new("search", "Find uses", act(FindUsages)).hint("⇧F12"),
+        Choice::new("note", "What is this", act(ShowInfo)).hint("F1"),
+        Choice::new("agent", "Send to an agent", act(SendToAgent))
+            .hint("⌘L")
+            .apart(),
+        Choice::new("comment", "Comment for an agent…", act(CommentForAgent)).hint("⌥⌘L"),
+        Choice::new("brain", "Note from selection", act(NoteFromSelection)),
+        Choice::new("history", "Who changed this line", act(LineStory)).apart(),
+        Choice::new("user", "Who wrote each line", act(Blame)),
+        Choice::new("edit", "Format the file", act(FormatFile))
+            .hint("⇧⌥F")
+            .apart(),
+    ]);
+    all
 }
 
 impl Render for Workspace {
@@ -342,6 +386,8 @@ impl Render for Workspace {
             .font_family(".SystemUIFont")
             .text_size(px(t.size.text))
             .text_color(t.text)
+            .capture_any_mouse_down(|e, _, _| crate::base::ui::pressed(e.position))
+            .on_mouse_move(|e, _, _| _ = crate::base::ui::rests(e.position))
             .on_action(cx.listener(Self::choose_folder))
             .on_action(cx.listener(Self::quick_open))
             .on_action(cx.listener(Self::open_palette))

@@ -10,7 +10,7 @@ use gpui::{
 };
 use hefest_core::model::git::{BlameLine, LineStory};
 
-use crate::base::ui::{button, icon_label, popup, tip, tool_button};
+use crate::base::ui::{button, icon_label, lines_changed, popup, tip, tool_button};
 use crate::views::editor::{EditorEvent, EditorView};
 
 const REST: Duration = Duration::from_millis(300);
@@ -204,8 +204,7 @@ impl EditorView {
                 .text_size(px(t.size.small))
                 .text_color(t.dim)
                 .child(count(s.files, "file"))
-                .child(div().text_color(t.added).child(format!("+{}", s.added)))
-                .child(div().text_color(t.removed).child(format!("−{}", s.removed)))
+                .child(lines_changed(s.added, s.removed, t))
         });
         let (oid, whole) = (of.oid.to_string(), of.oid.to_string());
         let foot = (!of.uncommitted).then(|| {

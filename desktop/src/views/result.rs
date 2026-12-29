@@ -11,7 +11,7 @@ use gpui::{
 };
 use hefest_agents::together::{Tested, Verdict, Went};
 use hefest_core::AgentStatus;
-use hefest_core::model::agent::ago;
+use hefest_core::model::agent::{ago, repeats};
 use hefest_core::model::preview::Preview;
 
 use crate::base::sizes::EDGE;
@@ -65,6 +65,8 @@ pub struct Remark {
 pub struct Facts {
     pub agents: usize,
     pub at_work: usize,
+    /// Those of them that wait for a yes.
+    pub asking: usize,
     pub asked: Vec<Asked>,
     pub files: Vec<Changed>,
     /// Those files are only what the agents say: git is not there, or did not answer yet.
@@ -82,6 +84,7 @@ impl Default for Facts {
         Self {
             agents: 0,
             at_work: 0,
+            asking: 0,
             asked: Vec::new(),
             files: Vec::new(),
             reported: true,
@@ -134,18 +137,26 @@ pub fn number(n: usize) -> String {
     words.get(n).map_or(n.to_string(), |w| w.to_string())
 }
 
-/// `1 agent is still at work`, or nothing.
-pub fn still(n: usize) -> Option<String> {
-    match n {
-        0 => None,
-        1 => Some("One agent is still at work".into()),
-        n => {
-            let mut text = number(n);
-            if let Some(first) = text.get_mut(0..1) {
-                first.make_ascii_uppercase();
-            }
-            Some(format!("{text} agents are still at work"))
+fn large(mut text: String) -> String {
+    if let Some(first) = text.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
+/// `One agent is still at work`, or that it waits for a yes, or nothing.
+pub fn still(at_work: usize, asking: usize) -> Option<String> {
+    let said = |n: usize, one: &str, more: &str| {
+        let text = large(number(n));
+        match n {
+            1 => format!("{text} agent {one}"),
+            _ => format!("{text} agents {more}"),
         }
+    };
+    match (at_work, asking) {
+        (0, _) => None,
+        (n, 0) => Some(said(n, "is still at work", "are still at work")),
+        (_, n) => Some(said(n, "waits for your answer", "wait for your answer")),
     }
 }
 
@@ -291,8 +302,7 @@ impl ResultView {
         }
         let time = now();
         let one = |(i, a): (usize, &Asked)| {
-            // An agent without a name of its own is called by what it was asked: once is enough.
-            let again = a.text.starts_with(a.by.name.trim_end_matches('…'));
+            let again = repeats(&a.by.name, &a.text);
             let when = self
                 .small()
                 .flex_none()
@@ -397,7 +407,7 @@ impl ResultView {
                 ),
         };
         // They may see half of what somebody writes at this moment.
-        let doubt = still(f.at_work).filter(|_| {
+        let doubt = still(f.at_work, f.asking).filter(|_| {
             matches!(f.verdict, Verdict::Is(x) if matches!(x.went, Went::Passed | Went::Failed))
         });
         div()
@@ -577,10 +587,14 @@ impl ResultView {
     fn draw_end(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, f) = (self.theme, &self.facts);
         let ready = f.at_work == 0 && !f.files.is_empty();
-        let about = still(f.at_work).unwrap_or_else(|| match f.files.len() {
-            0 => "Nothing has changed yet".into(),
-            _ => "Everyone is done".into(),
-        });
+        // Between two buttons there is room for a few words.
+        let about = match (f.at_work, f.asking, f.files.len()) {
+            (0, _, 0) => "Nothing changed yet".into(),
+            (0, ..) => "Everyone is done".into(),
+            (_, 1, _) => "One waits for you".into(),
+            (_, n, _) if n > 0 => format!("{} wait for you", large(number(n))),
+            (n, ..) => format!("{} still at work", large(number(n))),
+        };
         div()
             .flex()
             .flex_none()
@@ -733,9 +747,12 @@ mod tests {
     #[test]
     fn numbers_are_words_while_they_are_small() {
         assert_eq!([number(3), number(12)], ["three", "12"]);
-        assert_eq!(still(0), None);
-        assert_eq!(still(1).as_deref(), Some("One agent is still at work"));
-        assert_eq!(still(2).as_deref(), Some("Two agents are still at work"));
+        assert_eq!(still(0, 0), None);
+        let said = |n, asking| still(n, asking).unwrap();
+        assert_eq!(said(1, 0), "One agent is still at work");
+        assert_eq!(said(2, 0), "Two agents are still at work");
+        assert_eq!(said(2, 1), "One agent waits for your answer");
+        assert_eq!(said(2, 2), "Two agents wait for your answer");
     }
 
     #[test]

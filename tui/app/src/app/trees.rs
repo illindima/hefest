@@ -27,6 +27,7 @@ pub enum TreesReply {
     Looked {
         root: PathBuf,
         trees: Result<RepoTrees, String>,
+        took: Duration,
     },
     /// A worktree was made; the agent to start in it.
     Made {
@@ -42,6 +43,8 @@ pub enum TreesReply {
 struct Known {
     view: RepoView,
     busy: bool,
+    /// Looking at it takes long, so until then it is only done if somebody asks.
+    rests: Option<Instant>,
     memory: Arc<Mutex<Trees>>,
 }
 
@@ -88,6 +91,13 @@ impl App {
 
     /// Looks at all worktrees if a pane shows them, and says when to do so again.
     pub(super) fn look_at_trees(&mut self) {
+        for known in &mut self.trees.known {
+            known.rests = None;
+        }
+        self.look_at_trees_again();
+    }
+
+    pub(super) fn look_at_trees_again(&mut self) {
         self.trees.next_look = None;
         let panes = self.tree_panes();
         if panes.is_empty() {
@@ -146,21 +156,25 @@ impl App {
                         None => Known {
                             view: RepoView { root, trees: None },
                             busy: false,
+                            rests: None,
                             memory: Arc::default(),
                         },
                     });
                 }
                 for i in 0..self.trees.known.len() {
                     // A large one that is still being read does not pile up.
-                    if std::mem::replace(&mut self.trees.known[i].busy, true) {
+                    let known = &mut self.trees.known[i];
+                    if known.busy || known.rests.is_some_and(|t| t > Instant::now()) {
                         continue;
                     }
-                    let known = &self.trees.known[i];
+                    known.busy = true;
                     let (root, memory) = (known.view.root.clone(), known.memory.clone());
                     let trusted = self.trusts(&root);
                     self.trees_job(move || {
+                        let start = Instant::now();
                         let trees = Trees::look_at(&root, trusted, &memory);
-                        TreesReply::Looked { root, trees }
+                        let took = start.elapsed();
+                        TreesReply::Looked { root, trees, took }
                     });
                 }
                 if !same {
@@ -168,12 +182,13 @@ impl App {
                 }
                 !same
             }
-            TreesReply::Looked { root, trees } => {
+            TreesReply::Looked { root, trees, took } => {
                 let mut known = self.trees.known.iter_mut();
                 let Some(known) = known.find(|k| k.view.root == root) else {
                     return false;
                 };
                 known.busy = false;
+                known.rests = Some(Instant::now() + hefest_git::rest(took));
                 if known.view.trees.as_ref() == Some(&trees) {
                     return false;
                 }

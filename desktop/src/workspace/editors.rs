@@ -167,7 +167,10 @@ impl Workspace {
                 }
                 EditorEvent::Info(at, by_key) => return this.ask_info(editor, *at, *by_key, cx),
                 EditorEvent::Save => this.save(editor, cx).detach(),
-                EditorEvent::Menu(at) => this.open_menu(*at, editor_menu(), cx),
+                EditorEvent::Menu(at) => {
+                    let two = is_component(&editor.read(cx).doc());
+                    this.open_menu(*at, editor_menu(two), cx);
+                }
                 EditorEvent::Close => {
                     let item = this.current().cloned();
                     this.close_items(item.into_iter().collect(), window, cx);
@@ -374,5 +377,15 @@ impl Workspace {
             Item::Ticket(_) => {}
             Item::Search(v) => v.update(cx, |v, _| v.search.stop()),
         }
+    }
+}
+
+/// Whether a file has a template or a component on its other side.
+fn is_component(doc: &hefest_editor::Document) -> bool {
+    let path = doc.path.as_deref();
+    match path.and_then(|p| p.extension()?.to_str()) {
+        Some("html" | "htm") => true,
+        Some("ts") => doc.text().to_string().contains("@Component"),
+        _ => false,
     }
 }

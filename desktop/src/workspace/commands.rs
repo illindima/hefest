@@ -19,6 +19,24 @@ pub fn keys_of(action: &dyn Action, window: &Window) -> String {
     out
 }
 
+/// What other tools call it, for those that look for it by that name.
+fn other_words(action: &str) -> &'static str {
+    match action.rsplit("::").next().unwrap_or(action) {
+        "Blame" => "blame annotate",
+        "LineStory" => "blame",
+        "History" => "log commits",
+        "Fetch" | "Pull" | "Push" => "sync remote",
+        "OpenBoard" | "Worktrees" => "branches",
+        "QuickOpen" => "go to file",
+        "ChooseTheme" => "color dark light",
+        "SplitRight" | "SplitDown" => "divide pane",
+        "FindUsages" => "references",
+        "ShowProblems" => "errors diagnostics",
+        "Uninstall" => "delete remove",
+        _ => "",
+    }
+}
+
 /// Icon, name, action, and what it does.
 type Command = (&'static str, &'static str, Box<dyn Action>, &'static str);
 
@@ -38,20 +56,32 @@ pub fn all() -> Vec<Command> {
             "OpenAI Codex in a pane beside your code. It asks once whether Hefest may listen.";
         "kiro" "Agents: Start Kiro" NewKiro
             "Kiro in a pane beside your code.";
+        "agent" "Agents: Start another…" ChooseAgent
+            "Any agent program from config.yaml.";
+        "agent" "Agents: Show" ShowAgents
+            "Every agent, what it is doing, and which one waits for you.";
+        "agent" "Agents: Next one that needs you" NextAgent
+            "Goes to the agent that has waited longest, in any window or in the background.";
         "done" "Agents: Allow what the one in front asks for" AllowAgent
             "Once, and only that. The question is in the side panel, too.";
         "close" "Agents: Say no to what the one in front asks for" DenyAgent
             "The agent is told, and goes on without it.";
-        "done" "Agents: Tests they have to pass…" AgentTests
-            "An agent that changed something is not done before this command passes.";
-        "kiro" "Agents: Let Kiro tell Hefest what it does" KiroReports
-            "Writes one file, ~/.kiro/hooks/hefest.json. It does nothing outside of Hefest.";
-        "agent" "Agents: Start another…" ChooseAgent
-            "Any agent program from config.yaml.";
-        "agent" "Agents: Next one that needs you" NextAgent
-            "Goes to the agent that has waited longest, in any window or in the background.";
+        "agent" "Agents: Send selection to an agent" SendToAgent
+            "Puts a reference to the selected lines into the agent's prompt.";
+        "comment" "Agents: Comment on these lines…" CommentForAgent
+            "Write what should change about these lines; it waits in the agent's prompt.";
         "edit" "Agents: Write to all of them here…" WriteToAll
             "The same words into the prompt of every agent of this session.";
+        "check" "Agents: Show their result" ShowResult
+            "What you asked, whether the tests pass, and who changed which file.";
+        "done" "Agents: Tests they have to pass…" AgentTests
+            "An agent that changed something is not done before this command passes.";
+        "play" "Agents: Run the tests they have to pass" TestResult
+            "On what is in the folder now. Again to stop them.";
+        "history" "Agents: Past conversations…" PastConversations
+            "Search the conversations of all folders, and continue one where it was.";
+        "kiro" "Agents: Let Kiro tell Hefest what it does" KiroReports
+            "Writes one file, ~/.kiro/hooks/hefest.json. It does nothing outside of Hefest.";
         "file-text" "Specs: New…" NewSpec
             "Say what is to be built. An agent writes one page about it, for you to read first.";
         "file-text" "Specs: Open…" OpenSpec
@@ -60,22 +90,10 @@ pub fn all() -> Vec<Command> {
             "About the words you marked, or the point you chose. Sent when you say so.";
         "play" "Specs: Go on" GoOnWithSpec
             "The green button of the spec: build it, send your comments, or accept it.";
-        "check" "Agents: Show their result" ShowResult
-            "What you asked, whether the tests pass, and who changed which file.";
-        "play" "Agents: Run the tests they have to pass" TestResult
-            "On what is in the folder now. Again to stop them.";
-        "history" "Agents: Past conversations…" PastConversations
-            "Search the conversations of all folders, and continue one where it was.";
         "mic" "Voice: Dictate to the agent" TalkToAgent
             "Its own dictation writes what you say into its prompt. Again to stop.";
         "voice" "Voice: Chat with the agent aloud" CallAgent
             "You talk and it answers aloud, in its own voice mode. Again to end it.";
-        "agent" "Agents: Send selection to an agent" SendToAgent
-            "Puts a reference to the selected lines into the agent's prompt.";
-        "comment" "Agents: Comment on these lines…" CommentForAgent
-            "Write what should change about these lines; it waits in the agent's prompt.";
-        "agent" "Agents: Show" ShowAgents
-            "Every agent, what it is doing, and which one waits for you.";
         "file" "File: Open by name…" QuickOpen
             "Type part of a file's name. name:20 goes to line 20.";
         "plus" "File: New…" NewFile
@@ -106,7 +124,7 @@ pub fn all() -> Vec<Command> {
             "Finds text in the file in front.";
         "down" "Search: Next match in this file" FindNext
             "Goes on to the next place with what was looked for.";
-        "up" "Search: Previous match in this file" FindPrevious
+        "above" "Search: Previous match in this file" FindPrevious
             "Goes back to the one before.";
         "edit" "Search: Replace in this file" Replace
             "Finds and replaces in the file in front.";
@@ -130,7 +148,7 @@ pub fn all() -> Vec<Command> {
             "Errors and warnings from the language servers.";
         "down" "Problems: Next in this file" NextProblem
             "The next error or warning in this file.";
-        "up" "Problems: Previous in this file" PreviousProblem
+        "above" "Problems: Previous in this file" PreviousProblem
             "The error or warning before the cursor.";
         "branch" "Git: Show changes" ShowGit
             "Changed files: read, stage and commit them.";
@@ -148,7 +166,7 @@ pub fn all() -> Vec<Command> {
             "Reads what is new on the server. Your files stay as they are.";
         "pull" "Git: Pull" Pull
             "Brings the server's new commits into this branch.";
-        "up" "Git: Push" Push
+        "push" "Git: Push" Push
             "Sends your commits to the server.";
         "branch" "Git: Switch branch…" Branches
             "Switches to another branch.";
@@ -297,9 +315,11 @@ impl Workspace {
     fn commands(&self, window: &Window) -> Vec<Choice> {
         let each = all().into_iter().map(|(icon, title, action, help)| {
             let keys = keys_of(action.as_ref(), window);
+            let words = other_words(action.name());
             Choice::new(icon, title, move |_, window, cx| {
                 window.dispatch_action(action.boxed_clone(), cx);
             })
+            .words(words)
             .hint(keys)
             .help(help)
         });

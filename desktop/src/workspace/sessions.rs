@@ -575,7 +575,7 @@ impl Workspace {
             return self.choose_folder(&crate::base::actions::OpenFolder, window, cx);
         }
         self.ask_text(
-            "What is it for?",
+            "New session: what is it for?",
             "",
             0..0,
             match repos {

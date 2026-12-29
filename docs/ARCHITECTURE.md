@@ -101,8 +101,8 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | Crate | Modules |
 |---|---|
 | `hefest-sys` | `paths` (config/data/state dirs, overrides), `terminal` (raw mode, restore, panic hook, notifications), `caps` (what the terminal supports), `input` (crossterm → `Key`), `shells` (installed shells), `process` (process trees), `files` (temporary files for safe saving), `awake` (keeps the computer from going to sleep), `speak` (reads a text aloud with the system's voice) |
-| `hefest-fs` | `index` (`scan`, `scan_dir`, ignore rules), `watcher` (debounced, filtered batches), `search` (ripgrep's searcher, streaming hits), `ops` (create, delete, move, copy inside the workspace; returns the index changes) |
-| `hefest-git` | `status`, `log`, `refs` (parsers of git's porcelain output), `ops` (`Repo`: reads through gix, writes through the git CLI), `cli` (running git non-interactively) |
+| `hefest-fs` | `index` (`scan`, `scan_dir`, ignore rules), `watcher` (debounced, filtered batches; it keeps no list of the files), `search` (ripgrep's searcher, streaming hits), `ops` (create, delete, move, copy inside the workspace; returns the index changes) |
+| `hefest-git` | `status`, `looks` (when to look again, and at what), `log`, `refs` (parsers of git's porcelain output), `ops` (`Repo`: reads through gix, writes through the git CLI), `cli` (running git non-interactively) |
 | `hefest-term` | `terminal` (`Terminal::spawn`, the reader and waiter threads, the grid), `input` (keys, paste and mouse to bytes) |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
 | `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `needs` (whether a project is set up, and which problems are false until it is), `make` (build settings from Xcode, CMake and Meson, kept in `<state>/made`), `suggest` (suggestions and their documentation), `answers` (problems, places and rewrites in Hefest's own terms), `fake` (an in-process server for tests) |
@@ -337,6 +337,13 @@ A worked example, `ctrl+] v`:
   `HEAD`, refs and operation files into one signal per batch, and ignores lock files and
   objects), by terminal focus and after operations. Network operations run on the blocking
   pool, one at a time, streaming progress lines into `GitSummary.busy`.
+- **Looking at a repository again** (`hefest_git::Looks` and `Repo::look`, the same for both
+  apps). Agents save files all the time, and a look at all of a large repository keeps every
+  core busy for most of a second. So after a file changed only that one is looked at (10 ms in
+  the Linux kernel), and all of them after more than 200 changes, a changed `.gitignore` or
+  `.gitattributes`, or two minutes. Before each look the times of git's own files are compared,
+  as `git add` or a commit in a terminal says nothing about files. After a look there is a rest
+  of four times as long, except for what the user asks for. The worktrees page rests the same way.
 - **Worktrees** (`hefest_git::Trees`, shown by `tui/app/src/app/trees.rs` and `desktop/src/worktrees/`):
   the repositories are listed in `<data>/repos.json` (`hefest_sys::repos`). While the view is
   seen, each is looked at every 2.5 s in a job of its own that is skipped while the last one still

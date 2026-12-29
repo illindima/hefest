@@ -218,8 +218,38 @@ fn links(row: &str, above: Option<(&str, bool)>, parents: bool) -> Vec<Link> {
         .collect()
 }
 
+/// With more branches side by side than this, the others share the last column: what the commits
+/// say needs the room.
+const LANES: usize = 10;
+
+/// The same with no more columns than there is room for.
+fn squeezed(links: Vec<Link>) -> Vec<Link> {
+    let last = LANES - 1;
+    let mut out: Vec<Link> = Vec::new();
+    for l in links {
+        let l = match l {
+            Link::Dot(i, up, down) => Link::Dot(i.min(last), up, down),
+            Link::Pass(i) => Link::Pass(i.min(last)),
+            Link::Join(i) => Link::Join(i.min(last)),
+            Link::Fork(i) => Link::Fork(i.min(last)),
+        };
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    // Lines within the last column have nowhere to go.
+    if out
+        .iter()
+        .any(|l| matches!(l, Link::Dot(i, ..) if *i == last))
+    {
+        out.retain(|l| !matches!(l, Link::Join(i) | Link::Fork(i) if *i == last));
+    }
+    out
+}
+
 fn graph(links: Vec<Link>, t: Theme) -> impl IntoElement {
     const LANE: f32 = 14.;
+    let links = squeezed(links);
     let at = |l: &Link| match *l {
         Link::Dot(i, ..) | Link::Pass(i) | Link::Join(i) | Link::Fork(i) => i,
     };
@@ -227,6 +257,9 @@ fn graph(links: Vec<Link>, t: Theme) -> impl IntoElement {
     let dot = links.iter().find(|l| matches!(l, Link::Dot(..)));
     let dot = dot.map_or(0, at);
     let color = move |lane: usize| -> Hsla {
+        if lane + 1 == LANES {
+            return t.faint;
+        }
         [t.steel, t.added, t.modified, t.removed][lane % 4].opacity(0.9)
     };
     let paint = move |b: Bounds<Pixels>, window: &mut Window| {
@@ -366,5 +399,22 @@ mod tests {
             links("●", Some(("●", false)), true),
             [Link::Dot(0, false, true)]
         );
+    }
+
+    #[test]
+    fn many_branches_leave_room_for_the_words() {
+        let last = LANES - 1;
+        let mut row = vec![Link::Dot(0, true, true)];
+        row.extend((1..60).map(Link::Pass));
+        row.push(Link::Join(60));
+        let row = squeezed(row);
+        assert_eq!(row.len(), LANES + 1);
+        assert!(row.ends_with(&[Link::Pass(last), Link::Join(last)]));
+        let far = squeezed(vec![
+            Link::Pass(0),
+            Link::Dot(40, true, true),
+            Link::Fork(41),
+        ]);
+        assert_eq!(far, [Link::Pass(0), Link::Dot(last, true, true)]);
     }
 }

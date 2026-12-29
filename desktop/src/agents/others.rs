@@ -141,6 +141,14 @@ pub fn past(cx: &App) -> Vec<Past> {
         .collect()
 }
 
+/// The latest of those that have the same name in the same folder. The search has all of them.
+pub fn newest(past: Vec<Past>) -> Vec<Past> {
+    let mut seen = std::collections::HashSet::new();
+    past.into_iter()
+        .filter(|p| seen.insert((p.title.clone(), p.folder.clone())))
+        .collect()
+}
+
 /// Whatever changes here is drawn.
 pub fn observe<T: 'static>(cx: &mut gpui::Context<T>) -> gpui::Subscription {
     cx.observe_global::<Others>(|_, cx| cx.notify())

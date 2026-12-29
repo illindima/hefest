@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use notify::RecursiveMode;
 use notify::event::EventKind;
-use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use notify_debouncer_full::{Config, DebounceEventResult, Debouncer, NoCache, new_debouncer_opt};
 
 use crate::index::IgnoreFilter;
 use hefest_core::model::files::{Place, Places, to_rel};
@@ -34,7 +34,7 @@ pub enum FsBatch {
 
 /// Keeps the OS watcher alive; dropping it stops watching.
 pub struct Watcher {
-    _debouncers: Vec<Debouncer<notify::RecommendedWatcher, RecommendedCache>>,
+    _debouncers: Vec<Debouncer<notify::RecommendedWatcher, NoCache>>,
 }
 
 impl std::fmt::Debug for Watcher {
@@ -57,9 +57,11 @@ impl Watcher {
             let root = place.path.clone();
             let on_batch = on_batch.clone();
             let mut filter = IgnoreFilter::new(&root);
-            let mut debouncer = new_debouncer(
-                DEBOUNCE,
-                None,
+            // It could remember what each file is, to tell a rename from a new file. That goes
+            // through all of the folder first, also what is ignored and what links lead to, and
+            // takes much memory. `classify` looks for itself what is there.
+            let mut debouncer = new_debouncer_opt(
+                Config::default().with_timeout(DEBOUNCE),
                 move |result: DebounceEventResult| match result {
                     Ok(events) => {
                         let events = events
@@ -79,6 +81,7 @@ impl Watcher {
                         on_batch(FsBatch::Error(msg));
                     }
                 },
+                NoCache::new(),
             )?;
             debouncer.watch(&root, RecursiveMode::Recursive)?;
             all.push(debouncer);
@@ -258,8 +261,8 @@ mod tests {
     }
 
     #[test]
-    fn real_watcher_reports_new_files() {
-        let dir = tree(&["a.txt"]);
+    fn a_real_watcher_reports_what_comes_and_goes() {
+        let dir = tree(&["a.txt", "old/deep/c.txt"]);
         // Canonical path: on macOS the temp dir is behind a /var -> /private/var symlink.
         let root = dunce_canon(dir.path());
         let (tx, rx) = mpsc::channel();
@@ -267,17 +270,31 @@ mod tests {
             let _ = tx.send(b);
         })
         .unwrap();
+        let wait = |all: &[FsChange]| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut left: Vec<_> = all.iter().collect();
+            while !left.is_empty() {
+                let time = deadline.saturating_duration_since(std::time::Instant::now());
+                match rx.recv_timeout(time) {
+                    Ok(FsBatch::Changes(c)) => left.retain(|l| !c.contains(l)),
+                    Ok(_) => {}
+                    Err(e) => panic!("{left:?}: {e}"),
+                }
+            }
+        };
+        let (file, gone) = (
+            |f: &str| FsChange::File(f.into()),
+            |f: &str| FsChange::Removed(f.into()),
+        );
         std::thread::sleep(Duration::from_millis(300));
         std::fs::write(root.join("b.txt"), "hi").unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            match rx.recv_timeout(left) {
-                Ok(FsBatch::Changes(c)) if c.contains(&FsChange::File("b.txt".into())) => break,
-                Ok(_) => continue,
-                Err(e) => panic!("no event for b.txt: {e}"),
-            }
-        }
+        wait(&[file("b.txt")]);
+        std::fs::rename(root.join("b.txt"), root.join("d.txt")).unwrap();
+        wait(&[gone("b.txt"), file("d.txt")]);
+        std::fs::rename(root.join("old"), root.join("new")).unwrap();
+        wait(&[gone("old"), FsChange::Dir("new".into())]);
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        wait(&[gone("a.txt")]);
     }
 
     fn dunce_canon(p: &Path) -> PathBuf {

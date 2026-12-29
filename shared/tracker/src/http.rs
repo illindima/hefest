@@ -128,7 +128,7 @@ impl Server {
             let said = String::from_utf8_lossy(&out.stderr);
             let said = said.trim();
             let said = said.split_once(") ").map_or(said, |(_, s)| s);
-            return Err(format!("{}: {said}", self.host()));
+            return Err(unreachable(self.host(), out.status.code(), said));
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let (text, code) = text.rsplit_once('\n').unwrap_or(("", &text));
@@ -165,6 +165,16 @@ impl Server {
             "429" => Err(because("too many questions, try again in a while")),
             _ => Err(because(&format!("error {code}"))),
         }
+    }
+}
+
+/// Why a server did not answer, in words that say what to do about it.
+fn unreachable(host: &str, code: Option<i32>, said: &str) -> String {
+    match code {
+        Some(6) => format!("{host} was not found. Is the address right, and are you online?"),
+        Some(7) => format!("{host} does not answer. Is the server running, and are you online?"),
+        Some(28) => format!("{host} took too long to answer. Try again in a while."),
+        _ => format!("{host}: {said}"),
     }
 }
 

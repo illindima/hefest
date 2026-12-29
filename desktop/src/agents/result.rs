@@ -193,10 +193,16 @@ impl Workspace {
         let data = self.agents.data_dir();
         let all = self.all_repos(&root);
         let places = all.as_ref().map(|(_, places)| places.clone());
+        // Read a moment ago, and again whenever a file changes.
+        let known = self.repos().filter_map(|(_, g)| {
+            let dir = g.repo.as_ref()?.workdir().to_path_buf();
+            Some((dir, g.status.clone()?))
+        });
+        let known: Vec<_> = known.collect();
         self.job(
             move || {
                 // Looking is all this does, for which nobody has to be trusted.
-                let diff = diff_of(&root, all).ok().flatten();
+                let diff = diff_of(&root, all, &known).ok().flatten();
                 let diff = diff.and_then(Result::ok);
                 let command = data.and_then(|d| checks::command(&checks::file(&d), &root));
                 (diff, command)
@@ -326,10 +332,12 @@ impl Workspace {
         });
         let at_work =
             |a: &&&Agent| matches!(a.info.status, AgentStatus::Working | AgentStatus::NeedsYou);
+        let asks = |a: &&&Agent| a.info.status == AgentStatus::NeedsYou;
         let verdict = together::verdict(&did);
         Facts {
             agents: team.len(),
             at_work: team.iter().filter(at_work).count(),
+            asking: team.iter().filter(asks).count(),
             asked: asked.collect(),
             files,
             reported: self.together.changes.is_none(),
@@ -528,7 +536,7 @@ impl Workspace {
             }
             this.show_section(Section::Git, window, cx);
         };
-        match still(self.together.facts.at_work) {
+        match still(self.together.facts.at_work, self.together.facts.asking) {
             None => take(self, window, cx),
             Some(who) => self.confirm(
                 "Accept what is there now?",

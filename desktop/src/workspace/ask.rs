@@ -31,7 +31,7 @@ impl Workspace {
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
-        let stay = Duration::from_secs(if long { 12 } else { 4 });
+        let stay = Duration::from_secs(if long { 12 } else { 6 });
         let timer = cx.background_executor().timer(stay);
         cx.spawn(async move |this, cx| {
             timer.await;
@@ -311,6 +311,12 @@ impl Workspace {
                 self.search_everywhere(Tab::All, "", window, cx);
             }
         }
+    }
+
+    /// Something else was asked for: what floats over the window goes, or it would hide that.
+    pub fn put_away(&mut self, cx: &mut Context<Self>) {
+        self.close_find(cx);
+        (self.picker, self.help) = (None, false);
     }
 
     pub fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {

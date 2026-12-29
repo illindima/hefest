@@ -336,11 +336,11 @@ impl Workspace {
             )
         });
         let setup = (!blank && !self.has_setup()).then(|| {
-            let about = "The panes and agents this folder opens with";
+            let about = "Writes .hefest.yaml: the panes and agents this folder opens with";
             missing(
                 "add-setup",
                 "split",
-                "Write a setup",
+                "Choose what opens here",
                 about,
                 Box::new(CreateSetup),
             )

@@ -1,6 +1,7 @@
 //! The agents in the side panel.
 
 use super::*;
+use crate::base::ui::lines_changed;
 
 impl Workspace {
     /// `here`: it runs in this window.
@@ -15,7 +16,7 @@ impl Workspace {
         } else if a.info.request.is_some() {
             None
         } else if matches!(status, AgentStatus::Working | AgentStatus::NeedsYou) {
-            Some(detail).filter(|d| !d.is_empty())
+            Some(detail).filter(|d| !d.is_empty() && !repeats(&a.info.name, d))
         } else {
             None
         };
@@ -204,7 +205,8 @@ impl Workspace {
             .tooltip(crate::base::ui::tip("Search all of them", "⌥⌘R", t))
             .on_click(cx.listener(|this, _, window, cx| this.pick_past(window, cx)));
         let row = |p: &Past| {
-            let below = place_of(p);
+            // Said of those that were elsewhere.
+            let below = (Some(&p.folder) != self.root.as_ref()).then(|| place_of(p));
             let mark = icon(program_icon(&p.program), t.faint).into_any_element();
             let right = faint(ago(p.last, now), t);
             let (one, other) = (p.clone(), p.clone());
@@ -213,7 +215,7 @@ impl Workspace {
                 mark,
                 &p.title,
                 right,
-                Some(below),
+                below,
                 t,
             );
             row.on_click(cx.listener(move |this, _, window, cx| {
@@ -229,6 +231,7 @@ impl Workspace {
             .into_any_element()
         };
         let first = std::iter::once(head.into_any_element());
+        let past = others::newest(past);
         first.chain(past.iter().take(MOST_PAST).map(row)).collect()
     }
 
@@ -317,14 +320,7 @@ impl Workspace {
                     .gap_2()
                     .px(px(EDGE))
                     .pb_2()
-                    .child(self.start_button("side", cx))
-                    .child(
-                        icon_label("add-folder", "folder", "Open folder", t).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.choose_folder(&OpenFolder, window, cx);
-                            },
-                        )),
-                    ),
+                    .child(self.start_button("side", cx)),
             )
             .when(rows.is_empty(), |d| {
                 d.child(empty(
@@ -345,16 +341,6 @@ impl Workspace {
                     .children(rows),
             )
     }
-}
-
-pub fn lines_changed(added: usize, removed: usize, t: Theme) -> gpui::Div {
-    div()
-        .flex()
-        .flex_none()
-        .gap_1()
-        .text_size(px(t.size.small))
-        .child(div().text_color(t.added).child(format!("+{added}")))
-        .child(div().text_color(t.removed).child(format!("−{removed}")))
 }
 
 /// Where a conversation was: its folder and branch. A worktree is mostly named like its branch.

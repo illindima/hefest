@@ -36,6 +36,8 @@ impl Workspace {
         let code: Vec<String> = points.iter().flat_map(|p| p.code.clone()).collect();
         let around = self.around(&rel, &code);
         let at_work = around.iter().copied().filter(busy).count();
+        let asks = |a: &&&Agent| a.info.status == AgentStatus::NeedsYou;
+        let asking = around.iter().filter(asks).count();
         let last = around.iter().map(|a| a.did().edited).max().unwrap_or(0);
         let writer = self.writer_of(&rel);
         let own = writer.is_some_and(|a| busy(&a));
@@ -52,6 +54,7 @@ impl Workspace {
             marks: points.iter().map(mark).collect(),
             who,
             at_work,
+            asking,
             own,
             others: all_busy - at_work,
             running: running.map(|r| (r.of - r.left.len(), r.of)),

@@ -93,6 +93,13 @@ struct Toast {
     offer: Option<hefest_core::model::task::Task>,
 }
 
+impl Toast {
+    /// It fits in the line at the bottom, and needs no answer.
+    fn brief(&self) -> bool {
+        !self.bad && self.offer.is_none() && self.text.chars().count() <= 90
+    }
+}
+
 /// What a question leads to.
 pub type Then = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 

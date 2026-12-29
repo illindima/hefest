@@ -86,6 +86,12 @@ impl Workspace {
         self.open_picker("New terminal with", Source::Choices(choices), window, cx);
     }
 
+    /// How many files are known, and whether git said what changed.
+    #[cfg(feature = "drive")]
+    pub fn known(&self) -> (usize, bool) {
+        (self.index.files().len(), self.git.status.is_some())
+    }
+
     /// The text of the terminal in the focused pane, or in the dock.
     #[cfg(feature = "drive")]
     pub fn screen(&self, cx: &App) -> String {

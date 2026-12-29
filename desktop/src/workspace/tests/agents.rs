@@ -342,6 +342,8 @@ fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContex
         w.fit_result(window, cx);
     });
     std::fs::write(web.join("a.rs"), "fn other() {}\n").unwrap();
+    // Nobody watches the folder in a test.
+    view.update(cx, |w, cx| w.refresh_git(cx));
     let ask = |text: &str| json!({"hook_event_name": "UserPromptSubmit", "prompt": text, "at": 1});
     let edit = |path: &Path, at: u64| json!({"hook_event_name": "PostToolUse", "edits": [[path, 1, 1]], "at": at});
     let tests =
@@ -454,7 +456,7 @@ fn agents_are_put_on_the_shelf_and_lifted_up(cx: &mut TestAppContext) {
     let (first, panes_before) = (of(cx), count(cx));
     assert_ne!(first, Some(SHELF));
     // Down with the button on its card: its pane goes, the agent does not.
-    press("card-down", cx);
+    press("put-down", cx);
     assert_eq!((of(cx), count(cx)), (Some(SHELF), panes_before - 1));
     view.read_with(cx, |w, _| {
         assert!(w.agents.working() == 1 && w.focused != SHELF && !w.is_shown(&item));
@@ -589,4 +591,28 @@ fn a_search_and_files_open_beside_the_result(cx: &mut TestAppContext) {
         assert_eq!((Some(w.focused), w.main_panes()), at);
         assert_eq!(w.groups[&w.focused].items.len(), 2);
     });
+}
+
+/// Amber is for a question. One that is done is news, and no more.
+#[gpui::test]
+fn what_is_done_does_not_need_you(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [web, ..] = repos(dir.path());
+    let view = opened(dir.path(), &web, cx);
+    let cx = &mut window(cx);
+    view.update(cx, |w, _| w.config.agents.notify = false);
+    let says = |cx: &VisualTestContext| {
+        view.read_with(cx, |w, cx| {
+            let (text, status, _) = w.agents_label(cx).unwrap();
+            (text, status)
+        })
+    };
+    agent(AgentStatus::Done, &view, cx);
+    view.update(cx, |w, _| w.agents.pretend_news());
+    assert_eq!(says(cx), ("1 done".into(), AgentStatus::Done));
+    agent(AgentStatus::NeedsYou, &view, cx);
+    agent(AgentStatus::Working, &view, cx);
+    view.update(cx, |w, _| w.agents.pretend_news());
+    let all = "1 needs you, 1 done, 1 working".to_string();
+    assert_eq!(says(cx), (all, AgentStatus::NeedsYou));
 }

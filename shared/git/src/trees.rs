@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-use hefest_core::model::git::{Change, RepoTrees, TreeFile, TreeState, Worktree};
+use hefest_core::model::git::{Change, RepoTrees, Status, TreeFile, TreeState, Worktree};
 use hefest_diff::{DEFAULT_CONTEXT, FileDiff, FilePatch, FileStatus, diff, is_binary};
 
 use crate::{GitError, Repo, Result, Version, dunce_canonical};
@@ -110,7 +110,7 @@ impl Trees {
                         None => own.committed(head.as_deref(), key.1.as_deref()),
                     };
                     // One that is damaged does not hide the others.
-                    match known.and_then(|k| own.fill(&mut state, &k).map(|()| k)) {
+                    match known.and_then(|k| own.fill(&mut state, &k, own.status()?).map(|()| k)) {
                         Ok(known) => {
                             self.known.insert(key.clone(), known);
                         }
@@ -364,8 +364,7 @@ impl Repo {
     }
 
     /// Adds what is in the folder now.
-    fn fill(&self, state: &mut TreeState, known: &Committed) -> Result<()> {
-        let status = self.status()?;
+    fn fill(&self, state: &mut TreeState, known: &Committed, status: Status) -> Result<()> {
         (state.ahead, state.behind) = (known.ahead, known.behind);
         state.summary.clone_from(&known.summary);
         state.time = known.time;
@@ -477,6 +476,11 @@ impl Repo {
 
     /// Everything this worktree changed since it left the base, committed or not.
     pub fn tree_diff(&self) -> Result<TreeDiff> {
+        self.tree_diff_of(self.status()?)
+    }
+
+    /// The same if the status is known, which takes longest in a large repository.
+    pub fn tree_diff_of(&self, status: Status) -> Result<TreeDiff> {
         let all = self.worktrees()?;
         let first = all.first().ok_or_else(|| {
             GitError::Failed("git does not know this folder as a worktree".into())
@@ -491,7 +495,7 @@ impl Repo {
         };
         let known = self.committed(self.head_commit().as_deref(), tip.as_deref())?;
         let mut state = TreeState::new(tree, false);
-        self.fill(&mut state, &known)?;
+        self.fill(&mut state, &known, status)?;
         let title = match base {
             Some(b) if !on_base => format!("{}, compared with {b}", state.name()),
             _ => format!("{}, not committed", state.name()),

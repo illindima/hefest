@@ -1,6 +1,7 @@
 //! A diff as it is drawn: the lines, the folds, and the strip that shows where the changes are.
 
 use super::*;
+use crate::base::ui::lines_changed;
 
 impl DiffView {
     fn code(&self, text: &str, colors: &Colors, words: &[Range<usize>], word: Hsla) -> Div {
@@ -136,11 +137,11 @@ impl DiffView {
                     .pr_1()
                     .when(many && above, |d| {
                         let says = "20 more lines below the code above";
-                        d.child(some("below", "pull", Show::Below, says, cx))
+                        d.child(some("below", "down", Show::Below, says, cx))
                     })
                     .when(many && below, |d| {
                         let says = "20 more lines above the code below";
-                        d.child(some("above", "up", Show::Above, says, cx))
+                        d.child(some("above", "above", Show::Above, says, cx))
                     })
                     .when(!many, |d| d.child(icon("unfold", t.dim))),
             )
@@ -416,13 +417,7 @@ impl DiffView {
     }
 
     fn counts(&self, d: &Review) -> Div {
-        let t = self.theme;
-        div()
-            .flex()
-            .gap_1p5()
-            .text_size(px(t.size.small))
-            .child(div().text_color(t.added).child(format!("+{}", d.added)))
-            .child(div().text_color(t.removed).child(format!("−{}", d.removed)))
+        lines_changed(d.added as usize, d.removed as usize, self.theme)
     }
 
     /// Where the changes are in all of it, and what is in sight: also a scroll bar.
@@ -613,7 +608,7 @@ impl Render for DiffView {
                     .border_b_1()
                     .border_color(t.line)
                     .child(div().min_w_0().truncate().child(SharedString::from(name)))
-                    .when(!label.is_empty() && self.about.is_none(), |d| {
+                    .when(!label.is_empty() && self.about.is_none() && roomy, |d| {
                         d.child(chip(label, t.steel, t))
                     })
                     .when(matches!(self.target, DiffTarget::File { .. }), |d| {
@@ -705,12 +700,12 @@ impl Render for DiffView {
                             .items_center()
                             .gap_1()
                             .child(
-                                tool_button("previous", "up", t)
+                                tool_button("previous", "above", t)
                                     .tooltip(tip("Previous change", "⇧N", t))
                                     .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
                             )
                             .child(
-                                tool_button("next", "pull", t)
+                                tool_button("next", "down", t)
                                     .tooltip(tip("Next change", "N", t))
                                     .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
                             ),

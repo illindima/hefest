@@ -1,12 +1,128 @@
 //! Repository status: the branch, its upstream, an operation in progress, and every changed
 //! path with its staged and unstaged change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
 
-use crate::{GitError, Repo, Result};
+use crate::{Due, GitError, Repo, Result};
 use hefest_core::model::git::{Change, Entry, Head, Operation, Status};
 
+/// After this long everything is looked at again, whatever was heard of.
+const TRUSTED_FOR: Duration = Duration::from_secs(120);
+
+/// What was seen last, and git's own files as they were just before.
+#[derive(Debug)]
+pub(crate) struct Seen {
+    status: Status,
+    own: Vec<Option<(SystemTime, u64)>>,
+    /// When everything was looked at.
+    since: Instant,
+}
+
 impl Repo {
+    /// The status, when only what is due may have changed in the folder since the last time.
+    /// What git itself did (a commit, something staged) is noticed.
+    pub fn look(&self, due: &Due) -> Result<Status> {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let head = seen.as_ref().map(|s| s.status.head.clone());
+        let own = self.own_files(head.as_ref());
+        if let (Some(last), Due::These(paths)) = (seen.as_mut(), due)
+            && last.own == own
+            && last.since.elapsed() < TRUSTED_FOR
+            // A repository inside this one is one entry, whatever changes in it.
+            && !self.workdir().join(".gitmodules").exists()
+        {
+            match self.status_of(&last.status, paths) {
+                Ok(status) => {
+                    last.status = status.clone();
+                    return Ok(status);
+                }
+                Err(e) => tracing::warn!("looking at a few files failed, looking at all: {e}"),
+            }
+        }
+        *seen = None;
+        let since = Instant::now();
+        let status = self.status()?;
+        // Another branch has other files.
+        let own = if head.as_ref() == Some(&status.head) {
+            own
+        } else {
+            self.own_files(Some(&status.head))
+        };
+        *seen = Some(Seen {
+            status: status.clone(),
+            own,
+            since,
+        });
+        Ok(status)
+    }
+
+    /// How the files are in which git keeps what a status depends on.
+    fn own_files(&self, head: Option<&Head>) -> Vec<Option<(SystemTime, u64)>> {
+        let (own, shared) = (self.git_dir(), self.shared_dir());
+        let mut files: Vec<PathBuf> = ["index", "HEAD", "logs/HEAD", "MERGE_HEAD"]
+            .map(|f| own.join(f))
+            .into();
+        files.extend(
+            ["config", "packed-refs", "FETCH_HEAD", "info/exclude"].map(|f| shared.join(f)),
+        );
+        if let Some(Head::Branch(b) | Head::Unborn(b)) = head {
+            files.push(shared.join("refs/heads").join(b));
+            files.push(shared.join("refs/remotes/origin").join(b));
+        }
+        let about = |f: PathBuf| {
+            let m = f.symlink_metadata().ok()?;
+            Some((m.modified().ok()?, m.len()))
+        };
+        files.into_iter().map(about).collect()
+    }
+
+    fn status_of(&self, last: &Status, paths: &BTreeSet<String>) -> Result<Status> {
+        // Of these the files say something new. What is staged is as it was.
+        let below = |path: &str, p: &String| {
+            let rest = path.strip_prefix(p.as_str());
+            rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
+        };
+        let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
+        for e in &last.entries {
+            let mut e = e.clone();
+            if paths.iter().any(|p| below(&e.path, p)) {
+                e.unstaged = None;
+            }
+            if e.staged.is_some() || e.unstaged.is_some() || e.conflict {
+                entries.insert(e.path.clone(), e);
+            }
+        }
+        let mut files = paths.iter().filter(|p| *p != Due::GIT).peekable();
+        // Without any, git would take it for all.
+        if files.peek().is_some() {
+            let only = files.map(|p| format!(":(top,literal){p}").into());
+            let iter = self
+                .local()
+                .status(gix::progress::Discard)
+                .map_err(GitError::gix)?
+                .untracked_files(gix::status::UntrackedFiles::Files)
+                .into_index_worktree_iter(only)
+                .map_err(GitError::gix)?;
+            for item in iter {
+                in_folder(&mut entries, &item.map_err(GitError::gix)?);
+            }
+            settle(&mut entries);
+        }
+        let mut status = Status {
+            entries: entries.into_values().collect(),
+            operation: self.operation(),
+            ..last.clone()
+        };
+        if let Head::Branch(b) = &last.head
+            && paths.contains(Due::GIT)
+        {
+            (status.upstream, status.ahead, status.behind) = self.tracking(b);
+        }
+        Ok(status)
+    }
+
     /// Status via gitoxide, falling back to `git status` if gitoxide fails on something
     /// (an index extension it does not know, say).
     pub fn status(&self) -> Result<Status> {
@@ -38,7 +154,6 @@ impl Repo {
     }
 
     fn status_gix(&self) -> Result<Status> {
-        use gix::status::index_worktree::iter::Summary;
         let repo = self.local();
         let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
         let iter = repo
@@ -71,33 +186,10 @@ impl Repo {
                     };
                     upsert(&mut entries, path).staged = Some(kind);
                 }
-                gix::status::Item::IndexWorktree(item) => {
-                    let path = item.rela_path().to_string();
-                    let Some(summary) = item.summary() else {
-                        continue;
-                    };
-                    let e = upsert(&mut entries, path);
-                    match summary {
-                        Summary::Removed => e.unstaged = Some(Change::Deleted),
-                        Summary::Added => e.unstaged = Some(Change::Untracked),
-                        Summary::Modified => e.unstaged = Some(Change::Modified),
-                        Summary::TypeChange => e.unstaged = Some(Change::TypeChange),
-                        Summary::Renamed | Summary::Copied => {
-                            e.unstaged = Some(Change::Untracked);
-                        }
-                        Summary::IntentToAdd => e.unstaged = Some(Change::Added),
-                        Summary::Conflict => e.conflict = true,
-                    }
-                }
+                gix::status::Item::IndexWorktree(item) => in_folder(&mut entries, &item),
             }
         }
-        // A conflicted path also shows up as a tree-index change; it is just a conflict.
-        for e in entries.values_mut() {
-            if e.conflict {
-                e.staged = None;
-                e.unstaged = None;
-            }
-        }
+        settle(&mut entries);
 
         let head = match repo.head_name().map_err(GitError::gix)? {
             Some(name) => {
@@ -162,6 +254,32 @@ impl Repo {
         } else {
             None
         }
+    }
+}
+
+/// A file that is not as the index has it.
+fn in_folder(entries: &mut BTreeMap<String, Entry>, item: &gix::status::index_worktree::Item) {
+    use gix::status::index_worktree::iter::Summary;
+    let Some(summary) = item.summary() else {
+        return;
+    };
+    let e = upsert(entries, item.rela_path().to_string());
+    match summary {
+        Summary::Removed => e.unstaged = Some(Change::Deleted),
+        Summary::Added => e.unstaged = Some(Change::Untracked),
+        Summary::Modified => e.unstaged = Some(Change::Modified),
+        Summary::TypeChange => e.unstaged = Some(Change::TypeChange),
+        Summary::Renamed | Summary::Copied => e.unstaged = Some(Change::Untracked),
+        Summary::IntentToAdd => e.unstaged = Some(Change::Added),
+        Summary::Conflict => e.conflict = true,
+    }
+}
+
+/// A path in conflict also shows up as staged; it is just a conflict.
+fn settle(entries: &mut BTreeMap<String, Entry>) {
+    for e in entries.values_mut().filter(|e| e.conflict) {
+        e.staged = None;
+        e.unstaged = None;
     }
 }
 

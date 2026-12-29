@@ -280,6 +280,7 @@ impl App {
         match batch {
             FsBatch::Rescan => {
                 self.previews_changed(None);
+                self.git_unsure();
                 self.scans.begin();
                 let places = self.index.places().clone();
                 let tx = self.msg_tx.clone();
@@ -295,9 +296,14 @@ impl App {
                 self.scans.changed(&changes);
                 let mut changed = false;
                 // Any change can change the status; refreshes coalesce.
-                if !changes.is_empty() {
-                    self.refresh_git();
-                }
+                let of_git = |c: &FsChange| match c {
+                    FsChange::File(rel) | FsChange::Dir(rel) | FsChange::Removed(rel) => {
+                        Some(self.index.abs(rel))
+                    }
+                    FsChange::GitMeta => None,
+                };
+                let of_git: Vec<_> = changes.iter().map(of_git).collect();
+                self.git_changed(&of_git);
                 for change in changes {
                     match change {
                         FsChange::GitMeta => {}

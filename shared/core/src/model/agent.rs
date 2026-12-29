@@ -369,6 +369,13 @@ pub fn summary<'a>(agents: impl Iterator<Item = &'a AgentInfo>) -> (usize, usize
     out
 }
 
+/// Whether an agent is called by this text already. One without a name of its own is called by
+/// how its first request begins, and to read that twice helps nobody.
+pub fn repeats(name: &str, text: &str) -> bool {
+    let name = name.trim_end_matches('…').trim().to_lowercase();
+    !name.is_empty() && text.trim().to_lowercase().starts_with(&name)
+}
+
 /// `3m`, `2h`, `5d`: how long ago `since` was, at `now`.
 pub fn ago(since: u64, now: u64) -> String {
     let s = now.saturating_sub(since);
@@ -383,6 +390,18 @@ pub fn ago(since: u64, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_made_of_the_request_is_not_said_twice() {
+        assert!(repeats("Fix the cart total", "fix the cart total"));
+        assert!(repeats(
+            "Retry failed pay…",
+            "Retry failed payments, please"
+        ));
+        assert!(!repeats("claude 1", "Fix the cart total"));
+        assert!(!repeats("Fix the cart total", "Edits cart.ts"));
+        assert!(!repeats("", "Edits cart.ts"));
+    }
 
     #[test]
     fn a_session_id_cannot_be_an_option() {

@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use hefest_core::model::assist::Part;
 use hefest_core::model::git::{
@@ -21,7 +22,7 @@ use hefest_core::model::git::{
 };
 use hefest_core::{DiffTarget, GitSummary, PaneId, PaneKind};
 use hefest_editor::review::ReviewFile;
-use hefest_git::{Repo, Version, Writer};
+use hefest_git::{Due, Looks, Next, Repo, Version, Writer};
 use hefest_tui_state::{Action, GitCommand, PaneCommand, PromptKind, StatusLevel};
 use hefest_tui_view::{DiffContent, GitInfo, GitRequest, LineMarks, PaneMsg, RepoTab};
 use tokio::sync::mpsc::UnboundedSender;
@@ -40,7 +41,10 @@ type Refs = (Vec<Branch>, Vec<Stash>, Vec<Worktree>);
 #[derive(Debug)]
 pub enum GitReply {
     Repo(Option<Arc<Repo>>),
-    Status(Result<Status, String>),
+    /// With the time it took.
+    Status(Result<Status, String>, Duration),
+    /// It has rested since the last look.
+    Rested,
     /// An operation finished: `ok` is shown as a status message.
     Done {
         result: Result<Option<String>, String>,
@@ -159,8 +163,7 @@ pub struct GitService {
     pub discovered: bool,
     worker: Option<Worker>,
     status: Option<Arc<Status>>,
-    status_running: bool,
-    status_again: bool,
+    looks: Looks,
     /// A network operation is running, and its latest progress line.
     network: bool,
     busy: Option<String>,
@@ -509,15 +512,60 @@ impl App {
     }
 
     fn refresh_status(&mut self) {
+        self.git.looks.ask();
+        self.look_at_git();
+    }
+
+    /// Something in the open folders is not as it was. None: what git itself keeps.
+    pub(super) fn git_changed(&mut self, paths: &[Option<PathBuf>]) {
+        for path in paths {
+            let Some(path) = path else {
+                for (_, g) in self.git.iter_mut() {
+                    g.looks.changed(Some(Due::GIT.into()));
+                }
+                continue;
+            };
+            let Some(id) = self.repo_of(path) else {
+                continue;
+            };
+            self.at_repo(id, |app| {
+                // Many at once: then it is all of them.
+                if !app.git.looks.all_due() {
+                    let rel = app.rel(path);
+                    app.git.looks.changed(rel);
+                }
+            });
+        }
+        self.at_each_repo(Self::look_at_git);
+    }
+
+    /// Anything may have changed, which nobody asked about.
+    pub(super) fn git_unsure(&mut self) {
+        self.at_each_repo(|app| {
+            app.git.looks.changed(None);
+            app.look_at_git();
+        });
+    }
+
+    fn look_at_git(&mut self) {
         if self.git.repo.is_none() {
             return;
         }
-        if self.git.status_running {
-            self.git.status_again = true;
-            return;
+        match self.git.looks.next(Instant::now()) {
+            Next::Nothing => {}
+            Next::Wait(rest) => {
+                let (tx, id) = (self.msg_tx.clone(), self.git.id());
+                tokio::spawn(async move {
+                    tokio::time::sleep(rest).await;
+                    send(&tx, id, GitReply::Rested);
+                });
+            }
+            Next::Look(due) => self.on_worker(move |repo| {
+                let start = Instant::now();
+                let status = repo.look(&due).map_err(err);
+                GitReply::Status(status, start.elapsed())
+            }),
         }
-        self.git.status_running = true;
-        self.on_worker(|repo| GitReply::Status(repo.status().map_err(err)));
     }
 
     /// The repo-relative path of an absolute path inside the work tree.
@@ -561,8 +609,12 @@ impl App {
                 }
                 self.refresh_status();
             }
-            GitReply::Status(result) => {
-                self.git.status_running = false;
+            GitReply::Rested => {
+                self.git.looks.woke();
+                self.look_at_git();
+            }
+            GitReply::Status(result, took) => {
+                self.git.looks.done(took, Instant::now());
                 match result {
                     Ok(status) => {
                         self.git.status = Some(Arc::new(status));
@@ -574,9 +626,7 @@ impl App {
                     }
                     Err(e) => self.set_status(format!("git status: {e}"), StatusLevel::Error),
                 }
-                if std::mem::take(&mut self.git.status_again) {
-                    self.refresh_status();
-                }
+                self.look_at_git();
             }
             GitReply::Done { result } => {
                 self.git_done();

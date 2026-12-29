@@ -11,7 +11,7 @@ pub use board::{BoardEvent, BoardView, balance};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global,
@@ -127,6 +127,7 @@ impl AllRunning {
 
 impl Workspace {
     pub fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away(cx);
         let board = |i: &&Item| matches!(i, Item::Board(_));
         let open = self.items().find(board).cloned();
         if let Some(open) = open {
@@ -177,7 +178,7 @@ impl Workspace {
                     this.update(cx, |this, cx| {
                         let panel = this.side_shown() && this.section == Section::Trees;
                         if panel || this.is_shown(&Item::Board(view.clone())) {
-                            this.look_at_board(&view, cx);
+                            this.look_at_repos(&view, false, cx);
                         }
                     })
                     .map(|()| front)
@@ -211,6 +212,12 @@ impl Workspace {
 
     /// Looks at every repository, each on its own: a large one does not hold up the others.
     pub fn look_at_board(&mut self, view: &Entity<BoardView>, cx: &mut Context<Self>) {
+        self.look_at_repos(view, true, cx);
+    }
+
+    /// `asked`: also at those that rest because looking at them takes long.
+    fn look_at_repos(&mut self, view: &Entity<BoardView>, asked: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
         let list = self.repos_file();
         let trusts = self.paths.as_ref().map(|p| trust::file(&p.data_dir));
         let own: Vec<_> = self.repos().filter_map(|(_, g)| g.repo.clone()).collect();
@@ -236,7 +243,10 @@ impl Workspace {
                     v.set_repos(all, cx);
                 });
                 let due: Vec<(PathBuf, Arc<Mutex<Trees>>)> = view.update(cx, |v, _| {
-                    let free = v.repos.iter_mut().filter(|r| !r.busy);
+                    let free = v
+                        .repos
+                        .iter_mut()
+                        .filter(|r| !r.busy && (asked || r.rests.is_none_or(|t| t <= now)));
                     free.map(|r| {
                         r.busy = true;
                         (r.root.clone(), r.memory.clone())
@@ -250,10 +260,12 @@ impl Workspace {
                     this.job(
                         move || {
                             let trusted = known.or_else(|| trust::answer(trusts.as_ref()?, &root));
-                            Trees::look_at(&root, trusted == Some(true), &memory)
+                            let start = Instant::now();
+                            let trees = Trees::look_at(&root, trusted == Some(true), &memory);
+                            (trees, start.elapsed())
                         },
-                        move |this, trees, _, cx| {
-                            let changed = view.update(cx, |v, cx| v.looked(&of, trees, cx));
+                        move |this, (trees, took), _, cx| {
+                            let changed = view.update(cx, |v, cx| v.looked(&of, trees, took, cx));
                             this.reload_tree_diffs(&changed, cx);
                         },
                         cx,

@@ -322,7 +322,7 @@ impl Workspace {
             FsBatch::Rescan => {
                 self.scan(cx);
                 self.look_at_spec(None, cx);
-                self.refresh_git(cx);
+                self.git_unsure(cx);
                 return;
             }
             FsBatch::Error(e) => {
@@ -341,6 +341,13 @@ impl Workspace {
             let inner = places.split(rel).map_or(rel, |(_, inner)| inner);
             inner.starts_with(".hefest/brain")
         };
+        let of_git = |c: &FsChange| match c {
+            FsChange::File(rel) | FsChange::Dir(rel) | FsChange::Removed(rel) => {
+                Some(self.index.abs(rel))
+            }
+            FsChange::GitMeta => None,
+        };
+        let of_git: Vec<_> = changes.iter().map(of_git).collect();
         for change in changes {
             match change {
                 FsChange::File(rel) => {
@@ -366,7 +373,7 @@ impl Workspace {
         if notes {
             self.load_brain(cx);
         }
-        self.refresh_git(cx);
+        self.git_changed(&of_git, cx);
     }
 
     fn reload(&self, path: &Path, cx: &mut Context<Self>) {

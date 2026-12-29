@@ -8,7 +8,7 @@ use gpui::{Context, Entity, Window, prelude::*};
 use hefest_core::DiffTarget;
 use hefest_core::config::DiffConfig;
 use hefest_core::model::files::Places;
-use hefest_core::model::git::Side;
+use hefest_core::model::git::{Side, Status};
 use hefest_editor::review::ReviewFile;
 use hefest_git::{GitError, Repo, TreeDiff, Version};
 
@@ -21,16 +21,21 @@ use crate::workspace::Workspace;
 pub fn diff_of(
     folder: &Path,
     all: Option<(Vec<PathBuf>, Places)>,
+    known: &[(PathBuf, Status)],
 ) -> Result<Option<Result<TreeDiff, GitError>>, GitError> {
+    let diff = |repo: &Repo| {
+        let status = known.iter().find(|(dir, _)| dir == repo.workdir());
+        status.map_or_else(|| repo.tree_diff(), |(_, s)| repo.tree_diff_of(s.clone()))
+    };
     let Some((all, places)) = all else {
-        return Ok(Repo::discover_as(folder, false)?.map(|r| r.tree_diff()));
+        return Ok(Repo::discover_as(folder, false)?.map(|r| diff(&r)));
     };
     let (mut files, mut titles) = (Vec::new(), Vec::new());
     for folder in all {
         let Some(repo) = Repo::discover_as(&folder, false)? else {
             continue;
         };
-        let mut d = match repo.tree_diff() {
+        let mut d = match diff(&repo) {
             Ok(d) => d,
             Err(e) => return Ok(Some(Err(e))),
         };
@@ -195,7 +200,7 @@ impl Workspace {
         let places = all.as_ref().map(|(_, places)| places.clone());
         self.job(
             // Looking is all this does, for which nobody has to be trusted.
-            move || match diff_of(&folder, all) {
+            move || match diff_of(&folder, all, &[]) {
                 Ok(Some(Ok(d))) if d.files.is_empty() => {
                     Content::Error(format!("{}: nothing has changed", d.title))
                 }
@@ -350,6 +355,7 @@ impl Workspace {
     }
 
     pub fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away(cx);
         if self.git.repo.is_none() {
             self.say("This folder is not a git repository".into(), cx);
             return;

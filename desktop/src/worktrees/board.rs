@@ -23,6 +23,8 @@ pub struct Shown {
     /// None: not looked at yet.
     pub trees: Option<Result<RepoTrees, String>>,
     pub busy: bool,
+    /// Until then it is only looked at if somebody asks.
+    pub rests: Option<Instant>,
     pub memory: Arc<Mutex<Trees>>,
 }
 
@@ -96,6 +98,7 @@ impl BoardView {
                     root,
                     trees: None,
                     busy: false,
+                    rests: None,
                     memory: Arc::default(),
                 },
             });
@@ -108,12 +111,14 @@ impl BoardView {
         &mut self,
         root: &Path,
         trees: Result<RepoTrees, String>,
+        took: Duration,
         cx: &mut Context<Self>,
     ) -> Vec<PathBuf> {
         let Some(repo) = self.repos.iter_mut().find(|r| r.root == root) else {
             return Vec::new();
         };
         repo.busy = false;
+        repo.rests = Some(Instant::now() + hefest_git::rest(took));
         if repo.trees.as_ref() == Some(&trees) {
             return Vec::new();
         }

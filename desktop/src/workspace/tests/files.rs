@@ -557,3 +557,19 @@ fn the_tree_goes_to_the_file_in_front(cx: &mut TestAppContext) {
     });
     assert_eq!(shown(&mut cx), all);
 }
+
+/// A short word is in the line at the bottom. What needs an answer, or went wrong, is not missed.
+#[gpui::test]
+fn a_short_word_covers_nothing(cx: &mut TestAppContext) {
+    let (view, _) = edited("said", cx);
+    let mut cx = window(cx);
+    view.update(&mut cx, |w, cx| w.say("Copied".into(), cx));
+    cx.run_until_parked();
+    let line = cx.debug_bounds("said").unwrap();
+    assert!(line.top() > cx.debug_bounds("sections").unwrap().bottom());
+    press("said", &mut cx);
+    assert!(view.read_with(&cx, |w, _| w.toasts.is_empty()));
+    view.update(&mut cx, |w, cx| w.warn("It failed".into(), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("said").is_none());
+}

@@ -9,6 +9,7 @@
 pub mod cli;
 mod describe;
 mod log;
+mod looks;
 mod ops;
 mod refs;
 mod status;
@@ -17,6 +18,7 @@ mod trees;
 pub use cli::Cli;
 pub use describe::Writer;
 pub use log::parse_log;
+pub use looks::{Due, Looks, Next, rest};
 pub use refs::{clone, clone_dir_name, parse_blame, parse_branches, parse_worktrees};
 pub use status::parse_porcelain_v2;
 pub use trees::{Elsewhere, TreeDiff, TreeFor, Trees, is_linked};
@@ -63,6 +65,7 @@ pub struct Repo {
     workdir: PathBuf,
     git_dir: PathBuf,
     cli: Cli,
+    seen: std::sync::Mutex<Option<status::Seen>>,
 }
 
 impl std::fmt::Debug for Repo {
@@ -120,6 +123,7 @@ impl Repo {
             workdir,
             git_dir,
             inner: repo.into_sync(),
+            seen: Default::default(),
         }))
     }
 

@@ -185,3 +185,27 @@ fn find_shows_hits_and_goes_to_one(cx: &mut TestAppContext) {
     // The results stay for the side panel, each file above its hits.
     assert_eq!(rows(&mut cx), 3);
 }
+
+/// The popup covers what was asked for after it, so it goes.
+#[gpui::test]
+fn another_place_puts_the_popup_away(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let [web, ..] = repos(dir.path());
+    let view = opened(dir.path(), &web, cx);
+    let cx = &mut window(cx);
+    view.update_in(cx, |w, window, cx| w.open_find(window, cx));
+    cx.simulate_keystrokes("cmd-alt-w");
+    cx.run_until_parked();
+    view.read_with(cx, |w, _| {
+        assert!(w.search.popup.is_none());
+        assert!(w.side_shown() && w.section == Section::Trees);
+    });
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert!(view.read_with(cx, |w, _| w.picker.is_some()));
+    cx.simulate_keystrokes("cmd-shift-h");
+    cx.run_until_parked();
+    view.read_with(cx, |w, _| {
+        assert!(w.picker.is_none());
+        assert!(matches!(w.current(), Some(Item::Log(_))));
+    });
+}

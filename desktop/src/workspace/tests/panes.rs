@@ -422,7 +422,7 @@ fn escape_closes_a_menu_and_nothing_else(cx: &mut TestAppContext) {
     let (view, _) = edited("menu", cx);
     let mut cx = window(cx);
     view.update(&mut cx, |w, cx| {
-        w.open_menu(Point::default(), editor_menu(), cx)
+        w.open_menu(Point::default(), editor_menu(false), cx)
     });
     cx.simulate_keystrokes("escape");
     view.read_with(&cx, |w, _| {

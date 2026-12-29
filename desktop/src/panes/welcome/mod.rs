@@ -175,7 +175,7 @@ impl Workspace {
         } else {
             row(
                 "split-big",
-                "Write a setup",
+                "Choose what opens here",
                 "A .hefest.yaml with the panes and agents this folder opens with.",
                 Box::new(CreateSetup),
             )
@@ -373,7 +373,7 @@ impl Workspace {
         past.retain(|p| !p.gone);
         past.sort_by_key(|p| Some(p.folder.as_path()) != here);
         let time = now();
-        let past = past.into_iter().map(|p| GoOn {
+        let past = others::newest(past).into_iter().map(|p| GoOn {
             id: format!("past-{}", p.session),
             mark: icon(program_icon(&p.program), t.faint).into_any_element(),
             name: p.title.clone(),

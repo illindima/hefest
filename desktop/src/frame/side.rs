@@ -46,6 +46,7 @@ impl Section {
 
 impl Workspace {
     pub fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away(cx);
         self.show_side();
         self.section = section;
         self.tried(match section {
@@ -234,13 +235,16 @@ impl Workspace {
     pub fn path_menu(&self, path: &Path) -> Vec<Choice> {
         let (abs, shown): (PathBuf, PathBuf) = (path.into(), path.into());
         let rel = self.index.rel(path);
-        let mut menu = vec![Choice::new(
-            "folder",
-            format!("Show in {FILE_MANAGER}"),
-            move |_, _, cx| {
-                cx.reveal_path(&shown);
-            },
-        )];
+        let mut menu = vec![
+            Choice::new(
+                "folder",
+                format!("Show in {FILE_MANAGER}"),
+                move |_, _, cx| {
+                    cx.reveal_path(&shown);
+                },
+            )
+            .apart(),
+        ];
         if let Some(rel) = rel {
             menu.push(Choice::new(
                 "copy",
@@ -285,9 +289,12 @@ impl Workspace {
             }),
         ];
         menu.extend(self.path_menu(&self.index.abs(&row.path)));
-        menu.push(Choice::new("trash", "Delete…", move |w, window, cx| {
-            w.delete_path(gone.clone(), window, cx);
-        }));
+        menu.push(
+            Choice::new("trash", "Delete…", move |w, window, cx| {
+                w.delete_path(gone.clone(), window, cx);
+            })
+            .apart(),
+        );
         menu
     }
 

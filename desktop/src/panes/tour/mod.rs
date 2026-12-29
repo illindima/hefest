@@ -57,7 +57,7 @@ pub const FEATURES: [Feature; 16] = [
     },
     Feature {
         icon: "asking",
-        name: "Answer from anywhere",
+        name: "Answer anywhere",
         about: "When an agent asks, its question comes to you word for word, here or in a \
                 notification. Allow it once or say no, without looking for the right pane.",
         go: "Show the agents",
@@ -156,7 +156,7 @@ pub const FEATURES: [Feature; 16] = [
     },
     Feature {
         icon: "tasks",
-        name: "Tasks from your tracker",
+        name: "Tasks from trackers",
         about: "Jira, Azure DevOps, GitHub, GitLab and Linear, or Markdown files in this project. \
                 Give one to an agent: it waits in the prompt until you send it.",
         go: "Show tasks",

@@ -160,7 +160,6 @@ ICONS = {
     # Lines added and taken out.
     "changes": lambda p: (p.box(-6, -7, 6, 7, 2, True), p.line("M0 -5V1M-3 -2H3M-3 4H3")),
     # The sign on the key.
-    "keys": lambda p: p.path("M-4 -2A2>-2 -4V4A2>-4 2H4A2>2 4V-4A2>4 -2Z", 1.0),
     # ---- files
     "folder": lambda p: p.shape([(-7, -5), (-2, -5, 1), (0, -3, 1), (7, -3), (7, 6), (-7, 6)]),
     "file": lambda p: page(p, False),
@@ -183,6 +182,7 @@ ICONS = {
     ),
     "commit": lambda p: (p.ring(0, 0, 3, soft=True), p.line("M-7 0H-3M3 0H7")),
     "pull": lambda p: (p.line("M0 -7V2M-5 6H5"), arrow(p, "down", y=small(p, -1, 0))),
+    "push": lambda p: (p.line("M0 -6V2M-5 6H5"), arrow(p, "up", y=small(p, -3, -3 if p.reach == 6 else -4))),
     "history": lambda p: (p.ring(0, 0, 7, soft=True), p.line("M0 -4V0H3")),
     # ---- signs
     "check": lambda p: caret(p, small(p, [(-4, 0), (-1, 3), (4, -2)], [(-5, 0), (-2, 3), (5, -4)]), 1.5),
@@ -193,6 +193,7 @@ ICONS = {
     ),
     "plus": lambda p: p.line("M0 -6V6M-6 0H6"),
     "minus": lambda p: p.line("M-6 0H6"),
+    "cut": lambda p: (p.ring(-4, 5, 2), p.ring(4, 5, 2), p.path("M-3 3L4 -7M3 3L-4 -7")),
     "more": lambda p: (p.dot(-5, 0), p.dot(0, 0), p.dot(5, 0)),
     "down": lambda p: arrow(p, "down"),
     "right": lambda p: arrow(p, "right"),

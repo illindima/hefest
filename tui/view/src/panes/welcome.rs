@@ -222,7 +222,8 @@ fn start(state: &AppState) -> Vec<Entry> {
     let mut parts = Vec::new();
     let waiting = waiting + state.background.iter().filter(|b| b.needs_you()).count();
     if waiting > 0 {
-        parts.push(format!("{waiting} need you"));
+        let need = if waiting == 1 { "needs" } else { "need" };
+        parts.push(format!("{waiting} {need} you"));
     }
     if working > 0 {
         parts.push(format!("{working} working"));

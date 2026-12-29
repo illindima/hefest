@@ -17,7 +17,7 @@ use crate::base::platform::{MAC, TERMINAL_KEY, keys};
 use crate::base::sizes::{TITLE_START, WINDOW_BUTTON, WINDOW_SIGN};
 use crate::base::tree;
 use crate::base::ui::program_icon;
-use crate::base::ui::{button, icon, key_cap, lines_label, popup, tip};
+use crate::base::ui::{button, heat, icon, key_cap, lines_label, popup, tip};
 use crate::frame::side::Section;
 use crate::panes::Item;
 use crate::workspace::Workspace;
@@ -156,14 +156,17 @@ impl Workspace {
     /// How many agents wait for you or work, if any do.
     pub fn agents_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
-        let (text, waits, about) = self.agents_label(cx)?;
+        let (text, status, about) = self.agents_label(cx)?;
+        let waits = status == AgentStatus::NeedsYou;
         Some(
             self.pick("agents")
                 .debug_selector(|| "top-agents".into())
                 // In a narrow window it gives way before the names do.
                 .flex_shrink(8.)
                 .when(waits, |d| {
-                    d.bg(t.ask)
+                    // Beside a button with a color of its own.
+                    d.mr_2()
+                        .bg(t.ask)
                         .text_color(t.ask_text)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                 })
@@ -175,10 +178,7 @@ impl Workspace {
                     }
                 })
                 .tooltip(tip(about, "⌥⌘A", t))
-                .child(match waits {
-                    true => icon("asking", t.modified),
-                    false => icon("working", t.ember),
-                })
+                .child(heat(status, false, t))
                 .child(div().min_w_0().truncate().child(text))
                 .on_click(cx.listener(|this, _, window, cx| this.show_waiting(window, cx))),
         )
@@ -280,15 +280,6 @@ impl Workspace {
             .when(named, |d| d.child(name))
     }
 
-    pub fn palette_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        self.bar_button("palette", "keys-big", "Commands", false)
-            .tooltip(tip("All commands", "⇧⌘P", t))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_palette(&CommandPalette, window, cx);
-            }))
-    }
-
     pub fn run_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = self.theme;
         self.has_projects().then(|| {
@@ -365,7 +356,7 @@ impl Workspace {
             one("sliders", "Open config.yaml".into(), Box::new(Settings)),
             one("theme", "Choose a theme…".into(), Box::new(ChooseTheme)),
             one("pull", update, Box::new(CheckForUpdates)),
-            one("bug", "Report a problem…".into(), Box::new(ReportProblem)),
+            one("bug", "Report a problem…".into(), Box::new(ReportProblem)).apart(),
             one("trash", "Uninstall Hefest…".into(), Box::new(Uninstall)),
         ]
     }
@@ -388,11 +379,6 @@ impl Workspace {
                 Some(Kind::Call) => out.push(("⌥⌘B", "End voice chat", Box::new(CallAgent))),
                 _ => out.push(("⌥⌘V", "Stop listening", Box::new(TalkToAgent))),
             },
-            (Some(a), _)
-                if hefest_agents::voice::kinds(&a.info.program).contains(&Kind::Dictate) =>
-            {
-                out.push(("⌥⌘V", "Dictate", Box::new(TalkToAgent)));
-            }
             (_, Some(Item::Spec(v))) => {
                 out.push(("⌥⌘M", "Comment", Box::new(CommentOnSpec)));
                 if let Some(first) = v.read(cx).choices().0 {
@@ -457,7 +443,8 @@ impl Workspace {
         let asking = asking.iter().filter(|b| b.needs_you()).count();
         let dot = match s {
             Section::Git if self.git.iter().any(|(_, g)| !g.changes.is_empty()) => Some(t.steel),
-            Section::Agents if self.agents.waiting() + asking > 0 => Some(t.modified),
+            Section::Agents if self.agents.asking() + asking > 0 => Some(t.modified),
+            Section::Agents if self.agents.waiting() > 0 => Some(t.added),
             Section::Agents if self.agents.working() > 0 => Some(t.ember),
             _ => None,
         };
@@ -522,23 +509,28 @@ impl Workspace {
             .child(button("close-window", "\u{e8bb}", WindowControlArea::Close))
     }
 
-    /// How many agents wait for you or work, whether any waits, and what a click does.
-    fn agents_label(&self, cx: &App) -> Option<(String, bool, &'static str)> {
-        let (waiting, working) = self.agents_now(cx);
-        let need = |n| match n {
-            1 => "1 needs you".to_string(),
-            n => format!("{n} need you"),
+    /// How the agents are, as few words as can be: those that ask, or else what is new.
+    pub fn agents_label(&self, cx: &App) -> Option<(String, AgentStatus, &'static str)> {
+        let now = self.agents_now(cx);
+        let mut says = Vec::new();
+        match now.asking {
+            0 => {}
+            1 => says.push("1 needs you".to_string()),
+            n => says.push(format!("{n} need you")),
+        }
+        if now.done > 0 {
+            says.push(format!("{} done", now.done));
+        }
+        if now.working > 0 {
+            says.push(format!("{} working", now.working));
+        }
+        let (status, about) = match now {
+            n if n.asking > 0 => (AgentStatus::NeedsYou, "Go to the agent that waits"),
+            n if n.done > 0 => (AgentStatus::Done, "See what came of it"),
+            n if n.working > 0 => (AgentStatus::Working, "Go to the agent at work"),
+            _ => return None,
         };
-        Some(match (working, waiting) {
-            (0, 0) => return None,
-            (n, 0) => (format!("{n} working"), false, "Go to the agent at work"),
-            (0, n) => (need(n), true, "Go to the agent that waits"),
-            (a, b) => (
-                format!("{}, {a} working", need(b)),
-                true,
-                "Go to the agent that waits",
-            ),
-        })
+        Some((says.join(", "), status, about))
     }
 
     fn project_menu(&self, cx: &App) -> Vec<Choice> {
@@ -579,7 +571,7 @@ impl Workspace {
             .recent
             .iter()
             .filter(|p| !here.contains(p) && !open.contains(p));
-        menu.extend(others.take(8).map(|p| {
+        let mut others = others.take(8).map(|p| {
             let path = p.clone();
             let name = p.file_name().unwrap_or_default().to_string_lossy();
             let (image, name) = match self.root {
@@ -589,7 +581,9 @@ impl Workspace {
                 None => ("history", name.into_owned()),
             };
             Choice::new(image, name, move |w, window, cx| w.open(&path, window, cx))
-        }));
+        });
+        menu.extend(others.next().map(Choice::apart));
+        menu.extend(others);
         menu
     }
 

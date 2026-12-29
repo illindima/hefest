@@ -51,6 +51,11 @@ impl Leaving {
 
 /// Uninstalls Hefest and ends the app, or says why that did not work.
 pub fn leave(leaving: Leaving, cx: &mut App) {
+    // A driven run answers every question with yes. It never deletes anything.
+    if cfg!(feature = "drive") {
+        println!("not uninstalled: {leaving:?}");
+        return;
+    }
     let left = cx
         .background_executor()
         .spawn(async move { leaving.leave() });

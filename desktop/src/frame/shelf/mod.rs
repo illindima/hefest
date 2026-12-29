@@ -17,7 +17,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use hefest_agents::Answer;
-use hefest_core::model::agent::{Background, Request, ago, place};
+use hefest_core::model::agent::{Background, Request, ago, place, repeats};
 use hefest_core::{AgentStatus, DiffTarget};
 
 use crate::agents::{Agent, LATER};
@@ -106,6 +106,14 @@ fn columns(wide: f32, t: Theme, cx: &App) -> usize {
     (wide / sign.max(t.size.small * 0.62)) as usize
 }
 
+/// How many agents ask something, have something new to show, and work.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Now {
+    pub asking: usize,
+    pub done: usize,
+    pub working: usize,
+}
+
 impl Workspace {
     // ---- up and down -------------------------------------------------------------------
 
@@ -176,9 +184,9 @@ impl Workspace {
 
     // ---- later -------------------------------------------------------------------------
 
-    /// How many agents wait for you, in all sessions of this window and in the background, and how
-    /// many work. Those put off are not counted.
-    pub fn agents_now(&self, cx: &App) -> (usize, usize) {
+    /// How the agents are, in all sessions of this window and in the background. Those put off are
+    /// not counted.
+    pub fn agents_now(&self, cx: &App) -> Now {
         let behind = crate::agents::others::background(cx);
         let beside = self.beside(cx);
         let all = beside.iter().map(|v| &v.read(cx).agents);
@@ -186,9 +194,13 @@ impl Workspace {
         let here = all.iter().flat_map(|a| a.all()).map(Who::Here);
         let waits = here
             .chain(behind.iter().map(Who::Behind))
-            .filter(|w| w.waits() && !(self.has_shelf() && put_off(&w.key(), cx)))
-            .count();
-        (waits, all.iter().map(|a| a.working()).sum())
+            .filter(|w| w.waits() && !(self.has_shelf() && put_off(&w.key(), cx)));
+        let (done, asking): (Vec<Who>, Vec<Who>) = waits.partition(Who::done);
+        Now {
+            asking: asking.len(),
+            done: done.len(),
+            working: all.iter().map(|a| a.working()).sum(),
+        }
     }
 
     // ---- drawing -----------------------------------------------------------------------
@@ -247,8 +259,7 @@ impl Workspace {
             .child(self.terminal_button(cx))
             .child(divider(t))
             .child(self.mode_button(cx))
-            .child(self.awake_button(cx))
-            .child(self.palette_button(cx));
+            .child(self.awake_button(cx));
         div()
             .flex()
             .flex_col()
@@ -333,7 +344,7 @@ impl Workspace {
         };
         let about = match count {
             0 | 1 => "Work on several things at once, each apart from the others",
-            _ => "Click one to switch this window to it. The others go on",
+            _ => "",
         };
         let head = head
             .child(match low {
@@ -462,18 +473,14 @@ impl Workspace {
             (
                 "plus",
                 "Begin a session",
-                "With a branch, files and agents of its own.",
+                "A branch, files and agents of its own.",
             ),
             (
                 "layout",
                 "Click to switch",
                 "Or ⌥⌘1 to 9. The others go on.",
             ),
-            (
-                "asking",
-                "Answer from here",
-                "A card is amber when its agent needs a yes.",
-            ),
+            ("asking", "Answer here", "Amber means an agent asks you."),
         ];
         let step = |(image, title, text): (&'static str, &'static str, &'static str)| {
             div()

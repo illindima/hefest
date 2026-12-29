@@ -4,6 +4,7 @@ use super::*;
 
 impl Workspace {
     pub fn new_agent(&mut self, program: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away(cx);
         self.tried("NewClaude");
         self.agents.program = program.into();
         self.start_new_agent(program, None, window, cx);

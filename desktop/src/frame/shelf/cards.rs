@@ -603,7 +603,17 @@ impl Workspace {
         let front = matches!((c.to(), w.here(), self.current()),
             (Some(None), Some(a), Some(Item::Terminal(v))) if *v == a.view);
         let (to, aim) = (c.to(), Aim::of(w));
-        let (says, _) = self.says(w, cx);
+        // Its mark says whether it is done. Words are for what its name does not say.
+        let status = match w {
+            Who::Here(a) => Some(a.info.status),
+            Who::Behind(b) => b.status,
+        };
+        let busy = matches!(
+            status,
+            Some(AgentStatus::Working | AgentStatus::NeedsYou | AgentStatus::Starting)
+        );
+        let says = Some(self.says(w, cx).0).filter(|s| busy && !repeats(w.name(), s));
+        let room = room && says.is_some();
         div()
             .id(SharedString::from(format!("line-{}", w.key().0)))
             .when_some(w.here(), |d, a| {
@@ -626,16 +636,14 @@ impl Workspace {
                     .when(front, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                     .child(w.name().to_string()),
             )
-            .when(room, |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(!loud, |d| d.text_color(t.faint))
-                        .child(says),
-                )
-            })
+            .children(says.filter(|_| room).map(|says| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(!loud, |d| d.text_color(t.faint))
+                    .child(says)
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 let aim = aim.clone();
@@ -653,11 +661,12 @@ impl Workspace {
     fn says(&self, w: &Who, cx: &App) -> (String, Option<String>) {
         match w {
             Who::Here(a) => {
-                let detail = a.info.detail.trim();
+                let detail = Some(a.info.detail.trim()).filter(|d| !repeats(&a.info.name, d));
+                let detail = detail.unwrap_or_default();
                 let first = match a.info.status {
                     _ if a.starts_later(cx) => LATER,
                     AgentStatus::Exited => "Has ended",
-                    AgentStatus::Done if detail.is_empty() => "It waits for what is next",
+                    AgentStatus::Done if detail.is_empty() => "Waits for what is next",
                     AgentStatus::Starting => "Starts",
                     AgentStatus::Idle if detail.is_empty() => "Ready for a task",
                     _ if detail.is_empty() => "At work",
@@ -665,8 +674,15 @@ impl Workspace {
                 };
                 let second = match a.changed() {
                     (0, ..) => a.info.folder.as_deref().map(place),
-                    (1, a, r) => Some(format!("+{a} −{r} in 1 file")),
-                    (n, a, r) => Some(format!("+{a} −{r} in {n} files")),
+                    (n, added, removed) => {
+                        let files = if n == 1 { "file" } else { "files" };
+                        let lines = match (added, removed) {
+                            (a, 0) => format!("+{a}"),
+                            (0, r) => format!("−{r}"),
+                            (a, r) => format!("+{a} −{r}"),
+                        };
+                        Some(format!("{lines} in {n} {files}"))
+                    }
                 };
                 (first.to_string(), second)
             }
@@ -819,17 +835,6 @@ impl Workspace {
         }
         if !here || self.is_down(a.id) {
             out.push(show("Open", false, aim.filter(|_| here)));
-        } else {
-            out.push(
-                button("down", "Hide pane", false, t)
-                    .debug_selector(|| "card-down".into())
-                    .tooltip(tip("It works on, and its card stays", "", t))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.put_down(&item, window, cx);
-                    }))
-                    .into_any_element(),
-            );
         }
         out
     }

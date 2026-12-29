@@ -22,12 +22,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use futures::channel::oneshot;
 use gpui::{App, Context, Entity, FocusHandle, Focusable, Subscription, Window, prelude::*};
 use hefest_core::DiffTarget;
 use hefest_core::model::git::{Blame, Change, Status};
-use hefest_git::{GitError, Repo};
+use hefest_git::{Due, GitError, Looks, Next, Repo};
 
 use crate::base::input::{Input, InputEvent};
 use crate::base::theme::Theme;
@@ -65,8 +66,7 @@ pub struct Git {
     /// Changed files and the folders they are in, as the list of files calls them.
     pub changes: HashMap<String, Change>,
     pub folders: HashSet<String>,
-    running: bool,
-    again: bool,
+    looks: Looks,
     /// A fetch, pull, push or clone: its latest progress.
     pub busy: Option<String>,
     cancel: Arc<AtomicBool>,
@@ -110,8 +110,7 @@ impl Git {
             worker: None,
             changes: HashMap::new(),
             folders: HashSet::new(),
-            running: false,
-            again: false,
+            looks: Looks::default(),
             busy: None,
             cancel: Arc::default(),
             message,
@@ -448,6 +447,42 @@ impl Workspace {
         );
     }
 
+    /// Something in the open folders is not as it was.
+    pub fn git_changed(&mut self, paths: &[Option<PathBuf>], cx: &mut Context<Self>) {
+        for path in paths {
+            // What git itself did may be about any of them.
+            let Some(path) = path else {
+                for (_, g) in self.git.iter_mut() {
+                    g.looks.changed(Some(Due::GIT.into()));
+                }
+                continue;
+            };
+            let Some(id) = self.repo_of(path) else {
+                continue;
+            };
+            self.at_repo(id, |this| {
+                // Many at once: then it is all of them.
+                if !this.git.looks.all_due() {
+                    let rel = this.git.repo.as_ref().and_then(|r| r.rel(path));
+                    this.git.looks.changed(rel);
+                }
+            });
+        }
+        for id in self.git.ids() {
+            self.at_repo(id, |this| this.look_at_git(cx));
+        }
+    }
+
+    /// Anything may have changed, which nobody asked about.
+    pub fn git_unsure(&mut self, cx: &mut Context<Self>) {
+        for id in self.git.ids() {
+            self.at_repo(id, |this| {
+                this.git.looks.changed(None);
+                this.look_at_git(cx);
+            });
+        }
+    }
+
     /// Looks at all repositories again.
     pub fn refresh_git(&mut self, cx: &mut Context<Self>) {
         for id in self.git.ids() {
@@ -456,25 +491,44 @@ impl Workspace {
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        self.git.looks.ask();
+        self.look_at_git(cx);
+    }
+
+    fn look_at_git(&mut self, cx: &mut Context<Self>) {
         if self.git.repo.is_none() {
             return;
         }
-        if self.git.running {
-            self.git.again = true;
-            return;
-        }
-        self.git.running = true;
+        let due = match self.git.looks.next(Instant::now()) {
+            Next::Nothing => return,
+            Next::Wait(rest) => {
+                let id = self.git.id();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(rest).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.at_repo(id, |this| {
+                            this.git.looks.woke();
+                            this.look_at_git(cx);
+                        });
+                    });
+                })
+                .detach();
+                return;
+            }
+            Next::Look(due) => due,
+        };
         self.git_job(
-            Repo::status,
-            |this, status, _, cx| {
-                this.git.running = false;
+            move |repo| {
+                let start = Instant::now();
+                (repo.look(&due), start.elapsed())
+            },
+            |this, (status, took), _, cx| {
+                this.git.looks.done(took, Instant::now());
                 match status {
                     Ok(s) => this.on_status(s, cx),
                     Err(e) => this.warn(format!("Git: {e}"), cx),
                 }
-                if std::mem::take(&mut this.git.again) {
-                    this.refresh_status(cx);
-                }
+                this.look_at_git(cx);
             },
             cx,
         );

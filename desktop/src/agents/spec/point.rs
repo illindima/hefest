@@ -213,7 +213,7 @@ impl Workspace {
         if staged > 0 {
             more.push(format!("{} staged before stay staged.", count(staged)));
         }
-        if let Some(who) = still(v.known.at_work) {
+        if let Some(who) = still(v.known.at_work, v.known.asking) {
             more.push(format!("{who}. What comes later is not staged."));
         }
         for text in more {

@@ -115,7 +115,7 @@ impl Workspace {
             w.pick_theme(window, cx)
         });
         let mut all = Vec::from(modes);
-        all.push(theme.hint(self.theme.name.title()));
+        all.push(theme.hint(self.theme.name.title()).apart());
         all
     }
 

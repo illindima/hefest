@@ -63,9 +63,12 @@ impl Workspace {
             true => "Let the screen turn off and lock",
             false => "Keep the screen on too",
         };
-        menu.push(Choice::new("eye", screen, |w, _, cx| {
-            w.toggle_awake_screen(cx);
-        }));
+        menu.push(
+            Choice::new("eye", screen, |w, _, cx| {
+                w.toggle_awake_screen(cx);
+            })
+            .apart(),
+        );
         menu
     }
 

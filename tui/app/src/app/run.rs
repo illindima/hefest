@@ -108,7 +108,7 @@ where
                     app.look_at_others();
                 }
                 if app.trees.next_look.is_some_and(|t| Instant::now() >= t) {
-                    app.look_at_trees();
+                    app.look_at_trees_again();
                 }
                 if app.tickets.next_look.is_some_and(|t| Instant::now() >= t) {
                     app.look_at_tickets();

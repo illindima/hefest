@@ -247,6 +247,7 @@ impl Workspace {
 
     fn git_menu(&self) -> Vec<Choice> {
         vec![
+            Choice::new("refresh", "Fetch", |w, _, cx| w.network("Fetch", cx)),
             Choice::new("history", "History", |w, window, cx| {
                 w.open_history(window, cx)
             }),
@@ -255,18 +256,21 @@ impl Workspace {
             }),
             Choice::new("branch", "New branch…", |w, window, cx| {
                 w.new_branch(window, cx)
-            }),
+            })
+            .apart(),
             Choice::new("trash", "Delete a branch…", |w, window, cx| {
                 w.delete_branch(window, cx);
             }),
             Choice::new("down", "Stash all changes…", |w, window, cx| {
                 w.stash(window, cx)
-            }),
+            })
+            .apart(),
             Choice::new("up", "Stashes…", |w, window, cx| w.pick_stash(window, cx)),
             Choice::new("trees", "Worktrees", |w, window, cx| {
                 w.open_board(window, cx)
             })
-            .hint("⌥⌘W"),
+            .hint("⌥⌘W")
+            .apart(),
         ]
     }
 
@@ -333,9 +337,8 @@ impl Workspace {
                 this.at_repo(id, |this| this.open_menu(e.position(), menu, cx));
             }));
         vec![
-            network("fetch", "refresh", "Fetch"),
             network("pull", "pull", "Pull"),
-            network("push", "up", "Push"),
+            network("push", "push", "Push"),
             more.into_any_element(),
         ]
     }

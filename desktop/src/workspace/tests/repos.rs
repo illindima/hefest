@@ -598,3 +598,42 @@ fn a_new_session_takes_the_repositories_one_chooses(cx: &mut TestAppContext) {
     assert!(!tree("web").exists());
     assert_eq!(git(&web, &["branch", "--list", "only-the-api"]), "");
 }
+
+/// What an agent saves is seen, though only that is looked at.
+#[gpui::test]
+fn files_that_change_are_seen_by_git(cx: &mut TestAppContext) {
+    use hefest_fs::{FsBatch, FsChange};
+    let dir = tempfile::tempdir().unwrap();
+    let [web, ..] = repos(dir.path());
+    let view = opened(dir.path(), &web, cx);
+    let cx = &mut window(cx);
+    let seen = |all: &[&str], cx: &mut VisualTestContext| {
+        for _ in 0..300 {
+            // It rests a little after each look.
+            std::thread::sleep(Duration::from_millis(20));
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+            let known = |w: &Workspace, name: &&str| w.git.changes.contains_key(*name);
+            if view.read_with(cx, |w, _| {
+                w.git.changes.len() == all.len() && all.iter().all(|n| known(w, n))
+            }) {
+                return;
+            }
+        }
+        view.read_with(cx, |w, _| panic!("{:?}, not {all:?}", w.git.changes));
+    };
+    seen(&["new.rs"], cx);
+    for name in ["a.rs", "deep/b.rs", "deep/c.rs"] {
+        std::fs::create_dir_all(web.join("deep")).unwrap();
+        std::fs::write(web.join(name), "fn other() {}\n").unwrap();
+        let batch = FsBatch::Changes(vec![FsChange::File(name.into())]);
+        view.update(cx, |w, cx| w.on_fs(batch, cx));
+    }
+    seen(&["a.rs", "deep/b.rs", "deep/c.rs", "new.rs"], cx);
+    // What git does in a terminal says nothing about files.
+    git(&web, &["add", "."]);
+    git(&web, &["commit", "-qm", "More"]);
+    let batch = FsBatch::Changes(vec![FsChange::GitMeta]);
+    view.update(cx, |w, cx| w.on_fs(batch, cx));
+    seen(&[], cx);
+}

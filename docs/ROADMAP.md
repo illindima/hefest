@@ -474,6 +474,27 @@ Open: the helper that deletes the rest after the app has ended has not been seen
 Open: setting up projects has not been tried with the real tools of Dart, PHP, Kotlin, Elixir, Haskell and
 Microsoft's C# server.
 
+## 0.16.0: lighter and tidier (2026-12-29) ✅
+Tried with the Linux kernel (98,000 files, four worktrees, eight agents that write files all the time) and with
+Kubernetes (144,000 commits, four worktrees), on an M3 Pro:
+
+| | before | now |
+|---|---|---|
+| Four sessions, eight agents | 8 to 9 cores | half a core |
+| Crew, three agents in one folder | 1.4 cores | 0.4 of a core |
+| Terminal version, two agents | 0.7 of a core, 336 MB | 0.3 of a core, 207 MB |
+| Longest wait while typing a file's name | 113 ms | 38 ms |
+
+- [x] Only changed files are looked at, looks rest between them, and the watcher keeps no list of all files
+- [x] The history leaves room for the messages in a repository with very many branches at once
+- [x] Something else asked for by a shortcut puts an open search or help away
+- [x] Fewer things on the screen: one lit icon on the left, no second button for the commands, menus in groups,
+  short notices in the status bar, no tips over what was just clicked, no words twice on cards and in the result
+- [x] "1 needs you, 2 done" instead of "3 need you"; commands are found by other names, too ("blame", "log")
+- [x] A tracker that cannot be reached says so in plain words
+
+Open: a full look at a repository as large as Linux still takes most of a second on every core.
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

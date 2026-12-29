@@ -28,15 +28,16 @@ use gpui::{
 };
 use hefest_agents::together::Did;
 use hefest_agents::{BUSY, Change, Host, Keepers, Track, With, history, live, names, start};
-use hefest_core::model::agent::{AgentInfo, AgentSaved, Background, Past, Request, ago, place};
+use hefest_core::model::agent::{
+    AgentInfo, AgentSaved, Background, Past, Request, ago, place, repeats,
+};
 use hefest_core::{AgentStatus, DiffTarget};
 use hefest_sys::Paths;
 use hefest_term::Spawn;
 
-use crate::base::actions::OpenFolder;
 use crate::base::sizes::EDGE;
 use crate::base::theme::Theme;
-use crate::base::ui::{chip, empty, heat, icon, icon_label, panel_head, program_icon};
+use crate::base::ui::{chip, empty, heat, icon, panel_head, program_icon};
 use crate::panes::Item;
 use crate::views::terminal::{TerminalEvent, TerminalView};
 use crate::workspace::Workspace;
@@ -235,6 +236,11 @@ impl Agents {
         self.list.iter().filter(hot).count()
     }
 
+    pub fn asking(&self) -> usize {
+        let asks = |a: &&Agent| a.info.status == AgentStatus::NeedsYou;
+        self.list.iter().filter(asks).count()
+    }
+
     /// Asking something, or done and not looked at yet.
     pub fn waiting(&self) -> usize {
         self.list.iter().filter(|a| a.info.waits()).count()
@@ -254,6 +260,13 @@ impl Agents {
 
 #[cfg(test)]
 impl Agents {
+    /// Nobody looked at any of them yet.
+    pub fn pretend_news(&mut self) {
+        for a in &mut self.list {
+            a.info.seen = false;
+        }
+    }
+
     /// It has reported this.
     pub fn pretend_reports(&mut self, id: u64, events: PathBuf) {
         if let Some(a) = self.get_mut(id) {

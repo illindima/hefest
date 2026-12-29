@@ -225,15 +225,14 @@ impl Workspace {
         }
         let team = self.team();
         let n = team.len();
-        let folder = self.project().unwrap_or_default();
         let who = match n {
-            0 => "no agent in it yet".to_string(),
-            1 => "one agent in it".to_string(),
-            n => format!("{} agents in it", number(n)),
+            0 => "no agent yet".to_string(),
+            1 => "one agent".to_string(),
+            n => format!("{} agents", number(n)),
         };
         let about = match self.linked {
-            true => format!("a worktree of its own, {who}"),
-            false => format!("the folder {folder} itself, {who}"),
+            true => format!("In a worktree of its own, {who}"),
+            false => format!("In the folder itself, {who}"),
         };
         let first = team.iter().min_by_key(|a| match a.info.status {
             AgentStatus::NeedsYou => 0,

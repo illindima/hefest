@@ -1,10 +1,10 @@
 //! Small pieces every view is made of.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gpui::{
-    AnyElement, AnyView, App, Context, Div, ElementId, Hsla, SharedString, Stateful, Svg, Window,
-    div, prelude::*, px, svg,
+    AnyElement, AnyView, App, Context, Div, ElementId, Hsla, Pixels, Point, SharedString, Stateful,
+    Svg, Window, div, prelude::*, px, svg,
 };
 use hefest_core::AgentStatus;
 use hefest_core::config::ThemeName;
@@ -216,13 +216,42 @@ pub fn plate(t: Theme) -> Div {
 /// While a menu is open. A tip would cover it: the pointer still rests on the button.
 pub static MENU: AtomicBool = AtomicBool::new(false);
 
+/// Where a button was pressed last, until the pointer leaves it. What it opened is there now, and
+/// what it does is known.
+static PRESSED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// How far the pointer goes before it has left.
+const LEFT: f32 = 24.;
+
+pub fn pressed(at: Point<Pixels>) {
+    let (x, y) = (f32::from(at.x).to_bits(), f32::from(at.y).to_bits());
+    PRESSED.store(u64::from(x) << 32 | u64::from(y), Ordering::Relaxed);
+}
+
+/// Whether the pointer still rests where it was pressed.
+pub fn rests(at: Point<Pixels>) -> bool {
+    let kept = PRESSED.load(Ordering::Relaxed);
+    if kept == u64::MAX {
+        return false;
+    }
+    let (x, y) = (
+        f32::from_bits((kept >> 32) as u32),
+        f32::from_bits(kept as u32),
+    );
+    let still = (f32::from(at.x) - x).abs() < LEFT && (f32::from(at.y) - y).abs() < LEFT;
+    if !still {
+        PRESSED.store(u64::MAX, Ordering::Relaxed);
+    }
+    still
+}
+
 /// A text, its keys, and whether it is beside the pointer.
 pub struct Tip(SharedString, SharedString, Theme, bool);
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.2;
-        if MENU.load(Ordering::Relaxed) {
+        if MENU.load(Ordering::Relaxed) || rests(window.mouse_position()) {
             return div();
         }
         // Below the pointer, which would cover it.
@@ -363,4 +392,18 @@ pub fn program_icon(name: &str) -> &'static str {
 /// What it is called, such as `Claude Code`.
 pub fn program_name(name: &str) -> String {
     program(name).map_or(name, |p| p.title).to_string()
+}
+/// `+5 −3`, without what is none.
+pub fn lines_changed(added: usize, removed: usize, t: Theme) -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap_1()
+        .text_size(px(t.size.small))
+        .when(added > 0 || removed == 0, |d| {
+            d.child(div().text_color(t.added).child(format!("+{added}")))
+        })
+        .when(removed > 0, |d| {
+            d.child(div().text_color(t.removed).child(format!("−{removed}")))
+        })
 }

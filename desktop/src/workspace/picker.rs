@@ -29,6 +29,8 @@ const OPEN: usize = 8;
 const FILES: usize = 5;
 const COMMANDS: usize = 3;
 pub const TEXTS: usize = 12;
+/// So many names one core goes through at once.
+const ALONE: usize = 4000;
 /// Rows seen without scrolling.
 const ROWS: usize = 22;
 
@@ -50,6 +52,8 @@ pub struct Choice {
     pub on: Option<bool>,
     /// Its colors stand where the icon would.
     pub theme: Option<ThemeName>,
+    /// A menu draws a line above it: what follows is of another kind.
+    pub apart: bool,
     /// Shows what it would be like, while it is selected.
     pub look: Option<Run>,
     pub run: Run,
@@ -70,9 +74,15 @@ impl Choice {
             words: String::new(),
             on: None,
             theme: None,
+            apart: false,
             look: None,
             run: Rc::new(run),
         }
+    }
+
+    pub fn apart(mut self) -> Self {
+        self.apart = true;
+        self
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
@@ -253,19 +263,43 @@ pub fn best<'a>(
     } else {
         Config::DEFAULT
     };
-    let mut matcher = Matcher::new(config);
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
-    let mut buf = Vec::new();
     let names: Vec<&str> = names.collect();
-    let mut scored: Vec<(u32, usize)> = names
-        .iter()
-        .enumerate()
-        .filter_map(|(i, n)| {
+    let part = |from: usize, names: &[&str]| -> Vec<(u32, usize)> {
+        let (mut matcher, mut buf) = (Matcher::new(config.clone()), Vec::new());
+        let score = |(i, n): (usize, &&str)| {
             let score = pattern.score(Utf32Str::new(n, &mut buf), &mut matcher)?;
-            Some((score, i))
+            Some((score, from + i))
+        };
+        names.iter().enumerate().filter_map(score).collect()
+    };
+    // Someone is typing: with very many names, several cores share them.
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let share = names.len().div_ceil(cores).max(ALONE);
+    let mut scored: Vec<(u32, usize)> = if names.len() <= share {
+        part(0, &names)
+    } else {
+        std::thread::scope(|s| {
+            let parts = names.chunks(share).enumerate();
+            let parts: Vec<_> = parts
+                .map(|(i, names)| {
+                    let part = &part;
+                    s.spawn(move || part(i * share, names))
+                })
+                .collect();
+            parts
+                .into_iter()
+                .flat_map(|p| p.join().unwrap_or_default())
+                .collect()
         })
-        .collect();
-    scored.sort_by_key(|(score, i)| (std::cmp::Reverse(*score), names[*i].len(), *i));
+    };
+    let order = |(score, i): &(u32, usize)| (std::cmp::Reverse(*score), names[*i].len(), *i);
+    if scored.len() > limit && limit > 0 {
+        scored.select_nth_unstable_by_key(limit - 1, order);
+        scored.truncate(limit);
+    }
+    scored.sort_by_key(order);
+    let (mut matcher, mut buf) = (Matcher::new(config.clone()), Vec::new());
     scored
         .into_iter()
         .take(limit)
@@ -822,5 +856,20 @@ mod tests {
         assert!(names("zzz").is_empty());
         let letters = &best(["git push"].into_iter(), "gp", false, 1)[0].1;
         assert_eq!(letters, &[0, 4]);
+    }
+
+    #[test]
+    fn many_names_are_found_as_few_are() {
+        let all: Vec<String> = (0..30_000)
+            .map(|i| format!("drivers/net/d{}/part{i}.c", i % 97))
+            .collect();
+        let names = |all: &[String], q| best(all.iter().map(String::as_str), q, true, 5);
+        let found = names(&all, "part2999");
+        let titles: Vec<&str> = found.iter().map(|(i, _)| all[*i].as_str()).collect();
+        assert_eq!(titles[0], "drivers/net/d89/part2999.c");
+        assert_eq!(titles.len(), 5);
+        // The one found alone has the same letters.
+        assert_eq!(names(&all[2999..3000], "part2999")[0].1, found[0].1);
+        assert!(names(&all, "zzz").is_empty());
     }
 }

@@ -322,13 +322,7 @@ fn the_menu_of_a_card_stays_on_it(cx: &mut TestAppContext) {
 
 /// Those of a card's buttons that are seen. One that is cut off fails.
 fn whole_buttons(at: &str, cx: &mut VisualTestContext) -> Vec<&'static str> {
-    let all = [
-        "card-review",
-        "card-allow",
-        "card-deny",
-        "card-later",
-        "card-down",
-    ];
+    let all = ["card-review", "card-allow", "card-deny", "card-later"];
     let row = cx.debug_bounds("card-row").unwrap();
     let near = px(0.5);
     let mut seen = Vec::new();
@@ -395,7 +389,7 @@ fn a_card_has_only_whole_buttons(cx: &mut TestAppContext) {
         assert_eq!(seen.first(), Some(&"card-review"), "{at}");
         most = most.max(seen.len());
     });
-    assert_eq!(most, 3);
+    assert_eq!(most, 2);
     // Those that had no room are in the menu.
     let menu = |cx: &mut VisualTestContext| {
         press("card-more", cx);

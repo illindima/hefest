@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 use hefest_core::model::git::{Change, Head, PickedLine, Side};
-use hefest_git::{Repo, Version};
+use hefest_git::{Due, Repo, Version};
 
 struct TestRepo {
     _dir: tempfile::TempDir,
@@ -764,4 +764,118 @@ fn nothing_changed_is_nothing_to_describe() {
     let t = TestRepo::new();
     let repo = Repo::discover(&t.root).unwrap().unwrap();
     assert_eq!(repo.changes_to_describe(false, "").unwrap(), None);
+}
+
+/// After each change only that is looked at, and it says the same as looking at everything.
+#[test]
+fn a_few_files_are_looked_at_alone() {
+    let t = TestRepo::new();
+    let signs = "[x] and !.txt";
+    for f in [
+        "a.txt",
+        "b.txt",
+        "dir/c.txt",
+        "dir/deep/d.txt",
+        "directory.txt",
+        signs,
+    ] {
+        t.write(f, "one\n");
+    }
+    t.commit_all("init");
+    let r = t.repo();
+    assert!(r.look(&Due::All).unwrap().entries.is_empty());
+    let step = |what: &str, paths: &[&str], act: &dyn Fn()| {
+        act();
+        let mut due = Due::default();
+        paths.iter().for_each(|p| due.add(p.to_string()));
+        assert!(matches!(due, Due::These(_)), "{what}");
+        let seen = r.look(&due).unwrap();
+        assert_eq!(seen, r.status().unwrap(), "{what}");
+        seen.entries.len()
+    };
+    let gone = |f: &str| std::fs::remove_file(t.root.join(f)).unwrap();
+    assert_eq!(
+        step("changed", &["a.txt"], &|| t.write("a.txt", "two\n")),
+        1
+    );
+    assert_eq!(step("signs", &[signs], &|| t.write(signs, "two\n")), 2);
+    step("new, and another", &["new.txt", "dir/c.txt"], &|| {
+        t.write("new.txt", "n\n");
+        t.write("dir/c.txt", "two\n");
+    });
+    step("a new folder", &["fresh"], &|| {
+        t.write("fresh/x/y.txt", "y\n");
+        t.write("fresh/z.txt", "z\n");
+    });
+    step("as it was", &["a.txt"], &|| t.write("a.txt", "one\n"));
+    step("removed", &["b.txt", "new.txt"], &|| {
+        gone("b.txt");
+        gone("new.txt");
+    });
+    step("a folder removed", &["dir"], &|| {
+        std::fs::remove_dir_all(t.root.join("dir")).unwrap();
+    });
+    step("a folder back", &["dir"], &|| {
+        t.write("dir/c.txt", "one\n");
+        t.write("dir/deep/d.txt", "one\n");
+    });
+    // What git did is noticed, whatever is due.
+    step("staged", &["b.txt"], &|| {
+        t.write("a.txt", "staged\n");
+        t.git(&["add", "a.txt"]);
+    });
+    step("changed after that", &["a.txt"], &|| {
+        t.write("a.txt", "more\n")
+    });
+    step("committed", &["b.txt"], &|| t.commit_all("second"));
+    step("only git", &[Due::GIT], &|| _ = t.git(&["tag", "v1"]));
+    step("another branch", &["b.txt"], &|| {
+        _ = t.git(&["switch", "-qc", "other"])
+    });
+
+    // Only what is due is looked at: that is what makes it quick.
+    t.write("a.txt", "unheard of\n");
+    let mut due = Due::default();
+    due.add("directory.txt".into());
+    assert!(r.look(&due).unwrap().entries.is_empty());
+    assert_eq!(r.look(&Due::All).unwrap().entries.len(), 1);
+}
+
+#[test]
+fn a_repository_inside_stays_one_entry() {
+    let t = TestRepo::new();
+    t.write("a.txt", "a\n");
+    t.commit_all("init");
+    t.write("inner/x.txt", "x\n");
+    git_in(&t.root.join("inner"), &["init", "-q"]);
+    let r = t.repo();
+    r.look(&Due::All).unwrap();
+    t.write("inner/x.txt", "y\n");
+    let mut due = Due::default();
+    due.add("inner/x.txt".into());
+    assert_eq!(r.look(&due).unwrap(), r.status().unwrap());
+}
+
+/// How long it takes in a large repository: `HEFEST_LARGE=folder cargo test … -- --ignored`.
+#[test]
+#[ignore = "needs a large repository"]
+#[allow(clippy::print_stdout)] // It measures.
+fn a_large_repository() {
+    let root = PathBuf::from(std::env::var("HEFEST_LARGE").unwrap());
+    let r = Repo::discover(&root).unwrap().unwrap();
+    let time = |what: &str, due: &Due| {
+        let start = std::time::Instant::now();
+        let n = r.look(due).unwrap().entries.len();
+        println!("{what}: {n} entries, {:?}", start.elapsed());
+    };
+    let (mut one, mut few) = (Due::default(), Due::default());
+    one.add("kernel/fork.c".into());
+    for p in ["kernel/fork.c", "mm/slab.h", "net/core/dev.c", "load/a.txt"] {
+        few.add(p.into());
+    }
+    for _ in 0..3 {
+        time("all", &Due::All);
+        time("one", &one);
+        time("few", &few);
+    }
 }

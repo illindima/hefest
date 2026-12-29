@@ -31,7 +31,7 @@ impl Workspace {
         image: &'static str,
         name: &'static str,
         (about, keys): (Option<String>, &'static str),
-        on: bool,
+        (open, front): (bool, bool),
         news: Option<Hsla>,
     ) -> Stateful<Div> {
         let t = self.theme;
@@ -46,7 +46,7 @@ impl Workspace {
             .justify_center()
             .size(px(t.size.rail_button))
             .rounded_lg()
-            .map(|d| match on {
+            .map(|d| match open {
                 true => d.bg(t.active),
                 false => d.hover(|d| d.bg(t.hover)),
             })
@@ -55,7 +55,7 @@ impl Workspace {
                 div()
                     .relative()
                     .p(px(3.))
-                    .child(icon(image, if on { t.text } else { t.dim }))
+                    .child(icon(image, if open || front { t.text } else { t.dim }))
                     .children(news.map(dot)),
             )
             .tooltip(tip_beside(says, keys, t))
@@ -73,12 +73,7 @@ impl Workspace {
                     n => Some(format!("{n} files")),
                 }
             }
-            Section::Agents => match self.agents_now(cx) {
-                (0, 0) => None,
-                (0, n) => Some(format!("{n} at work")),
-                (1, _) => Some("1 needs you".into()),
-                (n, _) => Some(format!("{n} need you")),
-            },
+            Section::Agents => self.agents_label(cx).map(|l| l.0),
             _ => None,
         }
     }
@@ -90,14 +85,17 @@ impl Workspace {
             let (image, name, keys) = s.look();
             let (on, news) = self.section_state(s, cx);
             let about = self.section_news(s, cx);
-            let item = self.rail_item(image, name, (about, keys), on, news);
+            // One place is lit: the panel that is open. A search in front of it is a tab.
+            let open = on && (s != Section::Search || !self.side_shown());
+            let item = self.rail_item(image, name, (about, keys), (open, on), news);
             items.push(item.on_click(cx.listener(move |this, _, window, cx| {
                 this.press_section(s, window, cx);
             })));
             // The search is a tab in a pane. What was kept of one is in the panel.
             let kept = self.side_shown() && self.section == Section::Search;
             if s == Section::Search && (kept || !self.search.found.is_empty()) {
-                let item = self.rail_item("pin-big", "Kept results", (None, ""), kept, None);
+                let item =
+                    self.rail_item("pin-big", "Kept results", (None, ""), (kept, kept), None);
                 items.push(
                     item.on_click(cx.listener(move |this, _, window, cx| match kept {
                         true => this.hide_sidebar(window, cx),
@@ -107,7 +105,7 @@ impl Workspace {
             }
         }
         let ends = self.ends().into_iter().map(|(image, name, keys, news)| {
-            self.rail_item(image, name, (None, keys), false, news)
+            self.rail_item(image, name, (None, keys), (false, false), news)
                 .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                     // Beside the bar: a menu does not cover its icons.
                     let at = gpui::point(px(this.theme.size.rail), e.position().y);
@@ -132,6 +130,7 @@ impl Workspace {
                 // In a very low window it scrolls, and what is below stays.
                 column()
                     .id("sections")
+                    .debug_selector(|| "sections".into())
                     .flex_1()
                     .min_h_0()
                     .pt(px(6.))

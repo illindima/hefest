@@ -392,7 +392,8 @@ impl Workspace {
             _ => t.steel,
         };
         let under = if why.is_empty() {
-            hefest_brain::one_line(note.text(), 90)
+            // As words: marks of Markdown say nothing here.
+            hefest_brain::one_line(note.text(), 90).replace('`', "")
         } else {
             why.to_string()
         };

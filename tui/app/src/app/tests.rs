@@ -1970,7 +1970,7 @@ async fn a_task_is_written_down_handed_to_an_agent_and_done() {
     let s = screen(&mut a);
     assert!(s.contains("******") && !s.contains("secret"), "{s}");
     type_keys(&mut a, "enter");
-    until_shown(&mut a, "127.0.0.1:9:").await;
+    until_shown(&mut a, "127.0.0.1:9 does not answer").await;
     assert!(!own.path().join("config/trackers.yaml").exists());
     assert!(!own.path().join("data/tracker-tokens.json").exists());
 }

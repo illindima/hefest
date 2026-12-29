@@ -16,6 +16,22 @@ use crate::panes::git::ago;
 /// Commits per page; the app loads the next page when the cursor gets near the end.
 pub const LOG_PAGE: usize = 200;
 
+/// Room for the lines of branches: what the commits say needs the rest.
+const GRAPH: usize = 20;
+
+/// Its commit stays, even if that is on a branch further to the right.
+fn narrow(graph: &str) -> String {
+    if graph.chars().count() <= GRAPH {
+        return graph.to_string();
+    }
+    let mut out: String = graph.chars().take(GRAPH).collect();
+    if !out.contains('●') {
+        out = out.chars().take(GRAPH - 1).collect();
+        out.push('●');
+    }
+    out
+}
+
 #[derive(Debug, Default)]
 pub struct LogPane {
     commits: Vec<Commit>,
@@ -119,7 +135,8 @@ impl Pane for LogPane {
             .take(h)
             .map(|g| g.chars().count())
             .max()
-            .unwrap_or(1);
+            .unwrap_or(1)
+            .min(GRAPH);
         for (i, c) in self.commits.iter().enumerate().skip(self.scroll).take(h) {
             let r = Rect::new(list.x, list.y + (i - self.scroll) as u16, list.width, 1);
             let base = if i == self.selected && ctx.focused {
@@ -128,10 +145,11 @@ impl Pane for LogPane {
                 t.text()
             };
             buf.set_style(r, base);
+            let graph = narrow(&self.graph[i]);
             let graph = if ctx.glyphs.unicode {
-                self.graph[i].clone()
+                graph
             } else {
-                self.graph[i]
+                graph
                     .chars()
                     .map(|ch| match ch {
                         '●' => '*',
@@ -268,6 +286,16 @@ impl Pane for LogPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_branches_leave_room_for_the_words() {
+        assert_eq!(narrow("│ ●"), "│ ●");
+        let far = format!("{}●", "│ ".repeat(40));
+        let cut = narrow(&far);
+        assert_eq!(cut.chars().count(), GRAPH);
+        assert!(cut.ends_with('●'), "{cut}");
+        assert!(!narrow(&format!("●{}", " │".repeat(40))).ends_with('●'));
+    }
 
     fn commit(oid: &str, parents: &[&str]) -> Commit {
         Commit {
