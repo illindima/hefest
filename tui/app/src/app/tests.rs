@@ -1533,9 +1533,12 @@ async fn file_tree_creates_moves_copies_and_deletes() {
     assert!(root.join("code").is_dir());
     a.dispatch(delete());
     type_keys(&mut a, "y enter");
-    pump(&mut a, "delete", |a| !a.index.contains("code/main.rs")).await;
-    assert!(!root.join("code").exists());
-    assert!(!a.index.contains("code/notes.txt"));
+    // The files go before the folder they are in, and the watcher may say so in between.
+    pump(&mut a, "delete", |a| {
+        let listed = |rel| a.index.contains(rel);
+        !root.join("code").exists() && !listed("code/main.rs") && !listed("code/notes.txt")
+    })
+    .await;
 }
 
 #[tokio::test]
