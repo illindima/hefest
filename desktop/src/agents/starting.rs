@@ -92,7 +92,7 @@ impl Workspace {
         self.start_in_pane(program, None, None, pane, window, cx);
     }
 
-    fn start_in_pane(
+    pub(super) fn start_in_pane(
         &mut self,
         program: &str,
         pending: Option<String>,
@@ -172,12 +172,10 @@ impl Workspace {
             asked: gpui::ScrollHandle::new(),
             asked_id: Default::default(),
             pending,
-            sends: false,
             open: false,
         });
         self.poll_agents(cx);
         self.tell_board(cx);
-        self.fit_result(window, cx);
         if kiro {
             self.ask_about_kiro(window, cx);
         }

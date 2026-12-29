@@ -18,7 +18,7 @@ use crate::views::log::{LogEvent, LogView, PAGE};
 use crate::workspace::Workspace;
 
 /// What a worktree changed; or all of `all`, in one, with the files as they are called there.
-pub fn diff_of(
+fn diff_of(
     folder: &Path,
     all: Option<(Vec<PathBuf>, Places)>,
     known: &[(PathBuf, Status)],
@@ -252,10 +252,6 @@ impl Workspace {
         for i in self.items() {
             if let Item::Diff(d) = i {
                 // The one that said so is up to date.
-                d.update(cx, |d, cx| d.set_style(style, cx));
-            }
-            if let Item::Result(r) = i {
-                let d = r.read(cx).diff.clone();
                 d.update(cx, |d, cx| d.set_style(style, cx));
             }
         }

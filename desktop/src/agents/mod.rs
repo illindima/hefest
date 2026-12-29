@@ -7,11 +7,10 @@
 
 pub mod asks;
 mod choose;
+pub mod control;
 pub mod others;
 mod panel;
-pub mod result;
 mod send;
-pub mod spec;
 mod starting;
 mod status;
 pub mod voice;
@@ -26,7 +25,6 @@ use gpui::{
     AnyElement, App, Context, Entity, MouseButton, MouseDownEvent, Task, Window, div, prelude::*,
     px,
 };
-use hefest_agents::together::Did;
 use hefest_agents::{BUSY, Change, Host, Keepers, Track, With, history, live, names, start};
 use hefest_core::model::agent::{
     AgentInfo, AgentSaved, Background, Past, Request, ago, place, repeats,
@@ -66,8 +64,6 @@ pub struct Agent {
     pub asked_id: std::cell::RefCell<String>,
     /// Typed into its prompt once it is ready.
     pending: Option<String>,
-    /// And sent, as the user pressed return for it already.
-    sends: bool,
     /// Its files are listed.
     open: bool,
 }
@@ -86,16 +82,6 @@ impl Agent {
     /// The files it changed, with the lines it added and removed.
     pub fn files(&self) -> &[(String, usize, usize)] {
         self.track.files()
-    }
-
-    /// What you asked it for last, and when.
-    pub fn request(&self) -> Option<&(String, u64)> {
-        self.track.request()
-    }
-
-    /// Its tests, and when it last changed something.
-    pub fn did(&self) -> Did {
-        self.track.did()
     }
 
     /// It does nothing, and asks nothing. Only what it says itself counts.
@@ -206,13 +192,6 @@ impl Agents {
         self.host.state_dir.clone()
     }
 
-    /// What waits for it to start is sent then, too.
-    pub fn sends_first(&mut self, id: u64) {
-        if let Some(a) = self.get_mut(id) {
-            a.sends = true;
-        }
-    }
-
     /// What it had to show was looked at.
     pub fn saw(&mut self, id: u64) {
         if let Some(a) = self.get_mut(id) {
@@ -292,7 +271,6 @@ impl Agents {
             asked: gpui::ScrollHandle::new(),
             asked_id: Default::default(),
             pending: None,
-            sends: false,
             open: false,
         });
     }

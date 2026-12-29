@@ -8,6 +8,7 @@ pub use hefest_sys::trust;
 
 pub mod agents;
 mod code;
+mod control;
 mod files;
 mod panes;
 mod program;
@@ -15,7 +16,6 @@ mod repos;
 mod search;
 mod servers;
 mod sessions;
-mod specs;
 
 /// A window with one file open and a letter typed into it.
 pub fn edited(name: &str, cx: &mut TestAppContext) -> (Entity<Workspace>, PathBuf) {

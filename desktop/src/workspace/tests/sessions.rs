@@ -42,8 +42,8 @@ fn the_layout_changes_and_everything_stays(cx: &mut TestAppContext) {
     view.read_with(cx, |w, _| {
         let (_, menu) = w.menu.as_ref().unwrap();
         let on: Vec<_> = menu.iter().map(|c| c.on).collect();
-        assert_eq!(on, [Some(true), Some(false), Some(false), None]);
-        assert_eq!(menu[3].title, "Theme…");
+        assert_eq!(on, [Some(true), Some(false), None]);
+        assert_eq!(menu[2].title, "Theme…");
     });
     press("menu-1", cx);
     view.read_with(cx, |w, _| {
@@ -60,11 +60,7 @@ fn the_layout_changes_and_everything_stays(cx: &mut TestAppContext) {
     press("rail-brain", cx);
     view.read_with(cx, |w, _| assert!(!w.side_shown()));
     press("rail-brain", cx);
-    // On to the third, and back, with the keyboard.
-    cx.simulate_keystrokes("cmd-alt-s");
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("shelf").is_some());
-    assert_eq!(all(cx), before);
+    // Back, with the keyboard.
     cx.simulate_keystrokes("cmd-alt-s");
     cx.run_until_parked();
     assert!(cx.debug_bounds("shelf").is_none());
@@ -338,6 +334,22 @@ fn whole_buttons(at: &str, cx: &mut VisualTestContext) -> Vec<&'static str> {
         seen.push(name);
     }
     seen
+}
+
+#[gpui::test]
+fn an_agent_can_be_started_from_the_title_bar_in_every_mode(cx: &mut TestAppContext) {
+    use hefest_core::config::desktop::AppLayout;
+    let dir = tempfile::tempdir().unwrap();
+    let [web, ..] = repos(dir.path());
+    let view = opened(dir.path(), &web, cx);
+    let cx = &mut window(cx);
+    for layout in AppLayout::ALL {
+        view.update_in(cx, |w, window, cx| w.set_layout(layout, window, cx));
+        cx.run_until_parked();
+        let at = cx.debug_bounds("top-start").unwrap();
+        let bar = view.read_with(cx, |w, _| w.theme.size.bar);
+        assert!(f32::from(at.bottom()) <= bar, "{layout:?}: {at:?}");
+    }
 }
 
 #[gpui::test]

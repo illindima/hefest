@@ -29,8 +29,6 @@ use crate::views::diff::DiffView;
 use crate::views::editor::EditorView;
 use crate::views::log::LogView;
 use crate::views::preview::PreviewView;
-use crate::views::result::ResultView;
-use crate::views::spec::SpecView;
 use crate::views::terminal::TerminalView;
 use crate::workspace::Workspace;
 use crate::workspace::picker::Choice;
@@ -69,8 +67,6 @@ pub enum Item {
     Preview(Entity<PreviewView>),
     Ticket(Entity<TicketView>),
     Search(Entity<SearchTab>),
-    Result(Entity<ResultView>),
-    Spec(Entity<SpecView>),
 }
 
 impl Item {
@@ -84,8 +80,6 @@ impl Item {
             Item::Preview(v) => v.focus_handle(cx),
             Item::Ticket(v) => v.focus_handle(cx),
             Item::Search(v) => v.focus_handle(cx),
-            Item::Result(v) => v.focus_handle(cx),
-            Item::Spec(v) => v.focus_handle(cx),
         }
     }
 
@@ -99,8 +93,6 @@ impl Item {
             Item::Preview(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Ticket(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
             Item::Search(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
-            Item::Result(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
-            Item::Spec(v) => v.update(cx, |v, cx| v.set_theme(t, cx)),
         }
     }
 
@@ -114,8 +106,6 @@ impl Item {
             Item::Preview(v) => v.clone().into_any_element(),
             Item::Ticket(v) => v.clone().into_any_element(),
             Item::Search(v) => v.clone().into_any_element(),
-            Item::Result(v) => v.clone().into_any_element(),
-            Item::Spec(v) => v.clone().into_any_element(),
         }
     }
 }
@@ -287,26 +277,18 @@ impl Workspace {
         })
     }
 
-    /// Where files and diffs open: the pane last used for them, never on top of an agent, and on
-    /// top of what the agents made only if there is no room beside it.
+    /// Where files and diffs open: the pane last used for them, never on top of an
+    /// agent.
     pub fn main_pane(&mut self) -> PaneId {
-        let result = self.result_pane().filter(|_| self.lays_agents());
         for id in [self.focused, self.last_main] {
-            if id != DOCK
-                && Some(id) != result
-                && self.groups.contains_key(&id)
-                && !self.only_agents(id)
-            {
+            if id != DOCK && self.groups.contains_key(&id) && !self.only_agents(id) {
                 return id;
             }
         }
         let leaves = self.tree.leaves();
-        let files = |id: &PaneId| is_main(*id) && Some(*id) != result && !self.only_agents(*id);
+        let files = |id: &PaneId| is_main(*id) && !self.only_agents(*id);
         if let Some(id) = leaves.into_iter().find(files) {
             return id;
-        }
-        if let Some(result) = result {
-            return self.beside_result(result);
         }
         let id = self.new_pane();
         self.keeping_side(|w| w.tree.wrap(id, Axis::Horizontal, 0.55, true));
@@ -316,9 +298,6 @@ impl Workspace {
     /// Where an agent opens: in the pane in use if that is empty or has agents, with the other
     /// agents, or else beside your files.
     pub fn agent_pane(&mut self) -> PaneId {
-        if self.lays_agents() {
-            return self.own_pane();
-        }
         let mut leaves = self.tree.leaves();
         leaves.retain(|id| is_main(*id));
         let empty = |id: &PaneId| self.groups.get(id).is_some_and(|g| g.items.is_empty());
@@ -366,7 +345,6 @@ impl Workspace {
         if pane == DOCK {
             self.show_dock();
         }
-        self.bring_pair(item, cx);
         self.focus_pane(pane, window, cx);
     }
 

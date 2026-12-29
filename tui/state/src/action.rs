@@ -129,7 +129,7 @@ pub enum Action {
     ShowFindPopup,
     /// Finds whole-word uses of the identifier under the cursor, in the project.
     FindUsages,
-    /// Jumps to where the name under the cursor is defined (usages when already there).
+    /// Jumps to where the name under the cursor is defined.
     GotoDefinition,
     /// Shows it here instead; from a template to its component, or back.
     PeekDefinition,

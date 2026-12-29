@@ -54,6 +54,11 @@ impl Workspace {
         self.toast(text, false, None, cx);
     }
 
+    /// It is no longer so.
+    pub fn unsay(&mut self, text: &str) {
+        self.toasts.retain(|t| t.text != text);
+    }
+
     /// Something went wrong, or cannot be done.
     pub fn warn(&mut self, text: String, cx: &mut Context<Self>) {
         self.toast(text, true, None, cx);

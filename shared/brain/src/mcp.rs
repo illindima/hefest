@@ -89,6 +89,82 @@ fn tools() -> Value {
     ])
 }
 
+/// What a server says of itself.
+#[derive(Debug, Clone, Copy)]
+pub struct About<'a> {
+    pub name: &'a str,
+    /// What its tools are for, read by the agent.
+    pub instructions: &'a str,
+    pub tools: &'a Value,
+}
+
+/// Answers a client until `input` ends. `call` is given the name of a tool and its arguments.
+pub fn serve(
+    about: About<'_>,
+    input: impl BufRead,
+    mut output: impl Write,
+    mut call: impl FnMut(&str, &Value) -> Result<String, String>,
+) -> std::io::Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(reply) = answer(about, &line, &mut call) {
+            writeln!(output, "{reply}")?;
+            output.flush()?;
+        }
+    }
+    Ok(())
+}
+
+/// The answer to one message (none for notifications).
+fn answer(
+    about: About<'_>,
+    line: &str,
+    call: &mut impl FnMut(&str, &Value) -> Result<String, String>,
+) -> Option<Value> {
+    let msg: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(json!({"jsonrpc": "2.0", "id": null,
+                "error": {"code": -32700, "message": format!("parse error: {e}")}}));
+        }
+    };
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+    let id = msg.get("id").cloned()?;
+    let params = msg.get("params").unwrap_or(&Value::Null);
+    let result = match method {
+        "initialize" => {
+            let version = params.get("protocolVersion").and_then(Value::as_str);
+            Ok(json!({
+                "protocolVersion": version.unwrap_or(PROTOCOL),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": about.name, "version": env!("CARGO_PKG_VERSION")},
+                "instructions": about.instructions,
+            }))
+        }
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": about.tools})),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            let (text, is_error) = match call(name, &args) {
+                Ok(t) => (t, false),
+                Err(e) => (e, true),
+            };
+            Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
+        }
+        _ => Err((-32601, format!("unknown method {method}"))),
+    };
+    Some(match result {
+        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+        Err((code, message)) => {
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+        }
+    })
+}
+
 impl Server {
     pub fn new(
         workspace: Option<std::path::PathBuf>,
@@ -114,65 +190,14 @@ impl Server {
     }
 
     /// Serves until `input` ends.
-    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(reply) = self.handle(&line) {
-                writeln!(output, "{reply}")?;
-                output.flush()?;
-            }
-        }
-        Ok(())
-    }
-
-    /// The answer to one message (none for notifications).
-    pub fn handle(&mut self, line: &str) -> Option<Value> {
-        let msg: Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(e) => {
-                return Some(json!({"jsonrpc": "2.0", "id": null,
-                    "error": {"code": -32700, "message": format!("parse error: {e}")}}));
-            }
+    pub fn serve(&mut self, input: impl BufRead, output: impl Write) -> std::io::Result<()> {
+        let tools = tools();
+        let about = About {
+            name: "hefest-brain",
+            instructions: "The project's and your global knowledge base (decisions, conventions, gotchas, how-tos). Call brain_context at the start of a task; save lasting lessons with brain_capture.",
+            tools: &tools,
         };
-        let id = msg.get("id").cloned();
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-        let id = id?;
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        let result = match method {
-            "initialize" => {
-                let version = params
-                    .get("protocolVersion")
-                    .and_then(Value::as_str)
-                    .unwrap_or(PROTOCOL);
-                Ok(json!({
-                    "protocolVersion": version,
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "hefest-brain", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "The project's and your global knowledge base (decisions, conventions, gotchas, how-tos). Call brain_context at the start of a task; save lasting lessons with brain_capture."
-                }))
-            }
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
-            "tools/call" => {
-                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                let (text, is_error) = match self.call(name, &args) {
-                    Ok(t) => (t, false),
-                    Err(e) => (e, true),
-                };
-                Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
-            }
-            _ => Err((-32601, format!("unknown method {method}"))),
-        };
-        Some(match result {
-            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-            Err((code, message)) => {
-                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-            }
-        })
+        serve(about, input, output, |name, args| self.call(name, args))
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
@@ -301,19 +326,6 @@ impl Server {
     }
 }
 
-/// An MCP client config (`--mcp-config`) that starts `hefest mcp` for `workspace`.
-pub fn client_config(hefest: &std::path::Path, workspace: &std::path::Path) -> Value {
-    json!({
-        "mcpServers": {
-            "hefest-brain": {
-                "type": "stdio",
-                "command": hefest.to_string_lossy(),
-                "args": ["mcp", "--workspace", workspace.to_string_lossy()]
-            }
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -373,7 +385,5 @@ mod tests {
             .unwrap();
         assert_eq!(saved.scope, Scope::Repo);
         assert!(!saved.body.contains("sk-ant-"));
-        let cfg = client_config(std::path::Path::new("/bin/hefest"), ws.path());
-        assert_eq!(cfg["mcpServers"]["hefest-brain"]["args"][0], "mcp");
     }
 }

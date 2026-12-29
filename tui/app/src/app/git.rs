@@ -377,7 +377,7 @@ impl App {
     }
 
     /// The repository a file is in: the innermost, should they be in each other.
-    fn repo_of(&self, path: &Path) -> Option<u64> {
+    pub(super) fn repo_of(&self, path: &Path) -> Option<u64> {
         let all = self.git.iter().filter(|(_, g)| g.has(path));
         let depth = |g: &GitService| g.repo.as_ref().map(|r| r.workdir().components().count());
         all.max_by_key(|(_, g)| depth(g)).map(|(id, _)| id)
@@ -571,6 +571,15 @@ impl App {
     /// The repo-relative path of an absolute path inside the work tree.
     fn rel(&self, abs: &Path) -> Option<String> {
         self.git.repo.as_ref()?.rel(abs)
+    }
+
+    /// What to show of a file's changes, if it has any.
+    pub(super) fn change_at(&self, abs: &Path) -> Option<DiffTarget> {
+        let path = self.rel(abs)?;
+        let status = self.git.status.as_ref()?;
+        let changed = status.entries.iter().find(|e| e.path == path)?;
+        let staged = changed.unstaged.is_none();
+        Some(DiffTarget::File { path, staged })
     }
 
     /// An answer for one of the repositories, which may be gone by now.

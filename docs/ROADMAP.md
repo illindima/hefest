@@ -495,6 +495,18 @@ Kubernetes (144,000 commits, four worktrees), on an M3 Pro:
 
 Open: a full look at a repository as large as Linux still takes most of a second on every core.
 
+## 0.17.0: straight to the point (2026-12-29) ✅
+- [x] Go to definition never opens a search. It knows variables, parameters, fields and properties without a language
+  server, by scope, and asks server and files at the same time: a certain answer goes ahead after a blink instead of
+  after up to five seconds
+- [x] Two modes instead of three: Crew is gone, `layout: crew` means Parallel. Specs, writing to all agents at once and the
+  pane with their result are gone, too
+- [x] Agents use Hefest themselves: they open files, changes, searches and panels, arrange the panes, and begin sessions and
+  other agents, whose tasks wait for you to send them. As tools for Claude Code, Copilot and Codex, as `hefest do` for others
+- [x] Copilot gets the brain, too
+- [x] A new welcome screen in both versions: one sentence about what goes on here, a few ways to start, and one tip
+- [x] Parallel has the button that starts an agent in its title bar, as Solo does
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

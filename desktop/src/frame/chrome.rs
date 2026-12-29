@@ -17,7 +17,7 @@ use crate::base::platform::{MAC, TERMINAL_KEY, keys};
 use crate::base::sizes::{TITLE_START, WINDOW_BUTTON, WINDOW_SIGN};
 use crate::base::tree;
 use crate::base::ui::program_icon;
-use crate::base::ui::{button, heat, icon, key_cap, lines_label, popup, tip};
+use crate::base::ui::{button, divider, heat, icon, key_cap, lines_label, popup, tip};
 use crate::frame::side::Section;
 use crate::panes::Item;
 use crate::workspace::Workspace;
@@ -51,8 +51,33 @@ impl Workspace {
         Some(self.index.places().title())
     }
 
+    /// The title bar. It is the same in every mode, so none can lack what another has.
+    pub fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let top = self
+            .top(window, cx)
+            .child(self.project_button(cx))
+            .children(self.branch_button(cx))
+            .child(self.top_space())
+            .children(self.update_button(cx))
+            .child(self.search_button(window, cx))
+            .children(self.agents_button(cx))
+            .children(self.voice_button(cx))
+            .when(self.root.is_some(), |d| {
+                d.child(self.start_button("top", cx))
+            })
+            .child(divider(t))
+            .children(self.run_button(cx))
+            .child(self.arrange_button(cx))
+            .child(self.terminal_button(cx))
+            .child(divider(t))
+            .child(self.mode_button(cx))
+            .child(self.awake_button(cx));
+        self.top_end(top, window)
+    }
+
     /// The title bar, empty. `top_end` closes it.
-    pub fn top(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn top(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         self.titlebar("top")
             .relative()
             // macOS itself moves the window only by the top 28 points.
@@ -74,7 +99,7 @@ impl Workspace {
             .pr_2()
     }
 
-    pub fn top_end(
+    fn top_end(
         &self,
         top: gpui::Stateful<gpui::Div>,
         window: &Window,
@@ -364,7 +389,7 @@ impl Workspace {
     // ---- notes at the bottom -----------------------------------------------------------
 
     /// What can be done right now, with its keys. A click does it, too.
-    fn notes(&self, cx: &App) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+    fn notes(&self) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         let agent = match self.current() {
             Some(Item::Terminal(v)) => self.agents.of(v),
             _ => None,
@@ -379,12 +404,6 @@ impl Workspace {
                 Some(Kind::Call) => out.push(("⌥⌘B", "End voice chat", Box::new(CallAgent))),
                 _ => out.push(("⌥⌘V", "Stop listening", Box::new(TalkToAgent))),
             },
-            (_, Some(Item::Spec(v))) => {
-                out.push(("⌥⌘M", "Comment", Box::new(CommentOnSpec)));
-                if let Some(first) = v.read(cx).choices().0 {
-                    out.push(("⌥⌘↩", first.name(), Box::new(GoOnWithSpec)));
-                }
-            }
             (_, Some(Item::Editor(_))) if self.agents.all().next().is_some() => {
                 out.push(("⌘L", "Send code to an agent", Box::new(SendToAgent)));
             }
@@ -432,7 +451,7 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .gap_1()
-                .children(self.notes(cx).into_iter().take(most).map(one)),
+                .children(self.notes().into_iter().take(most).map(one)),
         )
     }
 
@@ -645,6 +664,7 @@ impl Workspace {
             .overflow_hidden()
             .child(
                 part(format!("{id}-start").into())
+                    .debug_selector(move || format!("{id}-start"))
                     .px_2()
                     .when(top, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                     .child(icon(image, text))

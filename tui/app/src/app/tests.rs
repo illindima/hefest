@@ -569,12 +569,17 @@ async fn project_search_skips_ignored_files_and_opens_hits() {
     );
 }
 
+fn says(a: &App, text: &str) -> bool {
+    let status = a.state.status.as_ref();
+    status.is_some_and(|s| s.text.starts_with(text))
+}
+
 fn location(a: &App) -> Option<(PathBuf, usize, usize)> {
     a.panes.get(a.state.focused()).and_then(|p| p.location())
 }
 
 #[tokio::test]
-async fn go_to_definition_back_forward_and_usages() {
+async fn go_to_definition_back_and_forward() {
     let (_dir, root) = workspace();
     let lib = root.join("src").join("config.rs");
     std::fs::write(
@@ -602,8 +607,14 @@ async fn go_to_definition_back_forward_and_usages() {
     let at_def = |a: &App| location(a).is_some_and(|l| l.0 == lib);
     pump(&mut a, "jump", at_def).await;
     assert_eq!(location(&a), Some((lib.clone(), 2, 7)), "on the name");
-    // On the definition, the same key lists its usages.
+    // On the definition there is nowhere to go, and nothing opens. Uses have their own key.
     type_keys(&mut a, "ctrl+b");
+    pump(&mut a, "what it says", |a| {
+        says(a, "This is where parse_config is defined")
+    })
+    .await;
+    assert!(a.find.is_none() && at_def(&a));
+    type_keys(&mut a, "shift+f12");
     pump(&mut a, "usages", |a| {
         a.find.as_ref().is_some_and(|f| !f.is_running())
     })
@@ -700,19 +711,16 @@ async fn the_line_of_the_cursor_says_who_changed_it() {
 }
 
 #[tokio::test]
-async fn several_definitions_offer_a_choice_and_none_falls_back_to_uses() {
+async fn several_definitions_offer_a_choice_and_none_opens_nothing() {
     let (_dir, root) = workspace();
     std::fs::write(root.join("a.rs"), "fn run() {}\n").unwrap();
-    std::fs::write(
-        root.join("b.rs"),
-        "fn run() {}\nfn go() { run(); missing(); }\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("b.rs"), "fn run() {}\n").unwrap();
+    std::fs::write(root.join("c.rs"), "\nfn go() { run(); missing(); }\n").unwrap();
     let mut a = app(&root);
     a.open_workspace(root.clone());
     pump(&mut a, "index", |a| a.indexed).await;
     a.dispatch(Action::OpenFile {
-        path: root.join("b.rs"),
+        path: root.join("c.rs"),
         line: Some(1),
     });
     pump(&mut a, "load", |a| editor_text(a).is_some()).await;
@@ -724,30 +732,62 @@ async fn several_definitions_offer_a_choice_and_none_falls_back_to_uses() {
     let find = a.find.as_ref().unwrap();
     assert_eq!(find.title(), Some("Definitions of run (2)"));
     let rels: Vec<_> = find.hits().iter().map(|h| h.rel.as_str()).collect();
-    assert_eq!(rels, vec!["b.rs", "a.rs"], "this file first");
+    assert_eq!(rels, vec!["a.rs", "b.rs"]);
     type_keys(&mut a, "x down enter"); // typing does nothing in a fixed list
-    pump(&mut a, "open a.rs", |a| {
-        location(a).is_some_and(|l| l.0 == root.join("a.rs"))
-    })
-    .await;
-    assert_eq!(location(&a).map(|l| (l.1, l.2)), Some((0, 3)));
-    // No definition anywhere: the uses are shown.
-    a.dispatch(Action::OpenFile {
-        path: root.join("b.rs"),
-        line: Some(1),
-    });
-    pump(&mut a, "load b", |a| {
+    pump(&mut a, "open b.rs", |a| {
         location(a).is_some_and(|l| l.0 == root.join("b.rs"))
     })
     .await;
-    type_keys(&mut a, "end left left left left left left left ctrl+b"); // on "missing"
-    pump(&mut a, "uses", |a| {
-        a.find
-            .as_ref()
-            .is_some_and(|f| !f.is_running() && f.title().is_some())
+    assert_eq!(location(&a).map(|l| (l.1, l.2)), Some((0, 3)));
+    // No definition anywhere: it says so, and no search opens.
+    a.dispatch(Action::OpenFile {
+        path: root.join("c.rs"),
+        line: Some(1),
+    });
+    pump(&mut a, "load c", |a| {
+        location(a).is_some_and(|l| l.0 == root.join("c.rs"))
     })
     .await;
-    assert_eq!(a.find.as_ref().unwrap().title(), Some("Usages of missing"));
+    type_keys(&mut a, "end left left left left left left left ctrl+b"); // on "missing"
+    pump(&mut a, "what it says", |a| {
+        says(a, "No definition of missing found")
+    })
+    .await;
+    assert!(a.find.is_none());
+}
+
+#[tokio::test]
+async fn a_slow_server_holds_nobody_up() {
+    use serde_json::json;
+    let (_dir, root) = workspace();
+    let file = root.join("a.ts");
+    std::fs::write(&file, "function go(tries) {\n  use(tries);\n}\n").unwrap();
+    let mut a = app(&root);
+    a.lsp = lsp::Lsp::with_connect(Box::new(move |_, root, on_event| {
+        let fake = hefest_lsp::fake::Server::start(|_, _| Vec::new());
+        let can = json!({"definitionProvider": true});
+        // Longer than the test takes.
+        let fake = fake.answering(can, |_, _| {
+            std::thread::sleep(Duration::from_secs(4));
+            None
+        });
+        Ok(fake.connect(root, on_event))
+    }));
+    a.open_workspace(root.clone());
+    pump(&mut a, "index", |a| a.indexed).await;
+    a.dispatch(Action::OpenFile {
+        path: file.clone(),
+        line: Some(1),
+    });
+    pump(&mut a, "load", |a| editor_text(a).is_some()).await;
+    pump(&mut a, "the server", |a| !a.lsp.starts(&file)).await;
+    let began = Instant::now();
+    type_keys(&mut a, "home right right right right right right right f12");
+    pump(&mut a, "the parameter", |a| {
+        location(a) == Some((file.clone(), 0, 12))
+    })
+    .await;
+    assert!(began.elapsed() < Duration::from_secs(2), "{began:?}");
 }
 
 #[tokio::test]
@@ -2172,4 +2212,98 @@ async fn a_preview_follows_its_text_and_its_links() {
     );
     assert_eq!(a.state.paths[&preview], root.join("docs/plan.md"));
     assert_eq!(a.state.status.as_ref().unwrap().level, StatusLevel::Warn);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_shows_things_and_begins_work() {
+    use hefest_agents::control::{self, Request};
+    use serde_json::{Value, json};
+    let (_repo, first) = repo();
+    let (dir, state_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = dunce::canonicalize(dir.path()).unwrap().join("shop");
+    std::fs::rename(&first, &root).unwrap();
+    let mut a = app(state_dir.path());
+    a.set_store_in_memory();
+    a.set_agent_dir(state_dir.path().join("agents"), false);
+    let trusted = state_dir.path().join("trusted.json");
+    hefest_sys::trust::keep(&trusted, &root, true).unwrap();
+    a.set_trust_file(trusted);
+    a.state.config.agents.claude = fake_claude(state_dir.path()).display().to_string();
+    a.open_workspace(root.clone());
+    pump(&mut a, "index", |a| a.indexed && git_status(a).is_some()).await;
+    a.dispatch(Action::NewAgent { program: None });
+    let agent = a.state.focused();
+    let events = state_dir.path().join("agents").join(agent.0.to_string());
+    let events = events.join("events.jsonl");
+    pump(&mut a, "ready", |a| {
+        a.state.agents[&agent].status == AgentStatus::Idle
+    })
+    .await;
+
+    async fn ask(
+        a: &mut App,
+        events: &std::path::Path,
+        what: &str,
+        args: Value,
+    ) -> Result<String, String> {
+        let (request, events) = (Request::of(what, &args).unwrap(), events.to_path_buf());
+        let asks = std::thread::spawn(move || control::ask(&events, &request));
+        pump(a, what, |_| asks.is_finished()).await;
+        asks.join().unwrap()
+    }
+    let shows = |a: &App, kind| {
+        let mut all = a.state.panes.values();
+        all.any(|k| *k == kind)
+    };
+    let said = ask(
+        &mut a,
+        &events,
+        "open_file",
+        json!({"path": "a.txt", "line": 3}),
+    )
+    .await;
+    assert_eq!(said, Ok("opened a.txt".into()));
+    assert!(shows(&a, PaneKind::Editor));
+    let said = ask(&mut a, &events, "search", json!({"text": "line 7"})).await;
+    assert!(said.is_ok(), "{said:?}");
+    pump(&mut a, "the results", |a| shows(a, PaneKind::Search)).await;
+    settle(&mut a, Duration::from_millis(200)).await;
+    assert!(screen(&mut a).contains("line 7"));
+    let said = ask(&mut a, &events, "open_changes", json!({"path": "a.txt"})).await;
+    assert!(said.unwrap_err().contains("has not changed"));
+    assert!(
+        ask(&mut a, &events, "open_file", json!({"path": "/etc/hosts"}))
+            .await
+            .is_err()
+    );
+    for panel in ["changes", "worktrees", "agents", "tasks", "notes", "files"] {
+        let said = ask(&mut a, &events, "show_panel", json!({"panel": panel})).await;
+        assert!(said.is_ok(), "{panel}: {said:?}");
+        assert_eq!(a.state.focused(), agent, "{panel}");
+    }
+    let told = ask(&mut a, &events, "look", json!({})).await.unwrap();
+    assert!(told.contains("a.txt") && told.contains("(you)"), "{told}");
+
+    let session = json!({"name": "Guest orders", "task": "Let guests order"});
+    let said = ask(&mut a, &events, "new_session", session).await.unwrap();
+    assert!(said.contains("guest-orders"), "{said}");
+    assert_eq!((a.state.agents.len(), a.state.focused()), (2, agent));
+    let new = a.state.agents.values().find(|a| a.folder.is_some());
+    let tree = new.unwrap().folder.clone().unwrap();
+    assert_eq!(
+        git(&tree, &["branch", "--show-current"]).trim(),
+        "guest-orders"
+    );
+    // Its task is in its prompt, and was not sent.
+    pump(&mut a, "the new one", |a| {
+        a.state
+            .agents
+            .values()
+            .all(|a| a.status == AgentStatus::Idle)
+    })
+    .await;
+    settle(&mut a, Duration::from_millis(1500)).await;
+    let mut all = a.state.agents.values();
+    assert!(all.all(|a| a.status == AgentStatus::Idle));
 }

@@ -1,6 +1,9 @@
 //! The welcome screen as it is drawn, and the help beside your work.
 
-use super::logo::{COLUMNS, logo};
+use gpui::{HighlightStyle, InteractiveText, StyledText, UnderlineStyle};
+use hefest_core::model::glance::{About, Glance};
+
+use super::logo::{COLUMNS, lit_logo};
 use super::*;
 
 impl Workspace {
@@ -133,18 +136,12 @@ impl Workspace {
             .child(top)
             .child(
                 div()
-                    .mt(px(10.))
+                    .mt(px(8.))
                     .truncate()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .child(s.name),
             )
-            .child(
-                div()
-                    .mt(px(2.))
-                    .text_size(px(t.size.small))
-                    .text_color(t.dim)
-                    .child(s.help),
-            )
+            .tooltip(tip(s.help, "", t))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(run) = run.take() {
                     this.start(run, window, cx);
@@ -193,110 +190,96 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Where one is: the project, its branch, and what goes on in it.
-    fn whereabouts(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let t = self.theme;
-        let title = |text: String| {
-            div()
-                .truncate()
-                .text_size(px((t.size.text * 1.7).round()))
-                .line_height(px((t.size.text * 2.2).round()))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(text)
-        };
-        let head = div().flex().flex_col().gap_1();
-        let Some(name) = self.project() else {
-            let about = "Code, git, shells and coding agents in one window. Several agents work \
-                         side by side, and you see which one needs you.";
-            return head
-                .child(title("What are you working on?".into()))
-                .child(div().text_color(t.dim).child(about));
-        };
-        let fact = |id: &'static str, image, color, text: String, about: &'static str| {
-            div()
-                .id(id)
-                .flex()
-                .flex_shrink(1.)
-                .min_w_0()
-                .items_center()
-                .gap_1p5()
-                .h(px(t.size.button))
-                .px_1p5()
-                .rounded(px(ROUND))
-                .text_color(t.dim)
-                .hover(|d| d.bg(t.hover))
-                .child(icon(image, color))
-                .child(div().min_w_0().truncate().child(text))
-                .tooltip(tip(about, "", t))
-        };
-        let mut facts = div().flex().items_center().gap_2().ml(px(-6.));
-        if let Some(branch) = self.branches_label() {
-            let branch = fact("at-branch", "branch", t.dim, branch, "Switch branch");
-            let changes = match self.count_changes() {
-                0 => "No changes".to_string(),
-                1 => "1 change".into(),
-                n => format!("{n} changes"),
-            };
-            let changes = fact(
-                "at-changes",
-                "changes",
-                t.dim,
-                changes,
-                "Read and commit them",
-            );
-            facts = facts
-                .child(
-                    branch.on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
-                        this.choose_branch(e.position(), window, cx);
-                    })),
-                )
-                .child(changes.on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ShowGit), cx);
-                }));
+    /// What goes on here, in a sentence.
+    fn said(&self) -> Vec<(String, About)> {
+        let project = self.project();
+        let branch = self.branches_label();
+        match &project {
+            Some(project) => Glance {
+                project,
+                branch: branch.as_deref(),
+                changes: self.count_changes(),
+                working: self.agents.working(),
+                waiting: self.agents.waiting(),
+            }
+            .say(),
+            None => vec![
+                ("Open a folder".to_string(), About::Project),
+                (", and put agents to work on it.".into(), About::Nothing),
+            ],
         }
-        let agents = match (self.agents.waiting(), self.agents.working()) {
-            (0, 0) => None,
-            (0, n) => Some(("working", t.ember, format!("{n} working"))),
-            (n, _) => Some(("asking", t.modified, format!("{n} waiting for you"))),
-        };
-        if let Some((image, color, text)) = agents {
-            let agents = fact("at-agents", image, color, text, "Go to it");
-            facts =
-                facts
-                    .child(agents.on_click(
-                        cx.listener(|this, _, window, cx| this.show_waiting(window, cx)),
-                    ));
-        }
-        head.child(title(name)).child(facts)
     }
 
-    /// `width` is what there is for it.
-    pub fn draw_welcome(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The same as it is drawn: what matters stands out, and leads there.
+    fn glance(&self, said: Vec<(String, About)>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let blank = self.root.is_none();
+        let mut text = String::new();
+        let (mut looks, mut links) = (Vec::new(), Vec::new());
+        for (words, about) in said {
+            let from = text.len();
+            text.push_str(&words);
+            let color = match about {
+                About::Nothing => t.dim,
+                About::Working => t.ember,
+                About::Waiting => t.modified,
+                _ => t.text,
+            };
+            let leads = !matches!(about, About::Nothing | About::Project);
+            let look = HighlightStyle {
+                color: Some(color),
+                underline: leads.then(|| UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(color.opacity(0.35)),
+                    wavy: false,
+                }),
+                ..HighlightStyle::default()
+            };
+            looks.push((from..text.len(), look));
+            if leads {
+                links.push((from..text.len(), about));
+            }
+        }
+        let (ranges, abouts): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+        let this = cx.entity().downgrade();
+        let words = InteractiveText::new("glance", StyledText::new(text).with_highlights(looks))
+            .on_click(ranges, move |i, window, cx| {
+                let at = window.mouse_position();
+                let _ = this.update(cx, |this, cx| match abouts.get(i) {
+                    Some(About::Branch) => this.choose_branch(at, window, cx),
+                    Some(About::Changes) => window.dispatch_action(Box::new(ShowGit), cx),
+                    Some(_) => this.show_waiting(window, cx),
+                    None => {}
+                });
+            });
+        div()
+            .debug_selector(|| "glance".into())
+            .text_size(px((t.size.text * 1.7).round()))
+            .line_height(px((t.size.text * 2.4).round()))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .child(words)
+            .into_any_element()
+    }
+
+    /// `width` and `height` are what there is for it.
+    pub fn draw_welcome(
+        &self,
+        width: f32,
+        height: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
         let chosen = self.welcoming(window) && !self.help;
         let chosen = chosen.then_some(self.welcome_at);
-        let Ways { first, lists } = self.ways(window, cx);
-        // Beside the rest where there is room for both, else below it.
-        let beside = width >= BESIDE;
-        let start_wide = START.min(width * 0.44);
-        let tour = (self.has_tour() && width >= NARROW).then(|| {
-            let room = if beside {
-                width - start_wide - 40.
-            } else {
-                width
-            };
-            self.draw_tour((room - 48.).min(TOUR), window, cx)
-        });
-        let beside = beside && tour.is_some();
-        let width = if beside { start_wide + 48. } else { width };
-        // Side by side while each has room for its text.
+        let Ways { first, go_on } = self.ways(window, cx);
+        let wide = (width - 48.).min(WIDE);
+        // Side by side while each has room for its name.
         let across = match first.len() {
-            n if width >= 160. * n as f32 => n,
-            _ if width >= 320. => 2,
+            n if wide >= 132. * n as f32 => n,
+            _ if wide >= 280. => 2,
             _ => 1,
         };
-        let mut from = first.len();
+        let tiles = first.len();
         let first = first.into_iter().enumerate();
         let mut first: Vec<_> = first
             .map(|(i, s)| self.tile(i, s, chosen == Some(i), cx))
@@ -307,44 +290,20 @@ impl Workspace {
             lines.push(div().flex().gap_3().children(first));
             first = rest;
         }
-        let first = div().flex().flex_col().gap_3().children(lines);
-        let lists = lists.map(|(name, all)| {
-            let start = from;
-            from += all.len();
-            let rows = all.into_iter().enumerate();
-            let rows: Vec<_> = rows
-                .map(|(i, r)| self.go_on_row(r, chosen == Some(start + i), cx))
-                .collect();
-            // Their text begins where the tiles do.
-            let list = section(name.into(), t).mx(px(-12.));
-            (!rows.is_empty()).then(|| list.children(rows))
-        });
-        // What makes agents better here, until it is there.
-        let missing = |id, image, name, about, a: Box<dyn Action>| {
-            icon_label(id, image, name, t)
-                .tooltip(tip(about, "", t))
-                .on_click(move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx))
-        };
-        let brain = (!blank && !self.has_brain()).then(|| {
-            let about = "Notes about this project that agents read and add to";
-            missing(
-                "add-brain",
-                "brain",
-                "Create a brain",
-                about,
-                Box::new(CreateBrain),
-            )
-        });
-        let setup = (!blank && !self.has_setup()).then(|| {
-            let about = "Writes .hefest.yaml: the panes and agents this folder opens with";
-            missing(
-                "add-setup",
-                "split",
-                "Choose what opens here",
-                about,
-                Box::new(CreateSetup),
-            )
-        });
+        let rows = go_on.len();
+        let go_on = go_on.into_iter().enumerate();
+        let go_on: Vec<_> = go_on
+            .map(|(i, r)| self.go_on_row(r, chosen == Some(tiles + i), cx))
+            .collect();
+        // Whole pixels for each cell.
+        let cell = (wide / COLUMNS).floor().clamp(2., 5.);
+        // All of it is seen at once: the picture is what gives way.
+        let said = self.said();
+        let letters: usize = said.iter().map(|s| s.0.chars().count()).sum();
+        let words = (letters as f32 * t.size.text * 0.88 / wide).ceil() * t.size.text * 2.4;
+        let rest = 12. * cell + words + 82. * lines.len() as f32 + 24. * 7. + t.size.control;
+        let rest = rest + rows as f32 * t.size.control + if rows > 0 { t.size.row } else { 0. };
+        let fits = wide >= PICTURE_WIDE && height >= rest + crate::panes::tour::HIGH;
         let quiet = |id, name: &str, a: Option<Box<dyn Action>>| {
             let keys = a.as_ref().map(|a| keys_of(a.as_ref(), window));
             let b = button(id, name.to_string(), false, t)
@@ -359,7 +318,7 @@ impl Workspace {
                 None => b,
             }
         };
-        let way = |id, name, a: Box<dyn Action>| quiet(id, name, Some(a));
+        let commands: Box<dyn Action> = Box::new(CommandPalette);
         let links = div()
             .flex()
             .flex_wrap()
@@ -367,52 +326,30 @@ impl Workspace {
             .gap_2()
             // Their words begin where all the others do.
             .ml(px(-7.))
-            .child(way(
-                "all-commands",
-                "All commands",
-                Box::new(CommandPalette),
-            ))
-            .child(way("all-help", "Help", Box::new(ShowHelp)))
+            .child(quiet("all-commands", "All commands", Some(commands)))
+            .child(quiet("all-help", "Help", Some(Box::new(ShowHelp))))
             .when(!self.has_tour(), |d| {
-                let show = quiet("show-tour", "Get to know Hefest", None);
+                let show = quiet("show-tour", "Show tips", None);
                 d.child(
                     show.debug_selector(|| "show-tour".into())
                         .on_click(cx.listener(|this, _, _, cx| this.show_tour(true, cx))),
                 )
             });
-        let foot = div()
+        let all = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .when(brain.is_some() || setup.is_some(), |d| {
-                let offers = div().flex().flex_wrap().gap_2();
-                d.child(offers.children(brain).children(setup))
-            })
-            .child(links);
-        // Whole pixels for each cell. Large where there is nothing else yet.
-        let most = if blank { 6. } else { 3. };
-        let cell = ((width - 48.) / COLUMNS).floor().clamp(2., most);
-        let start = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
+            .w_full()
+            .max_w(px(WIDE))
             .gap(px(24.))
-            .child(logo(cell, t))
-            .child(self.whereabouts(cx))
-            .child(first)
-            .children(lists.into_iter().flatten())
-            .child(foot);
-        let all = match beside {
-            true => div()
-                .flex()
-                .items_start()
-                .justify_center()
-                .gap(px(40.))
-                .w_full()
-                .child(start.flex_none().w(px(start_wide)))
-                .child(div().flex_1().min_w_0().max_w(px(TOUR)).children(tour)),
-            false => start.w_full().max_w(px(720.)).children(tour),
-        };
+            .child(lit_logo(cell, t))
+            .child(self.glance(said, cx))
+            .child(div().flex().flex_col().gap_3().children(lines))
+            .when(rows > 0, |d| {
+                // Their text begins where the tiles do.
+                d.child(section("Go on with".into(), t).mx(px(-12.)).children(go_on))
+            })
+            .when(self.has_tour() && fits, |d| d.child(self.draw_tour(cx)))
+            .child(links);
         div()
             .id("welcome")
             .size_full()

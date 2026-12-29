@@ -30,12 +30,6 @@ impl Workspace {
             }
             Item::Board(_) => (mark("trees"), "Worktrees".into(), false),
             Item::Search(v) => (mark("search"), v.read(cx).name(cx), false),
-            Item::Result(_) => (mark("check"), "Result".into(), false),
-            Item::Spec(v) => {
-                let v = v.read(cx);
-                let (image, color) = v.sign();
-                (icon(image, color).into_any_element(), v.name(), false)
-            }
             Item::Ticket(v) => {
                 let v = v.read(cx);
                 let ticket = &v.at.ticket;
@@ -287,9 +281,6 @@ impl Workspace {
                             this.seen(cx);
                             cx.notify();
                         }
-                        if let Some(item) = this.current().cloned() {
-                            this.bring_pair(&item, cx);
-                        }
                     }))
                     .child(
                         div()
@@ -376,7 +367,7 @@ impl Workspace {
                             .overflow_hidden()
                             .child(match group.current() {
                                 Some(item) => item.view(),
-                                None => self.draw_welcome(width, window, cx),
+                                None => self.draw_welcome(width, self.size_of(pane).1, window, cx),
                             })
                             .children(ended.map(|a| self.draw_ended(a, cx))),
                     )

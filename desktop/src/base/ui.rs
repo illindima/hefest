@@ -389,10 +389,6 @@ pub fn program_icon(name: &str) -> &'static str {
     }
 }
 
-/// What it is called, such as `Claude Code`.
-pub fn program_name(name: &str) -> String {
-    program(name).map_or(name, |p| p.title).to_string()
-}
 /// `+5 −3`, without what is none.
 pub fn lines_changed(added: usize, removed: usize, t: Theme) -> gpui::Div {
     div()

@@ -233,3 +233,64 @@ fn false_errors_are_hidden_until_the_project_is_set_up(cx: &mut TestAppContext) 
     wait_for(&view, "both", cx, &|w, _| w.problem_counts() == (2, 0));
     assert!(view.read_with(cx, |w, _| w.installs().is_empty()));
 }
+
+#[gpui::test]
+fn a_definition_neither_waits_for_a_slow_server_nor_opens_a_search(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let (view, other) = edited("slow", cx);
+    let mut cx = window(cx);
+    let cx = &mut cx;
+    let dir = other.parent().unwrap().to_path_buf();
+    let text = "function go(tries) {\n  use(tries, lost);\n}\n";
+    std::fs::write(dir.join("a.ts"), text).unwrap();
+    // It answers only when it is let.
+    let (let_go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    let fake = hefest_lsp::fake::Server::start(|_, _| Vec::new());
+    let fake = fake.answering(json!({"definitionProvider": true}), move |_, _| {
+        let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        None
+    });
+    view.update_in(cx, |w, window, cx| {
+        w.be_in(&dir);
+        w.lsp.fake = Some(fake);
+        w.trusts.say(&dir, true).unwrap();
+        w.open_file(&dir.join("a.ts"), window, cx);
+    });
+    let place = |w: &Workspace, cx: &App| w.editor().map(|e| e.read(cx).place());
+    wait_for(&view, "the server", cx, &|w, _| {
+        w.lsp.of(&dir.join("a.ts")).any(|(_, c)| c.can_define())
+    });
+    let held = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    let click = |find: &str, cx: &mut VisualTestContext| {
+        let at = code::over(&view, text.rfind(find).unwrap() + 1, cx);
+        cx.simulate_click(at, held);
+        // The files are read on other threads.
+        for _ in 0..60 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // A parameter can mean nothing else: a blink, and it is there.
+    click("tries", cx);
+    assert_eq!(view.read_with(cx, place).unwrap().0, 1);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, place), Some((0, 12)));
+    // A name nobody knows waits for the server. Then it says so, and nothing opens.
+    click("lost", cx);
+    cx.executor().advance_clock(Duration::from_millis(1000));
+    cx.run_until_parked();
+    let says = |w: &Workspace, text: &str| w.toasts.iter().any(|t| t.text.starts_with(text));
+    assert!(view.read_with(cx, |w, _| says(w, "Looking for lost")));
+    for _ in 0..4 {
+        let_go.send(()).unwrap();
+    }
+    wait_for(&view, "what it says", cx, &|w, _| {
+        says(w, "No definition of lost found") && !says(w, "Looking for")
+    });
+    view.read_with(cx, |w, cx| {
+        assert_eq!(place(w, cx).unwrap().0, 1);
+        assert!(w.search.popup.is_none() && w.section != Section::Search);
+    });
+}

@@ -212,7 +212,7 @@ fn two_repositories_in_one_window(cx: &mut TestAppContext) {
     let from = web.join("new.rs");
     view.update_in(cx, |w, window, cx| {
         w.open_file(&from, window, cx);
-        w.search_definition("of_api".into(), (from.clone(), 0, 14), cx);
+        w.search_definition("of_api".into(), (from.clone(), 0, 14), 0, cx);
     });
     wait_for(&view, "the definition", cx, &|w, cx| {
         w.file_in_front(cx) == Some(api.join("a.rs"))
@@ -388,62 +388,6 @@ fn folders_are_open_together_and_only_worktrees_are_sessions(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(!web.with_file_name("web.worktrees").join("tea").exists());
     assert_eq!(git(&web, &["branch", "--list", "tea"]), "");
-}
-
-#[gpui::test]
-fn the_changes_of_all_repositories_are_one_result(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let [web, api, _] = repos(dir.path());
-    let list = workplaces::file(&dir.path().join("data"));
-    workplaces::keep(&list, &web, std::slice::from_ref(&api)).unwrap();
-    let view = opened(dir.path(), &web, cx);
-    let cx = &mut window(cx);
-    cx.simulate_resize(gpui::size(px(1800.), px(1000.)));
-    view.update_in(cx, |w, window, cx| {
-        for folder in [&web, &api] {
-            w.trusts.say(folder, true).unwrap();
-            w.find_repo_of(folder, cx);
-        }
-        w.set_layout(hefest_core::config::desktop::AppLayout::Crew, window, cx);
-    });
-    agent(AgentStatus::Done, &view, cx);
-    let told = dir.path().join("told");
-    view.update_in(cx, |w, window, cx| {
-        w.config.agents.notify = false;
-        w.agents.pretend_reports(0, told.clone());
-        w.open_result(window, cx);
-    });
-    let edited = api.join("new.rs");
-    report(
-        &told,
-        &[
-            serde_json::json!({"hook_event_name": "PostToolUse", "edits": [[edited, 1, 0]], "at": 2}),
-        ],
-    );
-    view.update_in(cx, |w, window, cx| w.look_at_agents(window, cx));
-    wait_for(&view, "what git says", cx, &|w, _| {
-        w.together.facts.files.len() == 2
-    });
-    view.read_with(cx, |w, cx| {
-        let files = w.together.facts.files.iter();
-        let files: Vec<_> = files.map(|f| (f.path.as_str(), f.by.len())).collect();
-        assert_eq!(files, [("web/new.rs", 0), ("api/new.rs", 1)]);
-        let diff = w.together.view.as_ref().unwrap().read(cx).diff.read(cx);
-        assert_eq!(diff.abs("api/new.rs"), Some(edited.clone()));
-        assert_eq!(diff.shown_files(), ["web/new.rs", "api/new.rs"]);
-    });
-    // Accepted: staged in each.
-    press("result-accept", cx);
-    if cx.has_pending_prompt() {
-        cx.simulate_prompt_answer("Accept");
-    }
-    cx.run_until_parked();
-    for repo in [&web, &api] {
-        assert_eq!(
-            git(repo, &["diff", "--cached", "--name-only"]).trim(),
-            "new.rs"
-        );
-    }
 }
 
 #[gpui::test]

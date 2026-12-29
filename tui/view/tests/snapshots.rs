@@ -180,6 +180,14 @@ fn welcome_full_size_with_the_workspace_drawing() {
         brain: true,
         setup: false,
     });
+    h.state.git = Some(hefest_core::GitSummary {
+        branch: "main".into(),
+        changes: 3,
+        ..Default::default()
+    });
+    let mut asks = hefest_core::model::agent::AgentInfo::new("claude", "claude 1".into());
+    asks.status = hefest_core::AgentStatus::NeedsYou;
+    h.state.agents.insert(hefest_core::PaneId(90), asks);
     insta::assert_snapshot!(h.draw(170, 44));
 }
 

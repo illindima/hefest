@@ -164,8 +164,6 @@ pub struct Workspace {
     pub moving: bool,
 
     pub shelf: crate::frame::shelf::Shelf,
-    pub together: crate::agents::result::Together,
-    pub specs: crate::agents::spec::Specs,
     pub section: Section,
     /// Where the panel was, while it is hidden.
     pub side_place: Option<Place>,
@@ -336,14 +334,10 @@ impl Workspace {
                 *command = "/no/such/agent".into();
             }
         }
-        // Every test runs in all frames: once with this set, and once with `agents`.
+        // Every test runs in both frames: once more with this set.
         #[cfg(test)]
-        if let Some(which) = std::env::var_os("HEFEST_TEST_SHELF") {
-            use hefest_core::config::desktop::AppLayout;
-            config.desktop.layout = match which == "agents" {
-                true => AppLayout::Crew,
-                false => AppLayout::Parallel,
-            };
+        if std::env::var_os("HEFEST_TEST_SHELF").is_some() {
+            config.desktop.layout = hefest_core::config::desktop::AppLayout::Parallel;
         }
         let theme = Theme::of(window.appearance(), &config.desktop);
         let data = paths.as_ref().map(|p| p.data_dir.as_path());
@@ -399,8 +393,6 @@ impl Workspace {
             reporting: None,
             board: None,
             moving: false,
-            together: Default::default(),
-            specs: Default::default(),
             shelf: Default::default(),
             section: Section::Files,
             side_place: None,

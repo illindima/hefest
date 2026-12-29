@@ -209,78 +209,6 @@ pub fn asks(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
         .into_any_element()
 }
 
-pub fn spec(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
-    let strong = |text| div().font_weight(gpui::FontWeight::SEMIBOLD).child(text);
-    let answer = div()
-        .flex()
-        .gap(px(6.))
-        .children([press("The team", true, t), press("Everybody", false, t)]);
-    row()
-        .child(
-            plate(t)
-                .gap(px(8.))
-                .p(px(12.))
-                .child(strong("Urgent orders"))
-                .child(line("done", t.added, "An order can be marked as urgent"))
-                .child(line("done", t.added, "It is packed before all others"))
-                .child(line("todo", t.dim, "The customer is told when it leaves"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .p(px(10.))
-                        .rounded(px(8.))
-                        .bg(t.ask)
-                        .text_color(t.ask_text)
-                        .child(line("asking", t.ask_text, "Who may mark one?"))
-                        .child(answer),
-                ),
-        )
-        .into_any_element()
-}
-
-pub fn result(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
-    let file = |name, added, by| {
-        line("file-code", t.dim, name)
-            .child(div().flex_none().text_color(t.added).child(added))
-            .child(div().flex_1())
-            .child(div().flex_none().text_color(t.faint).child(by))
-    };
-    let point = |text| {
-        div()
-            .flex()
-            .gap(px(6.))
-            .child(div().text_color(t.faint).child("•"))
-            .child(div().min_w_0().truncate().child(text))
-    };
-    let strong = |text| div().font_weight(gpui::FontWeight::SEMIBOLD).child(text);
-    row()
-        .child(
-            plate(t)
-                .gap(px(6.))
-                .p(px(12.))
-                .child(strong("They answered"))
-                .child(point("A discount never goes below zero"))
-                .child(point("The total is rounded once"))
-                .child(point("14 tests cover the cart"))
-                .child(div().flex_1())
-                .child(line("done", t.added, "The tests pass")),
-        )
-        .child(
-            plate(t)
-                .gap(px(8.))
-                .p(px(12.))
-                .child(strong("3 files"))
-                .child(file("cart.ts", "+31", "Claude"))
-                .child(file("discount.ts", "+18", "Claude"))
-                .child(file("cart.test.ts", "+44", "Codex"))
-                .child(div().flex_1())
-                .child(div().flex().child(press("Accept…", true, t))),
-        )
-        .into_any_element()
-}
-
 pub fn modes(w: &Workspace, t: Theme, cx: &mut Cx) -> AnyElement {
     let now = w.config.desktop.layout;
     let part = |color: Hsla| div().rounded(px(3.)).bg(color);
@@ -308,19 +236,6 @@ pub fn modes(w: &Workspace, t: Theme, cx: &mut Cx) -> AnyElement {
                         .child(part(live).flex_1())
                         .children([(); 2].map(|()| part(quiet).flex_1())),
                 ),
-            AppLayout::Crew => div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .gap(px(4.))
-                        .children([live, quiet, quiet].map(|c| part(c).flex_1().h_full())),
-                )
-                .child(part(quiet).h(px(14.))),
         };
         let on = to == now;
         div()
@@ -443,7 +358,6 @@ pub fn search(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
                 )
                 .child(hit("export function ", "(cart)", "discount.ts 3", true))
                 .child(hit("sum -= ", ";", "cart.ts 41", false))
-                .child(hit("// the ", " comes first", "invoice.ts 12", false))
                 .child(hit(
                     "it(\"",
                     " is never negative\")",
@@ -531,8 +445,7 @@ pub fn editor(_: &Workspace, t: Theme, _: &mut Cx) -> AnyElement {
                 .bg(t.popup)
                 .shadow_lg()
                 .child(offer("note", "lines", "Line[]", true))
-                .child(offer("note", "limit", "number", false))
-                .child(offer("command", "listAll()", "Line[]", false)),
+                .child(offer("note", "limit", "number", false)),
         )
         .into_any_element()
 }

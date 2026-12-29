@@ -104,7 +104,7 @@ commands! {
     "filetree.toggle", "File tree: open / focus / close" => Action::ToggleFileTree;
     "search.project", "Find in files (whole project)…" => Action::FindInFiles(FindRequest::PROJECT);
     "search.usages", "Find usages of the word under the cursor" => Action::FindUsages;
-    "nav.definition", "Go to definition (usages when on it)" => Action::GotoDefinition;
+    "nav.definition", "Go to definition" => Action::GotoDefinition;
     "nav.peek", "Peek at the definition, without leaving the file" => Action::PeekDefinition;
     "nav.other_side", "Go to the template, or its component" => Action::GotoOtherSide;
     "terminal.new", "Terminal: new (below the focused pane)" => Action::NewTerminal { shell: None };

@@ -1,6 +1,6 @@
-//! What an empty pane shows: where one is, the few things one starts with, what one can go on
-//! with, and a tour of what there is (`tour`). Help lists it all, with the shortcuts worth
-//! learning.
+//! What an empty pane shows: what goes on here in a sentence, the few things one starts with, what
+//! one can go on with, and one thing worth knowing (`tour`). Short, to be read at a glance: Help
+//! lists it all, with the shortcuts worth learning.
 
 mod draw;
 mod logo;
@@ -23,7 +23,7 @@ use crate::base::icons::big;
 use crate::base::sizes::ROUND;
 use crate::base::theme::Theme;
 use crate::base::ui::program_icon;
-use crate::base::ui::{button, heat, icon, icon_label, key_cap, popup, tip};
+use crate::base::ui::{button, heat, icon, key_cap, popup, tip};
 use crate::panes::tour::FEATURES;
 use crate::workspace::Workspace;
 use crate::workspace::commands::keys_of;
@@ -48,18 +48,14 @@ fn folder(p: PathBuf) -> Run {
     Box::new(move |w, window, cx| w.open(&p, window, cx))
 }
 
-/// So many conversations and folders are listed.
-const GO_ON: usize = 5;
-const GO_ON_BLANK: usize = 3;
-const FOLDERS: usize = 6;
-const FOLDERS_BESIDE: usize = 3;
+/// So many conversations and folders are listed: with a folder open, and without.
+const GO_ON: (usize, usize) = (2, 1);
+const GO_ON_BLANK: (usize, usize) = (1, 3);
 
-/// How wide a pane has to be for the tour, and for it beside the rest; how wide the rest gets then,
-/// and the tour.
-const NARROW: f32 = 560.;
-const BESIDE: f32 = 860.;
-const START: f32 = 440.;
-const TOUR: f32 = 620.;
+/// How wide it gets.
+const WIDE: f32 = 680.;
+/// The picture needs so much room, or it is left out.
+const PICTURE_WIDE: f32 = 540.;
 
 /// Something to start with.
 struct Start {
@@ -89,8 +85,7 @@ struct GoOn {
 /// All of it, in the order the arrows go through it.
 struct Ways {
     first: Vec<Start>,
-    /// Each with its title.
-    lists: [(&'static str, Vec<GoOn>); 2],
+    go_on: Vec<GoOn>,
 }
 
 impl Workspace {
@@ -226,13 +221,11 @@ impl Workspace {
         ]
     }
 
-    /// What else there is, with the first sentence about it.
+    /// What else there is.
     fn more(&self, window: &Window) -> impl Iterator<Item = Start> {
-        const MORE: [&str; 10] = [
+        const MORE: [&str; 8] = [
             "NewSession",
-            "NewSpec",
             "ShowAgents",
-            "ShowResult",
             "SwitchLayout",
             "TalkToAgent",
             "AwakeAgents",
@@ -241,10 +234,7 @@ impl Workspace {
             "ChooseTheme",
         ];
         let rest = FEATURES.iter().filter(|f| MORE.contains(&f.by[0]));
-        rest.map(|f| {
-            let help = f.about.split_inclusive(". ").next().unwrap_or(f.about);
-            way(big(f.icon), f.name, help.trim(), (f.action)(), window)
-        })
+        rest.map(|f| way(big(f.icon), f.name, f.about, (f.action)(), window))
     }
 
     fn has_brain(&self) -> bool {
@@ -385,7 +375,11 @@ impl Workspace {
         let agents = agents.into_iter().map(|a| a.1);
         agents
             .chain(past)
-            .take(if here.is_some() { GO_ON } else { GO_ON_BLANK })
+            .take(if here.is_some() {
+                GO_ON.0
+            } else {
+                GO_ON_BLANK.0
+            })
             .collect()
     }
 
@@ -397,8 +391,8 @@ impl Workspace {
             .iter()
             .filter(|p| Some(*p) != self.root.as_ref());
         let most = match self.root {
-            Some(_) => FOLDERS_BESIDE,
-            None => FOLDERS,
+            Some(_) => GO_ON.1,
+            None => GO_ON_BLANK.1,
         };
         let each = others.take(most).enumerate().map(|(i, p)| GoOn {
             id: format!("folder-{i}"),
@@ -413,14 +407,15 @@ impl Workspace {
     }
 
     fn ways(&self, window: &Window, cx: &gpui::App) -> Ways {
-        let (go_on, folders) = (self.go_on(cx), self.others());
+        let (mut go_on, mut folders) = (self.go_on(cx), self.others());
+        // With no folder open, an earlier one is the likeliest way on.
+        if self.root.is_none() {
+            std::mem::swap(&mut go_on, &mut folders);
+        }
+        go_on.extend(folders);
         Ways {
             first: self.first(window),
-            // With no folder open, an earlier one is the likeliest way on.
-            lists: match self.root {
-                Some(_) => [("Go on with", go_on), ("Other folders", folders)],
-                None => [("Recent folders", folders), ("Go on with", go_on)],
-            },
+            go_on,
         }
     }
 
@@ -455,10 +450,12 @@ impl Workspace {
             (0, all.map(|s| s.run).collect())
         } else {
             let all = self.ways(window, cx);
-            let rows = all.lists.into_iter().flat_map(|l| l.1);
             let tiles = all.first.len();
             let first = all.first.into_iter().map(|s| s.run);
-            (tiles, first.chain(rows.map(|r| r.run)).collect())
+            (
+                tiles,
+                first.chain(all.go_on.into_iter().map(|r| r.run)).collect(),
+            )
         };
         let n = runs.len();
         let at = self.welcome_at.min(n - 1);

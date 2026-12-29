@@ -15,7 +15,6 @@ mod marks;
 mod panel;
 mod remote;
 
-pub use diffs::diff_of;
 pub use panel::GitList;
 
 use std::collections::{HashMap, HashSet};
@@ -579,8 +578,6 @@ impl Workspace {
         for l in logs {
             l.update(cx, |l, cx| l.reload(cx));
         }
-        self.look_at_changes(cx);
-        self.reload_point(cx);
         cx.notify();
     }
 

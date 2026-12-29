@@ -1,9 +1,7 @@
-//! What is around the panes. There are three ways, `app.layout` in the settings: only the bar on
-//! the left (`frame_menu`); also your sessions on a shelf below your work (`frame_shelf`); or with
-//! that a pane for each agent of a session, and one for what they made (`frame_agents`). All have
-//! the same bar (`rail`), panes, side panel and buttons (`chrome`).
+//! What is around the panes. There are two ways, `app.layout` in the settings: only the bar on
+//! the left (`menu`), or also your sessions on a shelf below your work (`shelf`). Both have the
+//! same bar (`rail`), panes, side panel and buttons (`chrome`).
 
-pub mod agents;
 pub mod chrome;
 pub mod menu;
 pub mod rail;
@@ -21,24 +19,20 @@ use crate::workspace::picker::Choice;
 
 impl Workspace {
     pub fn has_shelf(&self) -> bool {
-        matches!(
-            self.config.desktop.layout,
-            AppLayout::Parallel | AppLayout::Crew
-        )
+        self.config.desktop.layout == AppLayout::Parallel
     }
 
     pub fn draw_frame(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match self.config.desktop.layout {
             AppLayout::Solo => self.draw_with_menu(window, cx),
-            AppLayout::Parallel | AppLayout::Crew => self.draw_with_shelf(window, cx),
+            AppLayout::Parallel => self.draw_with_shelf(window, cx),
         }
     }
 
     /// What the frame leaves of the window to the panes is that much less.
     pub fn frame_takes(&self) -> Size<Pixels> {
         let t = self.theme.size;
-        let above = t.bar + self.above_panes();
-        size(px(t.rail), px(above + self.below_panes()))
+        size(px(t.rail), px(t.bar + self.below_panes()))
     }
 
     /// How high what is below the panes is.
@@ -47,7 +41,6 @@ impl Workspace {
         match self.config.desktop.layout {
             AppLayout::Solo => status,
             AppLayout::Parallel => status + self.shelf_height(),
-            AppLayout::Crew => status + self.shelf_height() + self.result_line(),
         }
     }
 
@@ -69,9 +62,7 @@ impl Workspace {
                     .border_t_1()
                     .border_color(self.theme.line)
                     .rounded_tl(px(CORNER))
-                    .children(self.draw_task(cx))
-                    .child(self.draw_panes(window, cx))
-                    .children(self.draw_result_line(cx)),
+                    .child(self.draw_panes(window, cx)),
             )
     }
 
@@ -90,11 +81,6 @@ impl Workspace {
         // Nothing may be left where it is not shown.
         if !self.has_shelf() {
             self.clear_shelf();
-        }
-        if self.lays_agents() {
-            self.spread_agents();
-            self.fit_result(window, cx);
-            self.look_at_changes(cx);
         }
         // The panes are measured anew; the panel and the terminals keep their size.
         self.viewport = None;
@@ -155,6 +141,5 @@ fn image(of: AppLayout) -> (&'static str, &'static str) {
     match of {
         AppLayout::Solo => ("simple", "simple-big"),
         AppLayout::Parallel => ("shelf", "shelf-big"),
-        AppLayout::Crew => ("panes", "panes-big"),
     }
 }

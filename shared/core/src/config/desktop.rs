@@ -78,27 +78,24 @@ impl<'de> Deserialize<'de> for DesktopTheme {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppLayout {
-    /// Only your work, beside the bar on the left. Until 0.13 these were `menu`, `shelf` and
-    /// `agents`, which files of that time still say.
+    /// Only your work, beside the bar on the left. Until 0.13 these were `menu` and `shelf`,
+    /// which files of that time still say.
     #[default]
     #[serde(alias = "menu")]
     Solo,
-    /// Sessions on a shelf below your work.
-    #[serde(alias = "shelf")]
+    /// Sessions on a shelf below your work. A third one, `crew` (first `agents`), was this with
+    /// other panes, until 0.16.
+    #[serde(alias = "shelf", alias = "crew", alias = "agents")]
     Parallel,
-    /// The same, and each agent of a session in a pane of its own beside what they changed.
-    #[serde(alias = "agents")]
-    Crew,
 }
 
 impl AppLayout {
-    pub const ALL: [Self; 3] = [Self::Solo, Self::Parallel, Self::Crew];
+    pub const ALL: [Self; 2] = [Self::Solo, Self::Parallel];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Solo => "Solo",
             Self::Parallel => "Parallel",
-            Self::Crew => "Crew",
         }
     }
 
@@ -106,16 +103,14 @@ impl AppLayout {
         match self {
             Self::Solo => "One project, with its files, panes and agents",
             Self::Parallel => "Several sessions at once, a card for each",
-            Self::Crew => "Several agents on one task, side by side",
         }
     }
 
-    /// The next one.
+    /// The one it is not.
     pub fn other(self) -> Self {
         match self {
             Self::Solo => Self::Parallel,
-            Self::Parallel => Self::Crew,
-            Self::Crew => Self::Solo,
+            Self::Parallel => Self::Solo,
         }
     }
 }
@@ -143,7 +138,6 @@ impl DesktopConfig {
         let value = match layout {
             AppLayout::Solo => "solo",
             AppLayout::Parallel => "parallel",
-            AppLayout::Crew => "crew",
         };
         super::edit::set(text, &["app", "mac"], "layout", value, |c| {
             c.desktop.layout = layout;
@@ -214,14 +208,10 @@ mod tests {
     #[test]
     fn the_layout_is_changed_in_place() {
         for text in [Config::template(), "", "mac:\n  zoom: 120 # big\n"] {
-            let mut new = text.to_string();
-            let mut layout = AppLayout::Solo;
-            for want in [AppLayout::Parallel, AppLayout::Crew] {
-                layout = layout.other();
-                new = DesktopConfig::with_layout(&new, layout).unwrap();
-                assert_eq!(Config::from_yaml(&new).unwrap().0.desktop.layout, want);
-            }
-            let back = DesktopConfig::with_layout(&new, layout.other()).unwrap();
+            let new = DesktopConfig::with_layout(text, AppLayout::Parallel).unwrap();
+            let read = Config::from_yaml(&new).unwrap().0.desktop.layout;
+            assert_eq!(read, AppLayout::Parallel);
+            let back = DesktopConfig::with_layout(&new, read.other()).unwrap();
             assert_eq!(
                 Config::from_yaml(&back).unwrap().0,
                 Config::from_yaml(text).unwrap().0
@@ -231,9 +221,10 @@ mod tests {
 
     #[test]
     fn the_layouts_are_still_known_by_their_old_names() {
-        let old = ["menu", "shelf", "agents"];
-        for (layout, old) in AppLayout::ALL.into_iter().zip(old) {
-            for name in [old.to_string(), layout.title().to_lowercase()] {
+        // Crew, or agents, is gone. It was Parallel with other panes.
+        let names: [&[&str]; 2] = [&["solo", "menu"], &["parallel", "shelf", "crew", "agents"]];
+        for (layout, names) in AppLayout::ALL.into_iter().zip(names) {
+            for name in names {
                 let text = format!("app:\n  layout: {name} # mine\n");
                 let read = Config::from_yaml(&text).unwrap().0.desktop.layout;
                 assert_eq!(read, layout, "{name}");

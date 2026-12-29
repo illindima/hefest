@@ -124,7 +124,7 @@ impl App {
     }
 
     /// Where it works: another worktree, while that is there, or the open folder.
-    fn agent_folder(&self, id: PaneId) -> PathBuf {
+    pub(super) fn agent_folder(&self, id: PaneId) -> PathBuf {
         let info = self.state.agents.get(&id);
         let folder = info.and_then(|a| a.folder.clone()).filter(|f| f.is_dir());
         folder.unwrap_or_else(|| self.index.root().to_path_buf())
@@ -387,7 +387,7 @@ impl App {
                 info.request = request;
                 changed = true;
             }
-            let news = track.look(info, ended);
+            let (news, wants) = (track.look(info, ended), track.wants());
             if let Some(ask) = track.due(info)
                 && let Some(p) = self.panes.get_mut(pane)
             {
@@ -407,6 +407,10 @@ impl App {
             }
             for change in news {
                 self.agent_changed(pane, change);
+                changed = true;
+            }
+            for taken in wants {
+                self.do_for_agent(pane, taken);
                 changed = true;
             }
         }

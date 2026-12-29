@@ -134,6 +134,8 @@ pub struct AgentsConfig {
     pub kiro: String,
     /// An agent is told before it changes a file that another worktree has changed, too.
     pub warn: bool,
+    /// Agents may open files, searches, sessions and other agents in Hefest's window.
+    pub control: bool,
     /// Model for Claude Code (`--model`); empty: its default.
     pub model: String,
     /// Claude Code permission mode: `default` (ask), `acceptEdits`, `plan`,
@@ -161,6 +163,7 @@ impl Default for AgentsConfig {
             codex: String::new(),
             kiro: String::new(),
             warn: true,
+            control: true,
             model: String::new(),
             permission_mode: String::new(),
             notify: true,
@@ -399,7 +402,7 @@ ui:
 
 app:                   # the app with its own window; a saved change shows at once
   theme: auto          # auto (dark or light, as the system is), or any of those above
-  layout: solo         # solo (one project) | parallel (several sessions) | crew (several agents on one task)
+  layout: solo         # solo (one project) | parallel (several sessions, a card for each)
   # percent, 70 to 200: everything, code and terminals too; cmd or ctrl with plus, minus, 0, or
   # with the wheel
   zoom: 100
@@ -441,6 +444,7 @@ agents:
   codex: ""            # OpenAI Codex CLI; empty: `codex` on PATH
   kiro: ""             # Kiro CLI; empty: `kiro-cli` on PATH
   warn: true           # tell an agent before it changes a file that another worktree changed, too
+  control: true        # agents may open files, searches, sessions and other agents in Hefest
   model: ""            # e.g. opus; empty: Claude Code's default
   permission_mode: ""  # default (ask) | acceptEdits | plan | bypassPermissions
   notify: true         # bell + desktop notification when an agent out of sight needs you
@@ -459,7 +463,7 @@ awake:                 # keeps the computer from going to sleep by itself
 
 brain:
   budget_tokens: 1500  # tokens of notes at most when copying the relevant notes
-  mcp: true            # give Claude Code agents the brain's tools (`hefest mcp`)
+  mcp: true            # give Claude Code, Copilot and Codex the brain's tools (`hefest mcp`)
 
 # Language servers check open files: errors and warnings are underlined, F8 goes to the
 # next one. Built in (used when found in the project or on PATH): TypeScript, Angular,

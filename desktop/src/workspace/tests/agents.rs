@@ -228,204 +228,14 @@ fn agents_that_cannot_start_leave_the_panes_as_they_were(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn each_agent_has_a_pane_and_their_result_one_too(cx: &mut TestAppContext) {
-    use hefest_core::config::desktop::AppLayout;
-    let (view, mut cx) = four_tabs("team", cx);
-    let cx = &mut cx;
-    cx.simulate_resize(gpui::size(px(2600.), px(1400.)));
-    with_menu(&view, cx);
-    view.update(cx, |w, _| w.be_in(&std::env::temp_dir()));
-    let of =
-        |item: &Item, cx: &VisualTestContext| view.read_with(cx, |w, _| w.pane_of(item).unwrap());
-    // Together in one pane, as they are in the other layouts.
-    let first = agent(AgentStatus::Working, &view, cx);
-    let second = agent(AgentStatus::Done, &view, cx);
-    assert_eq!(of(&first, cx), of(&second, cx));
-    view.update_in(cx, |w, window, cx| {
-        w.set_layout(AppLayout::Crew, window, cx)
-    });
-    cx.run_until_parked();
-    assert_ne!(of(&first, cx), of(&second, cx));
-    assert!(cx.debug_bounds("task").is_some());
-    // Beside them is what they made. The keyboard stays where it was.
-    let shown = |cx: &VisualTestContext| view.read_with(cx, |w, _| w.result_shown());
-    assert!(shown(cx) && cx.debug_bounds("result-line").is_none());
-    view.read_with(cx, |w, _| {
-        assert!(!matches!(w.current(), Some(Item::Result(_))));
-        assert_eq!(w.items().count(), 7);
-    });
-    // However many there are, it stays.
-    let add = |cx: &mut VisualTestContext| {
-        let item = agent(AgentStatus::Working, &view, cx);
-        view.update_in(cx, |w, window, cx| w.fit_result(window, cx));
-        cx.run_until_parked();
-        item
-    };
-    let third = add(cx);
-    assert!(shown(cx));
-    let fourth = add(cx);
-    assert!(shown(cx) && cx.debug_bounds("result-line").is_none());
-    let mut all = [&first, &second, &third, &fourth].map(|i| of(i, cx).0);
-    all.sort_unstable();
-    assert!(all.windows(2).all(|p| p[0] != p[1]), "{all:?}");
-    let fifth = add(cx);
-    assert!(shown(cx));
-    // Not in a window where nobody else fits either.
-    cx.simulate_resize(gpui::size(px(1000.), px(600.)));
-    let sixth = add(cx);
-    assert!(shown(cx));
-    view.update_in(cx, |w, window, cx| w.remove(&sixth, window, cx));
-    cx.simulate_resize(gpui::size(px(2600.), px(1400.)));
-    // Nor behind an agent when there are fewer panes than that.
-    view.update_in(cx, |w, window, cx| {
-        w.arrange(hefest_core::Arrange::Grid, 4, window, cx);
-        assert_eq!(w.main_panes(), 4);
-    });
-    cx.run_until_parked();
-    assert!(shown(cx));
-    // Closed by hand it stays closed, and is a line.
-    view.update_in(cx, |w, window, cx| {
-        let result = Item::Result(w.together.view.clone().unwrap());
-        w.close_items(vec![result], window, cx);
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("result-line").is_some());
-    for item in [fifth, fourth, third] {
-        view.update_in(cx, |w, window, cx| w.remove(&item, window, cx));
-        cx.run_until_parked();
-    }
-    assert!(!shown(cx));
-    press("show-result", cx);
-    assert!(shown(cx));
-    // Without a wish it is there, too.
-    view.update_in(cx, |w, window, cx| {
-        w.together.wish = None;
-        w.fit_result(window, cx);
-    });
-    cx.run_until_parked();
-    let more = [add(cx), add(cx)];
-    assert!(shown(cx));
-    for item in more {
-        view.update_in(cx, |w, window, cx| w.remove(&item, window, cx));
-        cx.run_until_parked();
-    }
-    assert!(shown(cx));
-    // The other layouts keep everything.
-    with_menu(&view, cx);
-    assert!(cx.debug_bounds("task").is_none());
-    view.read_with(cx, |w, _| assert_eq!(w.items().count(), 7));
-}
-
-#[gpui::test]
-fn the_result_says_who_changed_what_and_which_tests_count(cx: &mut TestAppContext) {
-    use crate::views::result::ResultEvent;
-    use hefest_agents::together::{Verdict, Went};
-    use hefest_core::config::desktop::AppLayout;
-    use serde_json::json;
-    let dir = tempfile::tempdir().unwrap();
-    let [web, ..] = repos(dir.path());
-    let view = opened(dir.path(), &web, cx);
-    let cx = &mut window(cx);
-    cx.simulate_resize(gpui::size(px(1800.), px(1000.)));
-    view.update_in(cx, |w, window, cx| {
-        w.set_layout(AppLayout::Crew, window, cx)
-    });
-    for _ in 0..2 {
-        agent(AgentStatus::Working, &view, cx);
-    }
-    let [one, two] = ["one", "two"].map(|n| dir.path().join(n));
-    view.update_in(cx, |w, window, cx| {
-        // Its tests have no window that could show a notification.
-        w.config.agents.notify = false;
-        w.agents.pretend_reports(0, one.clone());
-        w.agents.pretend_reports(1, two.clone());
-        w.fit_result(window, cx);
-    });
-    std::fs::write(web.join("a.rs"), "fn other() {}\n").unwrap();
-    // Nobody watches the folder in a test.
-    view.update(cx, |w, cx| w.refresh_git(cx));
-    let ask = |text: &str| json!({"hook_event_name": "UserPromptSubmit", "prompt": text, "at": 1});
-    let edit = |path: &Path, at: u64| json!({"hook_event_name": "PostToolUse", "edits": [[path, 1, 1]], "at": at});
-    let tests =
-        |state: &str, at: u64| json!({"hook_event_name": "HefestTests", "state": state, "at": at});
-    let stop = |text: &str| json!({"hook_event_name": "Stop", "answer": text, "at": 9});
-    report(
-        &one,
-        &[ask("Mend it"), edit(&web.join("a.rs"), 2), tests("run", 3)],
-    );
-    report(
-        &two,
-        &[
-            ask("Review it"),
-            stop("## Review\n\nOne test is **missing**, see [cart](a.rs:1).\n\n- `a.rs` is right"),
-        ],
-    );
-    let look = |cx: &mut VisualTestContext| {
-        view.update_in(cx, |w, window, cx| w.look_at_agents(window, cx));
-        cx.run_until_parked();
-        view.read_with(cx, |w, _| w.together.facts.clone())
-    };
-    look(cx);
-    wait_for(&view, "what git says", cx, &|w, _| {
-        !w.together.facts.reported
-    });
-    let facts = look(cx);
-    assert_eq!((facts.agents, facts.at_work), (2, 1));
-    let asked: Vec<_> = facts.asked.iter().map(|a| a.text.as_str()).collect();
-    assert_eq!(asked, ["Mend it", "Review it"]);
-    let by = |path: &str| {
-        let file = facts.files.iter().find(|f| f.path == path).unwrap();
-        file.by.iter().map(|n| n.id).collect::<Vec<_>>()
-    };
-    // `new.rs` was there before, and nobody says it is theirs.
-    assert_eq!((by("a.rs"), by("new.rs")), (vec![0], vec![]));
-    assert_eq!(view.read_with(cx, |w, _| w.author_of("a.rs")), Some(0));
-    let [remark] = &facts.remarks[..] else {
-        panic!("{}", facts.remarks.len())
-    };
-    assert_eq!((remark.by.id, remark.sent), (1, false));
-    let went = |v: Verdict| match v {
-        Verdict::Is(t) => Some(t.went),
-        _ => None,
-    };
-    assert_eq!(went(facts.verdict), Some(Went::Running));
-    report(&one, &[tests("passed", 5)]);
-    assert_eq!(went(look(cx).verdict), Some(Went::Passed));
-    // The other one changes something: what passed is not what is there now.
-    report(&two, &[edit(&web.join("b.rs"), 6)]);
-    let facts = look(cx);
-    // Its answer stays, though it changed something itself.
-    assert!(facts.verdict == Verdict::Old && facts.remarks.len() == 1);
-    for what in [
-        "result-accept",
-        "result-files",
-        "result-file-0",
-        "result-choose",
-    ] {
-        assert!(cx.debug_bounds(what).is_some(), "{what}");
-    }
-    // To all, and none of them is pressed return for that may ask something.
-    view.update(cx, |w, cx| w.tell_all("Go on", cx));
-    press("result-files", cx);
-    view.read_with(cx, |w, _| {
-        assert!(w.side_shown() && w.section == crate::frame::side::Section::Files);
-    });
-    // The answer is laid out, and a link in it leads to the file.
-    let result = view.read_with(cx, |w, _| w.together.view.clone().unwrap());
-    assert_eq!(result.read_with(cx, |r, _| r.laid_out()), 3);
-    result.update(cx, |_, cx| cx.emit(ResultEvent::Link("a.rs:1".into())));
-    cx.run_until_parked();
-    let front = view.read_with(cx, |w, cx| w.file_in_front(cx));
-    assert_eq!(front, Some(web.join("a.rs")));
-}
-
-#[gpui::test]
 fn the_shelf_s_hints_are_never_cut_off(cx: &mut TestAppContext) {
     use hefest_core::config::desktop::AppLayout;
     let (view, mut cx) = four_tabs("hints", cx);
     let cx = &mut cx;
-    for to in [AppLayout::Parallel, AppLayout::Crew] {
-        view.update_in(cx, |w, window, cx| w.set_layout(to, window, cx));
+    view.update_in(cx, |w, window, cx| {
+        w.set_layout(AppLayout::Parallel, window, cx)
+    });
+    {
         for wide in [700., 900., 1000., 1080., 1200., 1440., 2400.] {
             cx.simulate_resize(gpui::size(px(wide), px(744.)));
             cx.run_until_parked();
@@ -549,47 +359,24 @@ fn a_comment_can_be_written_and_dropped(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_search_and_files_open_beside_the_result(cx: &mut TestAppContext) {
-    use hefest_core::config::desktop::AppLayout;
+fn a_comment_is_for_the_agent_that_changed_the_file(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let [web, ..] = repos(dir.path());
     let view = opened(dir.path(), &web, cx);
     let cx = &mut window(cx);
-    cx.simulate_resize(gpui::size(px(2600.), px(1400.)));
-    view.update_in(cx, |w, window, cx| {
-        w.set_layout(AppLayout::Crew, window, cx)
-    });
-    for _ in 0..4 {
+    view.update(cx, |w, _| w.config.agents.notify = false);
+    for (id, file) in ["a.rs", "b.rs"].into_iter().enumerate() {
         agent(AgentStatus::Working, &view, cx);
-        view.update_in(cx, |w, window, cx| w.fit_result(window, cx));
-        cx.run_until_parked();
+        let events = dir.path().join(format!("events-{id}"));
+        let edits = serde_json::json!([[web.join(file), 1, 1]]);
+        let event = serde_json::json!({"hook_event_name": "PostToolUse", "edits": edits, "at": 1});
+        report(&events, &[event]);
+        view.update(cx, |w, _| w.agents.pretend_reports(id as u64, events));
     }
-    let at = view.read_with(cx, |w, _| (w.result_pane(), w.main_panes()));
-    press("rail-search", cx);
     view.update_in(cx, |w, window, cx| {
-        assert!(matches!(w.current(), Some(Item::Search(_))) && w.result_shown());
-        assert_eq!((w.result_pane(), w.main_panes()), (at.0, at.1 + 1));
-        // A file goes there, too, also from the result itself.
-        let search = w.pane_of(&w.current().cloned().unwrap());
-        w.focus_pane(at.0.unwrap(), window, cx);
-        w.open_file(&web.join("a.rs"), window, cx);
-        assert_eq!(Some(w.focused), search);
-        assert_eq!(w.main_panes(), at.1 + 1);
-        // With them their pane goes.
-        let items = w.groups[&w.focused].items.clone();
-        assert_eq!(items.len(), 2);
-        for item in &items {
-            w.remove(item, window, cx);
-        }
-        assert_eq!(w.main_panes(), at.1);
-    });
-    // Too small to be shared, it has them as tabs.
-    cx.simulate_resize(gpui::size(px(1300.), px(800.)));
-    cx.run_until_parked();
-    press("rail-search", cx);
-    view.read_with(cx, |w, _| {
-        assert_eq!((Some(w.focused), w.main_panes()), at);
-        assert_eq!(w.groups[&w.focused].items.len(), 2);
+        w.look_at_agents(window, cx);
+        let who = ["a.rs", "b.rs", "c.rs"].map(|file| w.author_of(file));
+        assert_eq!(who, [Some(0), Some(1), None]);
     });
 }
 

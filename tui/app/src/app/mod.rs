@@ -25,6 +25,7 @@ pub(crate) mod agent;
 mod assist;
 mod awake;
 pub(crate) mod brain;
+mod control;
 mod effects;
 mod events;
 mod files;

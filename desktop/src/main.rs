@@ -151,11 +151,16 @@ fn ask_and_end(end: End, cx: &mut App) {
     }
 }
 
-/// Runs as an agent's hook or as the brain's MCP server, both started by agents, keeps an
+/// Runs as an agent's hook or as the MCP server of the brain or the window, started by agents, keeps an
 /// agent running, reads a file for a preview, or deletes what is left after uninstalling.
 fn serve(what: &str) {
     match what {
         "hook" => std::process::exit(hefest_agents::hooks::main()),
+        "do" => {
+            let words = std::env::args_os().skip(2);
+            let words: Vec<String> = words.map(|w| w.to_string_lossy().into_owned()).collect();
+            std::process::exit(hefest_agents::control::main(&words));
+        }
         hefest_update::uninstall::WORD => hefest_update::uninstall::main(),
         "look" => {
             if let Some(kind) = std::env::args().nth(2) {
@@ -188,7 +193,7 @@ fn serve(what: &str) {
 
 fn main() {
     let started = Instant::now();
-    if let Some(what @ ("hook" | "keep" | "look" | "mcp" | hefest_update::uninstall::WORD)) =
+    if let Some(what @ ("hook" | "do" | "keep" | "look" | "mcp" | hefest_update::uninstall::WORD)) =
         std::env::args().nth(1).as_deref()
     {
         serve(what);
@@ -239,6 +244,7 @@ fn main() {
         mark("the app runs");
         actions::bind(cx);
         cx.on_action(quit);
+        agents::control::watch_keys(cx);
         cx.on_action(|_: &NewWindow, cx| open_window(None, cx));
         // With no window open, there is nobody else to handle this one.
         cx.on_action(|_: &OpenFolder, cx| open_window(None, cx));

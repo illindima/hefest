@@ -459,7 +459,7 @@ fn a_click_on_the_frame_leaves_the_keyboard_where_it_was(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn the_tour_shows_one_thing_after_the_other_and_ticks_off_what_is_used(cx: &mut TestAppContext) {
+fn the_welcome_screen_shows_one_thing_at_a_time(cx: &mut TestAppContext) {
     use crate::panes::tour::FEATURES;
     let (view, mut cx) = four_tabs("tour", cx);
     let cx = &mut cx;
@@ -482,13 +482,6 @@ fn the_tour_shows_one_thing_after_the_other_and_ticks_off_what_is_used(cx: &mut 
             let shown = cx.debug_bounds("tour-go").is_some();
             assert!(shown, "{name}, {width} wide: {:?}", cx.debug_bounds("tour"));
         }
-        // The last row has a gap, and its names are as wide as those above.
-        let wide = |id, cx: &mut VisualTestContext| cx.debug_bounds(id).unwrap().size.width;
-        let (last, above) = (wide("tour-14", cx), wide("tour-12", cx));
-        assert!(
-            (last - above).abs() < px(1.),
-            "{last} and {above}, {width} wide"
-        );
     }
     let has = |action: &str, cx: &VisualTestContext| {
         let f = FEATURES.iter().find(|f| f.by.contains(&action)).unwrap();
@@ -497,6 +490,15 @@ fn the_tour_shows_one_thing_after_the_other_and_ticks_off_what_is_used(cx: &mut 
     assert!(!has("ShowGit", cx));
     cx.dispatch_action(ShowGit);
     assert!(has("ShowGit", cx) && !has("AddFolder", cx));
+    // In a low pane the picture gives way: all else is still seen without scrolling.
+    cx.simulate_resize(gpui::size(px(4600.), px(600.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tour").is_none());
+    let glance = cx.debug_bounds("glance").unwrap();
+    let last = cx.debug_bounds("first-0").unwrap();
+    assert!(glance.top() > px(0.) && last.bottom() < px(600.));
+    cx.simulate_resize(gpui::size(px(4600.), px(1000.)));
+    cx.run_until_parked();
     press("hide-tour", cx);
     assert!(cx.debug_bounds("tour").is_none());
     press("show-tour", cx);

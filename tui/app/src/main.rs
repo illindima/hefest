@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use crossterm::event::EventStream;
+use hefest_agents::control;
 use hefest_core::config::Config;
 use hefest_core::plugin::Plugins;
 use hefest_sys::terminal::TerminalOptions;
@@ -73,6 +74,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
             // The agent waits for this, and reads what is printed: no logging setup.
             std::process::exit(hefest_agents::hooks::main());
         }
+        Mode::Do(words) => std::process::exit(control::main(&words)),
         Mode::Look(kind) => {
             hefest_preview::main(&kind);
             return Ok(());

@@ -1,22 +1,28 @@
 //! Going to definitions, and back.
 //!
-//! A running language server is asked first (`lsp.rs`). Without one, or when it knows nothing,
-//! `hefest-nav` looks for the definition in the files. One is gone to; several are shown under
-//! the name (`peek.rs`).
+//! Running language servers (`lsp.rs`) and the files (`hefest-nav`) are asked at the same time: a
+//! server knows more, but nobody waits for one that is busy starting. One definition is gone to;
+//! several are shown under the name (`peek.rs`). A search never opens by itself.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use gpui::{Context, Window};
 use hefest_core::model::find::Hit;
 use hefest_editor::Lang;
 use hefest_nav::{Definition, Question};
 
+use crate::base::actions::FindUsages;
 use crate::workspace::Workspace;
+use crate::workspace::commands::keys_of;
 
 const DEPTH: usize = 100;
+
+/// After this long, it is said what one waits for.
+const LOOKING: Duration = Duration::from_millis(500);
 
 /// A file, and a 0-based line and column in it.
 pub type Place = (PathBuf, usize, usize);
@@ -29,6 +35,21 @@ pub struct Nav {
     cancel: Arc<AtomicBool>,
     /// The definition is only to be shown, not gone to.
     peek: bool,
+    waiting: Option<Waiting>,
+}
+
+/// A name being looked up.
+struct Waiting {
+    word: String,
+    here: Place,
+    /// How many servers are still thinking.
+    servers: usize,
+    /// What the files say, once they were read.
+    found: Option<Vec<(PathBuf, Hit)>>,
+}
+
+fn looking_for(word: &str) -> String {
+    format!("Looking for {word}…")
 }
 
 impl Workspace {
@@ -98,14 +119,17 @@ impl Workspace {
         };
         self.stop_lookup();
         self.nav.peek = peek;
-        if !self.ask_definition(&word, &here, cx) {
-            self.search_definition(word, here, cx);
-        }
+        let servers = self.ask_definition(&here, cx);
+        self.search_definition(word, here, servers, cx);
     }
 
     fn stop_lookup(&mut self) {
         self.nav.cancel.store(true, Ordering::Relaxed);
         self.nav.generation += 1;
+        if let Some(w) = self.nav.waiting.take() {
+            let said = looking_for(&w.word);
+            self.unsay(&said);
+        }
     }
 
     /// From a template to its component, or from the component to its template.
@@ -115,7 +139,7 @@ impl Workspace {
         };
         self.stop_lookup();
         self.nav.peek = false;
-        self.look_up(String::new(), here, hefest_nav::other_side, cx);
+        self.look_up(String::new(), here, 0, hefest_nav::other_side, cx);
     }
 
     /// The number of the lookup under way; answers to earlier ones come too late.
@@ -123,20 +147,93 @@ impl Workspace {
         self.nav.generation
     }
 
-    /// Looks for a definition in the text of the files, without a language server.
-    pub fn search_definition(&mut self, word: String, here: Place, cx: &mut Context<Self>) {
-        self.look_up(word, here, hefest_nav::definitions, cx);
+    /// Looks for a definition in the text of the files, while so many `servers` think about it.
+    pub fn search_definition(
+        &mut self,
+        word: String,
+        here: Place,
+        servers: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if servers > 0 {
+            let said = looking_for(&word);
+            self.after(LOOKING, move |this, _, cx| this.say(said, cx), cx);
+        }
+        self.look_up(word, here, servers, hefest_nav::definitions, cx);
+    }
+
+    /// Does something later, if the same name is still being looked up.
+    fn after(
+        &self,
+        time: Duration,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (window, lookup) = (self.window, self.nav.generation);
+        let timer = cx.background_executor().timer(time);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if this.nav.generation == lookup && this.nav.waiting.is_some() {
+                        then(this, window, cx);
+                    }
+                })
+            });
+        })
+        .detach();
+    }
+
+    /// A server knows where it is: what the files say is not needed. What was asked, if it is
+    /// still wanted.
+    pub fn server_knows(&mut self, lookup: u64) -> Option<(String, Place)> {
+        if lookup != self.nav.generation {
+            return None;
+        }
+        let w = self.nav.waiting.as_ref()?;
+        let asked = (w.word.clone(), w.here.clone());
+        self.stop_lookup();
+        Some(asked)
+    }
+
+    /// A server does not know, or takes too long.
+    pub fn server_gave_up(&mut self, lookup: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if lookup != self.nav.generation {
+            return;
+        }
+        let Some(w) = &mut self.nav.waiting else {
+            return;
+        };
+        w.servers = w.servers.saturating_sub(1);
+        if w.servers == 0 && w.found.is_some() {
+            self.go_by_files(window, cx);
+        }
+    }
+
+    fn go_by_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(w) = self.nav.waiting.take() else {
+            return;
+        };
+        let said = looking_for(&w.word);
+        self.unsay(&said);
+        self.on_definitions(w.word, w.here, w.found.unwrap_or_default(), window, cx);
     }
 
     fn look_up(
         &mut self,
         word: String,
         here: Place,
+        servers: usize,
         how: fn(&Question, &AtomicBool) -> Vec<Definition>,
         cx: &mut Context<Self>,
     ) {
         self.nav.cancel = Arc::default();
-        self.nav.generation += 1;
+        self.nav.waiting = Some(Waiting {
+            word: word.clone(),
+            here: here.clone(),
+            servers,
+            found: None,
+        });
         let (generation, cancel) = (self.nav.generation, self.nav.cancel.clone());
         // Text as edited wins over the file on disk.
         let open: HashMap<PathBuf, String> = self
@@ -153,14 +250,23 @@ impl Workspace {
             here: here.0.clone(),
             line: here.1,
             col: here.2,
-            word: word.clone(),
+            word,
         };
         self.job(
             move || how(&question, &cancel),
             move |this, found, window, cx| {
-                if this.nav.generation == generation {
-                    let found = found.into_iter().map(|d| (d.path, d.hit)).collect();
-                    this.on_definitions(word, here, found, window, cx);
+                if this.nav.generation != generation {
+                    return;
+                }
+                let Some(w) = &mut this.nav.waiting else {
+                    return;
+                };
+                let patience = hefest_nav::patience(&found, w.servers);
+                w.found = Some(found.into_iter().map(|d| (d.path, d.hit)).collect());
+                match patience {
+                    Some(Duration::ZERO) => this.go_by_files(window, cx),
+                    Some(time) => this.after(time, Self::go_by_files, cx),
+                    None => {}
                 }
             },
             cx,
@@ -185,9 +291,12 @@ impl Workspace {
             let name = h.col..=h.col + word.chars().count();
             *p == here.0 && h.line == here.1 + 1 && name.contains(&here.2)
         });
+        let uses = || match keys_of(&FindUsages, window) {
+            keys if keys.is_empty() => String::new(),
+            keys => format!(" {keys} shows its uses."),
+        };
         if on_it && !self.nav.peek {
-            // Already there: show where it is used.
-            self.usages_of(word, window, cx);
+            self.say(format!("This is where {word} is defined.{}", uses()), cx);
             return;
         }
         found.sort_by_key(|(p, h)| (*p != here.0, h.rel.clone(), h.line));
@@ -201,11 +310,12 @@ impl Workspace {
                 self.say(format!("Nothing here defines {word}"), cx);
             }
             [] => {
-                self.say(
-                    format!("No definition of {word} here. These are its uses."),
-                    cx,
-                );
-                self.usages_of(word, window, cx);
+                let why = match self.lsp.starts(&here.0) {
+                    true => " The language server is still starting: try again in a moment.",
+                    false => "",
+                };
+                let text = format!("No definition of {word} found.{why}{}", uses());
+                self.say(text, cx);
             }
             [(path, h)] if !self.nav.peek => {
                 self.push_nav(cx);

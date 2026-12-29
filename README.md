@@ -40,20 +40,14 @@ The agents are the real programs, each in its own terminal with its full interfa
 starts them, watches how they are doing, and shows it. Close Hefest and they work on; open it again and
 everything is where you left it.
 
-## Three ways to work
+## Two ways to work
 
-Switch between them at any time, from the title bar. Nothing closes, and every feature is in all three.
+Switch between them at any time, from the title bar. Nothing closes, and every feature is in both.
 
 | Mode | For | What you see |
 |---|---|---|
 | **Solo** | you and an agent | your files, the editor and an agent, side by side |
 | **Parallel** | several tasks at once | one session in front, and a card for each of the others (the picture above) |
-| **Crew** | several agents on one task | a pane for each agent, and beside them what they made together |
-
-**Crew** answers "what did they do?" in one place: what you asked each one, what it answered, which agent changed
-which file, and whether the tests pass.
-
-![Crew mode: three agents on one task, each in its own pane, one of them asking whether it may run the tests. On the right is their result: what was asked, the answers, and the changes](docs/images/app-crew.png)
 
 **Solo** is the quiet one:
 
@@ -69,6 +63,14 @@ What cannot be shown in full can only be allowed in the agent's own terminal.
 
 ![Two agents side by side. One is done, the other asks whether it may run the tests, with the buttons Allow once and Deny](docs/images/app.png)
 
+### Ask for it in words
+
+Claude Code, Copilot and Codex can use Hefest themselves. "Open the file where we retry payments", "show me what you
+changed", "start a session for guest orders and let Copilot do it": the agent does it in your window, beside what you are
+doing. A task for another agent waits in its prompt until you send it. [More](docs/GUIDE.md#agents-that-use-hefest)
+
+![An agent was asked to show the receipt and have it tested. It opened the file at that function, and started a second agent whose task waits to be sent](docs/images/app-ask.png)
+
 ### Check their work
 
 Old and new side by side, with the changed words marked. Comment on a line and it goes to the agent that wrote it.
@@ -80,17 +82,9 @@ times.
 
 ![A change in the app: the old file beside the new one, with the changed words marked](docs/images/app-diff.png)
 
-### Agree on it first
-
-For bigger things, ask for a **spec**. An agent reads your code and writes one page about what will work when it is
-done, with its questions on it. You answer with a click, comment where you disagree, and press **Build it**. Afterwards the
-same page shows which points a test proves and which not.
-
-![Two specs with their agents. One is built: two of its points are proven by tests, one has no test, and one fails](docs/images/app-spec.png)
-
 ### Work on several repositories
 
-Open the web app and its API together. The file tree, search and the agents' result cover all of them, while every repository
+Open the web app and its API together. The file tree and search cover all of them, while every repository
 keeps its own branch, changes and commit message. A new session asks which of them it is about.
 
 ![Two repositories in one window: the changes of each on the left, and one search through both on the right](docs/images/app-repos.png)
@@ -114,8 +108,8 @@ one: the task is put into its prompt, for you to read before you send it.
 - **An editor that knows your code:** completion, errors as you type, go to definition, and running and testing
   projects, for the language servers you have. [More](docs/GUIDE.md#errors-and-warnings)
 - **Search** in all files as you type, in a popup or in a pane of its own. [More](docs/GUIDE.md#search)
-- **A memory for your agents:** decisions, conventions and gotchas as Markdown notes that Claude Code looks up before a
-  task and adds to after it. [More](docs/GUIDE.md#second-brain)
+- **A memory for your agents:** decisions, conventions and gotchas as Markdown notes that Claude Code, Copilot and Codex
+  look up before a task and add to after it. [More](docs/GUIDE.md#second-brain)
 - **Talking instead of typing:** dictate a prompt, or have a spoken conversation with Claude Code.
   [More](docs/GUIDE.md#talking-to-them)
 - **A computer that stays awake** while an agent works. [More](docs/GUIDE.md#staying-awake)

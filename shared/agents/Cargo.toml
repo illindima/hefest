@@ -13,12 +13,12 @@ hefest-diff.workspace = true
 hefest-git.workspace = true
 hefest-term.workspace = true
 hefest-brain.workspace = true
+dunce.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-dunce.workspace = true
 tempfile.workspace = true
 
 [lints]

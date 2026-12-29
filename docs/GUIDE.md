@@ -92,9 +92,10 @@ hefest                      # the current folder, on the welcome screen
 hefest web api              # two folders together, each with its own git
 ```
 
-The welcome screen is a dashboard: pick a row with the arrows (or click it) and press
-`enter`. It shows the folder's branch and changes, its agents, and ticks off the first
-steps. The first five minutes:
+The welcome screen says in a sentence what goes on in the folder: its branch, its changes, and
+the agents that work or wait for you. Below it are the few things one starts with, what one can go
+on with, and one thing worth a try here. Pick a row with the arrows (or click it) and press
+`enter`. The first five minutes:
 
 1. **`ctrl+] a`** starts Claude Code beside your code. Press `ctrl+]` and let go: a box
    lists every key that can follow, so there is nothing to memorize.
@@ -102,9 +103,9 @@ steps. The first five minutes:
    Their status shows on the tabs and pane titles; `ctrl+shift+a` lists them all.
 3. **`ctrl+g`** opens source control: `enter` on a file shows what the agent changed,
    `s` stages, `c` opens the commit message (`ctrl+s` commits), `w` has an agent write it.
-4. **"Create a brain"** on the welcome screen (or in the palette, `ctrl+p`) gives this
+4. **"Create a brain"** (on the welcome screen, or in the palette, `ctrl+p`) gives this
    folder notes your agents use.
-5. **"Write a setup"** saves the tabs this folder should open with in `.hefest.yaml`.
+5. **"Write a setup"** (there, too, once there is a brain) saves the tabs this folder should open with in `.hefest.yaml`.
 
 `ctrl+p` finds any command by name, `F1` lists every key, `ctrl+q` quits.
 
@@ -133,7 +134,7 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+e` | Explorer (file tree): open, focus, close; it goes along to the file you open or switch to |
 | `ctrl+f` / `ctrl+shift+f` | Find in the file / in the project (Find in Files) |
 | `alt+F7` / `shift+F12` | Find usages of the name under the cursor |
-| `ctrl+b` / `F12` / `ctrl+click` | Go to definition (on the definition: its usages) |
+| `ctrl+b` / `F12` / `ctrl+click` | Go to definition |
 | `alt+F12` | Look at the definition without leaving the file |
 | `ctrl+F12` | From a component to its template, and back |
 | `F3` / `shift+F3` | Next / previous match of the last search in the file |
@@ -236,11 +237,13 @@ switch to it. `ui.tabs: compact` (or a window under 20 rows) gives the one-line 
 ## Code navigation
 
 - **Go to definition** (`ctrl+b`, `F12`, or `ctrl+click` a name): jumps to where the class,
-  function, method, type or constant is defined, with the cursor on its name. When several
+  function, method, type, constant, variable, parameter or property is defined, with the cursor on
+  its name. The language server and the files are asked at the same time, so nobody waits for a
+  server that is still starting. When several
   places define it, a list with a preview lets you choose (this file first). Definitions in
   the same language as the file you are in win over same-named ones in other languages.
-  Pressed on a definition, it shows the **usages** instead, as JetBrains IDEs do. If no
-  definition is found, it shows the uses of the name.
+  On a definition itself, or if there is none, it says so; it never opens a search. The uses of a
+  name have a key of their own (`shift+F12`).
 - **A look at it** (`alt+F12`, `⌥F12` in the app): the definition with the lines around it, right
   under the name in the app and in a popup in the terminal version. `enter` goes there, `esc`
   puts it away. In the app, several definitions show like this too, and holding `⌘` (`Ctrl` on
@@ -565,7 +568,7 @@ see at a glance which one is working, which is done and which is waiting for you
   On Windows, Kiro has no hooks from Hefest. Custom agents get their status from terminal
   activity: output means working, quiet after work means done, a bell means it wants you.
 - Settings under `agents:`: `claude` / `copilot` / `codex` / `kiro` (program paths), `model`,
-  `permission_mode`, `notify`, `warn`, and `custom.<name>` (`command`, `args`) for any other
+  `permission_mode`, `notify`, `warn`, `control`, and `custom.<name>` (`command`, `args`) for any other
   interactive CLI.
 
 ### Several at once
@@ -576,38 +579,33 @@ dots before its tabs: a light shows where it will land. Drag the edges between p
 click one twice to even them out. The terminal is a pane like the others: it is arranged with them, and you can put it on any side. The side panel (files,
 changes, worktrees, tasks, agents, notes) is always on the left. `⌘J` and `⌘B` hide them and bring them back. In the terminal version the palette has the same: "Pane: arrange all…".
 
-### Specs
+### Agents that use Hefest
 
-For work you want to agree on before anything is built. In the app, **New spec** (a button in the Crew mode, "Specs:
-New…" in the palette in all three) asks what it is about. An agent reads your code and writes one page: what is done when,
-what is left out, and what it has to ask you. The page opens beside its terminal.
+Ask an agent for something in Hefest, and it does it in your window: "open the file where we retry payments", "show me
+what you changed", "search for every use of the old name", "start a session for guest orders and let Copilot do it".
 
-![Two specs and their two agents: one is built, and one of its points fails; the other has a question](images/app-spec.png)
+| It can | |
+|---|---|
+| look | what is open: folders, sessions, tabs, and the agents with what each is doing |
+| open a file, or changes | at a line; the changes of one file side by side, or the list of all |
+| search | a search with its results, for you to look through |
+| begin a session | a branch and a worktree of its own, with an agent in it |
+| start another agent | under its own pane, in the same folder |
+| open a terminal, show a panel, arrange the panes, go to another session | |
 
-- **Answer** a question with a click, or with **Say it…** in your own words. The green answer is the one the agent
-  suggests, and what it takes if you say nothing.
-- **Comment:** mark words, and write or dictate. `⌥⌘M` does it for the point you chose with a click or `↑` `↓`, else for the
-  whole page. **Ask Claude now** sends one at
-  once; comments wait until you send them together. What changed since you read it has a green bar beside it.
-- **Build it** (`⌥⌘↩`, always the green button at the bottom). Each point then names the test that shows it and the files
-  it changed. A click on a point shows only the changes for it.
-- **Its tests** are commands an agent wrote, so Hefest shows them and asks before it runs them. Once allowed, the same
-  commands run again by themselves after the agent changed something; a new one is asked about again. A point without a
-  test says so, and you can tick that you saw it work.
-- **Send back** gives the agent what failed, with the output, and your comments. The button with the eye has a
-  second agent review it: what it finds stands at the point and at the line. **Accept** stages all of it and takes you to
-  the message.
+- **You keep the keyboard.** What an agent opens appears beside what you are doing. It goes to another session only if nobody
+  has typed for a second.
+- **A task is never sent for you.** For a new agent it is typed into the prompt. You read it and press return.
+- **It cannot** answer what an agent asks to be allowed, type into another agent or a terminal, trust a folder, change
+  settings, close or delete anything, commit or push. It can only show files in the folders that are open.
+- **Claude Code and Copilot** do what only shows something at once, and ask you before they start an agent or a session or
+  open a terminal. **Codex** asks as your settings for it say.
+- **Kiro, your own agents and scripts** that run in Hefest use a command: `hefest do` lists what there is, and
+  `hefest do open_file src/pay.ts line=12` does it.
+- `agents.control: false` turns all of it off. In the terminal version a session is a new pane, so there is none to go to.
 
-**Several at once:** start the next one while the first is being built. Each spec is a tab and has an agent of its own. The
-sign on its tab says how far it is: at work, a question for you, a point that fails, everything shown to work. Going to a
-spec brings its agent to the front, and going to an agent brings its spec. Answers, comments and test results stay with the
-spec they belong to, tests run one after the other, and **Accept** lists the files of that spec before it stages them.
-Before the second one begins, Hefest asks where: beside the others in the same files, or in a worktree of its own, where
-nothing the others do can break it.
-
-A spec is a Markdown file in `.hefest/specs/` and goes through git like the code. `template.md` beside them says how they are
-written: change it, and agents write yours that way. From a task, **Start an agent on it**, then **Write a spec first**. The
-terminal version shows specs as the Markdown they are.
+The tools come from an MCP server for that run only, `hefest-window`. Nothing is written into your project or into the
+agent's own settings, and there is no open port: an agent only reaches the window it is shown in.
 
 ### Talking to them
 
@@ -679,14 +677,13 @@ date:
 - **Repositories** you open join the list by themselves; **Add repository** (`+`) adds others. One
   you have not trusted is only looked at: to change it, open it and trust it first.
 
-In the app's Parallel and Crew modes each worktree can be a session: a card below your work, and a click switches the
+In the app's Parallel mode each worktree can be a session: a card below your work, and a click switches the
 window to its files, panes, terminals and agents while the others go on. **New session** (`⌥⌘K`) asks what
 it is for and makes the worktree, or one in each of [several repositories](#several-folders-at-once). In Solo
 mode a worktree opens in a window of its own.
 
-Several agents can also work on one task in one worktree. The app's **Crew** mode is made for that: each has its
-terminal in a pane of its own, and beside them is their result, with what you asked, the tests, and which agent
-changed which file ([more](../desktop/README.md#the-window)).
+Several agents can also work on one task in one worktree. In the app, **Arrange** (`⌥⌘P`) starts up to six at once,
+each in a pane of its own ([more](../desktop/README.md#the-window)).
 
 The app also lists them in the side panel, beside your work. A click opens one: its last
 commit, what would conflict, and its files; a click on a file shows what changed in it. The
@@ -764,8 +761,8 @@ add to.
   to the folder's `.mcp.json` (`hefest mcp --workspace .`) and a short "Project brain"
   section to `CLAUDE.md`, so any Claude Code started there, inside Hefest or not, can use it.
   Existing files are merged, never replaced.
-- **Claude Code uses it.** Agents started in Hefest get the brain's MCP tools
-  (`brain_search`, `brain_read`, `brain_context`, `brain_capture`) and a line of
+- **Claude Code, Copilot and Codex use it.** Started in Hefest, they get the brain's MCP tools
+  (`brain_search`, `brain_get`, `brain_context`, `brain_capture`) with the
   instructions: look up relevant notes before a task, save what is worth keeping.
   Captures go to the project brain (or the global one, if the folder has none, or when
   asked to); credentials are removed.

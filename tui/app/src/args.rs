@@ -25,6 +25,8 @@ pub enum Mode {
     PrintPaths,
     /// Serve the project's brain over MCP on stdin/stdout (`hefest mcp`).
     Mcp,
+    /// Controls the window an agent runs in: the words after `hefest do`.
+    Do(Vec<String>),
     /// A Claude Code hook: report the event on stdin to Hefest (`hefest hook`).
     Hook,
     /// Keeps the agent described in this folder running, for Hefest itself (`hefest keep`).
@@ -56,6 +58,8 @@ USAGE:
     hefest [OPTIONS] [FOLDER] [MORE FOLDERS]
     hefest mcp [--workspace FOLDER]   Serve the notes (second brain) as an MCP server on
                                      stdin/stdout, for Claude Code, Copilot CLI…
+    hefest do [WHAT] [NAME=VALUE …]   For agents that run in Hefest: open a file, a search or a
+                                     session in its window. Alone, it lists what there is
     hefest hook                       Used by Claude Code hooks to report agent status
     hefest agents [stop ID|all]       List the agents that run in the background, or end them
     hefest awake [--for 2h] [--screen-off] [-- COMMAND]
@@ -116,6 +120,10 @@ impl Args {
                 "--startup-probe" => set_mode(&mut out, Mode::StartupProbe)?,
                 "mcp" if out.workspace.is_none() && out.mode == Mode::Run => {
                     set_mode(&mut out, Mode::Mcp)?;
+                }
+                "do" if out.workspace.is_none() && out.mode == Mode::Run => {
+                    let words = it.by_ref().map(|w| w.to_string_lossy().into_owned());
+                    out.mode = Mode::Do(words.collect());
                 }
                 "hook" if out.workspace.is_none() && out.mode == Mode::Run => {
                     set_mode(&mut out, Mode::Hook)?;
@@ -204,6 +212,10 @@ mod tests {
         assert_eq!(
             parse(&["awake", "--", "make", "-j"]).unwrap().mode,
             Mode::Awake(vec!["--".into(), "make".into(), "-j".into()])
+        );
+        assert_eq!(
+            parse(&["do", "search", "text=-V", "--mcp"]).unwrap().mode,
+            Mode::Do(vec!["search".into(), "text=-V".into(), "--mcp".into()])
         );
         assert_eq!(parse(&["ui"]).unwrap().mode, Mode::Ui);
         assert_eq!(

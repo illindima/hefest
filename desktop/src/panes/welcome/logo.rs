@@ -1,5 +1,9 @@
 //! The logo, in characters.
 
+use std::time::Duration;
+
+use gpui::{Animation, AnimationExt};
+
 use super::*;
 
 /// The terminal app's logo.
@@ -53,8 +57,20 @@ pub fn strokes(c: char, w: f32, h: f32) -> Vec<[f32; 4]> {
     out
 }
 
+/// How much one of the logo's rows glows, once `lit` of the fire is: the lower ones follow.
+fn glow(row: usize, lit: f32) -> f32 {
+    0.12 + 0.88 * (lit * 8. - row as f32).clamp(0., 1.) * lit.min(1.)
+}
+
+/// The logo, which takes fire from the top once it is seen. After that nothing moves.
+pub fn lit_logo(w: f32, t: Theme) -> impl IntoElement {
+    let fire = Animation::new(Duration::from_millis(800)).with_easing(gpui::ease_in_out);
+    let place = div().flex_none().h(px(12. * w));
+    place.with_animation("logo", fire, move |d, lit| d.child(logo(w, lit, t)))
+}
+
 /// The logo in cells of `w` by `2w`, on whole pixels.
-pub fn logo(w: f32, t: Theme) -> impl IntoElement {
+fn logo(w: f32, lit: f32, t: Theme) -> impl IntoElement {
     let h = w * 2.;
     canvas(
         |_, _, _| (),
@@ -62,7 +78,7 @@ pub fn logo(w: f32, t: Theme) -> impl IntoElement {
             let (left, top) = (bounds.origin.x.floor(), bounds.origin.y.floor());
             let heat = if t.dark { HEAT } else { HEAT_ON_WHITE };
             for (row, (line, color)) in LOGO.iter().zip(heat).enumerate() {
-                let color: Hsla = rgb(color).into();
+                let color = Hsla::from(rgb(color)).opacity(glow(row, lit));
                 for (column, c) in line.chars().enumerate() {
                     let at = point(left + px(column as f32 * w), top + px(row as f32 * h));
                     let mut paint = |[x, y, w, h]: [f32; 4], color| {
@@ -88,6 +104,15 @@ pub fn logo(w: f32, t: Theme) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fire_goes_down_and_all_of_it_glows_in_the_end() {
+        for row in 0..LOGO.len() {
+            assert!(glow(row, 1.) > 0.999, "{row}");
+            assert!(glow(row, 0.) < 0.2, "{row}");
+        }
+        assert!(glow(0, 0.4) > glow(5, 0.4));
+    }
 
     #[test]
     fn the_logo_is_drawn_whole() {

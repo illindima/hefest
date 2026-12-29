@@ -68,10 +68,49 @@ pub fn branch(folder: &Path) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
+/// How long the name of a branch gets that is made from what somebody wrote.
+const BRANCH: usize = 40;
+
+/// A branch for what somebody wrote: the name of one as it is, else its first words.
+pub fn branch_of(text: &str) -> String {
+    let text = text.trim();
+    let plain = |c: char| c.is_alphanumeric() || "-_/.".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_string();
+    }
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let mut out = String::new();
+    for word in words.filter(|w| !w.is_empty()) {
+        if !out.is_empty() && out.chars().count() + 1 + word.chars().count() > BRANCH {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('-');
+        }
+        out.extend(word.chars().take(BRANCH).flat_map(char::to_lowercase));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_branch_is_named_by_what_it_is_for() {
+        assert_eq!(branch_of("Discounts in the cart"), "discounts-in-the-cart");
+        assert_eq!(branch_of(" fix/login-2 "), "fix/login-2");
+        assert_eq!(branch_of("Знижки в кошику!"), "знижки-в-кошику");
+        assert_eq!(branch_of("a: b; rm -rf ~"), "a-b-rm-rf");
+        assert_eq!(branch_of("?!"), "");
+        let long = branch_of(&"many words ".repeat(20));
+        assert!(
+            long.chars().count() <= BRANCH && long.ends_with("-many"),
+            "{long}"
+        );
+        assert_eq!(branch_of(&format!("{} x", "y".repeat(90))).len(), BRANCH);
+    }
 
     #[test]
     fn the_first_request_names_the_conversation() {

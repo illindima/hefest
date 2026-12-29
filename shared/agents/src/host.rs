@@ -10,10 +10,10 @@ use hefest_term::Spawn;
 use hefest_term::keep::Open;
 
 use crate::ask::Asked;
+use crate::control::{self, Taken};
 use crate::follow::{Follow, News};
 use crate::live::Keepers;
 use crate::start::{Start, events};
-use crate::together::Did;
 use crate::{names, now};
 
 /// A terminal this quiet is drawn: what is typed arrives where it should.
@@ -267,6 +267,13 @@ impl Track {
         crate::ask::of(all, self.follow.as_ref()?.path())
     }
 
+    /// What it wants done with the window that shows it.
+    pub fn wants(&self) -> Vec<Taken> {
+        self.follow
+            .as_ref()
+            .map_or(Vec::new(), |f| control::take(f.path()))
+    }
+
     /// The files it changed, with the lines it added and removed.
     pub fn files(&self) -> &[(String, usize, usize)] {
         self.follow.as_ref().map_or(&[], |f| &f.files)
@@ -278,19 +285,9 @@ impl Track {
         all.map_or((0, ""), |a| (a.0, &a.1))
     }
 
-    /// What you asked it for last, and when.
-    pub fn request(&self) -> Option<&(String, u64)> {
-        self.follow.as_ref()?.request.as_ref()
-    }
-
     /// It has stopped, whatever its tests say.
     pub fn over(&self) -> bool {
         self.follow.as_ref().is_some_and(|f| f.over)
-    }
-
-    /// Its tests, and when it last changed something.
-    pub fn did(&self) -> Did {
-        self.follow.as_ref().map_or(Did::default(), |f| f.did)
     }
 
     /// A better name than the one it has: after its first request.

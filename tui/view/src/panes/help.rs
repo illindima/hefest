@@ -28,10 +28,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
                 &["search.usages"],
                 "Find usages of the name under the cursor",
             ),
-            (
-                &["nav.definition"],
-                "Go to definition (on it: usages); also ctrl+click",
-            ),
+            (&["nav.definition"], "Go to definition; also ctrl+click"),
             (
                 &["file.preview"],
                 "Preview Markdown or SVG, or back to its text",

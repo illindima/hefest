@@ -42,7 +42,7 @@ in `tui/view`. The program `hefest` is in `tui/app`.
 |---|---|---|---|
 | `hefest-diff` | domain | — | line and word diffs, partial apply, conflict markers |
 | `hefest-core` | domain | diff | the model, the config schema, and what plugins say about languages |
-| `hefest-editor` | domain | core, diff | documents, selections, undo tree, search, vim, line moves and comments (`lines.rs`), closing brackets (`pairs.rs`), syntax highlighting, the test at the cursor (`test_at.rs`), what a tag, an attribute or a path in a page is about (`markup.rs`), a changed file as it is read: folds, rows, colors (`review.rs`) |
+| `hefest-editor` | domain | core, diff | documents, selections, undo tree, search, vim, line moves and comments (`lines.rs`), closing brackets (`pairs.rs`), syntax highlighting, the test at the cursor (`test_at.rs`), what a tag, an attribute or a path in a page is about (`markup.rs`), where variables, parameters and members are declared, by scope (`declared.rs`), a changed file as it is read: folds, rows, colors (`review.rs`) |
 | `hefest-sys` | adapter | core | OS paths, terminal setup, capabilities, shells, process trees; the only crate with `cfg(windows)` |
 | `hefest-fs` | adapter | core | file index scan, watcher, project search |
 | `hefest-git` | adapter | core, diff, sys | a repository: status, diffs, staging, commits, branches, log, remotes; messages by an agent |
@@ -78,6 +78,7 @@ model/            what Hefest is about — plain data, serde, no behaviour beyon
   layout.rs       PaneId, PaneKind, Node (the split tree), Dir, Axis, LayoutSnapshot
   geometry.rs     Rect, and splitting it
   key.rs input.rs Key { code, mods }, mouse and paste events: Hefest's own, not crossterm's
+  glance.rs       what goes on in a folder, in a sentence, for both welcome screens
   files.rs        FileIndex: the files, sorted, relative, '/'-separated; Places: the open folders
   each.rs         Each: one value per repository, and which one is shown
   preview.rs      which files have a preview
@@ -106,7 +107,7 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | `hefest-term` | `terminal` (`Terminal::spawn`, the reader and waiter threads, the grid), `input` (keys, paste and mouse to bytes) |
 | `hefest-brain` | `store` (notes on disk, project brain setup), `brain` (the index and retrieval), `embed` (`Embedder`), `mcp` (`hefest mcp`), `secrets` (scanning captures), `clock` |
 | `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `needs` (whether a project is set up, and which problems are false until it is), `make` (build settings from Xcode, CMake and Meson, kept in `<state>/made`), `suggest` (suggestions and their documentation), `answers` (problems, places and rewrites in Hefest's own terms), `fake` (an in-process server for tests) |
-| `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `together` (several agents in one folder: who changed what, which tests count), `specs` (the files of specs, what the user said about them, and running their tests), `voice` (the voice modes the programs have themselves: which keys, and what their screens say), `chat` (a conversation made of Claude Code's dictation: what comes next, and an answer as one would say it), `watch`, `history`, `names` |
+| `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `together` (several agents in one folder: who changed what, who is changing it now), `control` (what an agent may do with the window), `voice` (the voice modes the programs have themselves: which keys, and what their screens say), `chat` (a conversation made of Claude Code's dictation: what comes next, and an answer as one would say it), `watch`, `history`, `names` |
 | `hefest-tracker` | `lib` (the trait `Tracker`: list, open, create, set, say), one module for each service, `own` (files), `http` (requests through curl), `html` (HTML to Markdown), `tokens`, `desk` (which sources there are; connecting one) |
 | `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
@@ -176,15 +177,14 @@ app/
 ```
 main.rs          the program: start, windows, quitting
 base/            colors, sizes, icons, buttons and fields, shortcuts, files; knows nothing of windows
-views/           what shows one thing: editor, diff, log, terminal, preview, Markdown, the agents'
-                 result. A view tells what happens to it as events
+views/           what shows one thing: editor, diff, log, terminal, preview, Markdown. A view tells what happens to it as events
 workspace/       the window: a session with its folder, files and terminals; several sessions in one
                  window; saving and restoring, settings, commands, the popup
 panes/           the split area and its tabs, arranging them by hand, previews, the welcome screen
                  (`welcome/`) and its tour (`tour/`)
 frame/           what is around the panes: the bar on the left, the side panel, the title bar, the
-                 shelf, and the three modes
-agents/          agents in panes, their questions, the voice, those in the background, the result, the spec
+                 shelf, and the two modes
+agents/          agents in panes, their questions, the voice, those in the background, what they do with the window
 worktrees/       every worktree of every repository: the board, the panel, making and merging
 tickets/         tasks: the panel, the page of one, the trackers
 git/             changes, commits, branches, remotes, history, marks in editors and who wrote the lines
@@ -351,7 +351,7 @@ A worked example, `ctrl+] v`:
   in untrusted folders, except `git merge-tree`, which says whether a merge would conflict and may run a
   merge program that the repository names: it is asked in trusted ones only. An agent belongs to the innermost worktree around its folder
   (`home_of`); `AgentInfo::folder` is set when that is not the folder that is open.
-- **Sessions** (`desktop/src/workspace/sessions.rs`, the app's Parallel and Crew modes): a window has a `Host` that holds
+- **Sessions** (`desktop/src/workspace/sessions.rs`, the app's Parallel mode): a window has a `Host` that holds
   one `Workspace` for each session and draws the one in front. The others are `behind`: not drawn and
   without the keyboard, but their agents, shells and git go on. A folder is open once: what asks for one that is
   open goes to its session. Which sessions belong to a window's first folder, and their names, are in
@@ -433,7 +433,7 @@ and its opposite know the folders. Names are unique, and folders inside each oth
   (`app/agent.rs`). The window version uses the same crate.
 - **Claude Code's arguments:** `--resume <id>` (a restored or restarted agent),
   `--model`, `--permission-mode`, `--settings <run dir>/hooks.json`, `--mcp-config` (the
-  brain's server) and `--append-system-prompt` (how to use the brain). The environment
+  servers of the brain and the window) and `--append-system-prompt` (how to use the brain). The environment
   names the agent's events file: `HEFEST_AGENT_EVENTS=<its folder>/events.jsonl`. Copilot gets the
   same hooks from a small plugin (`--plugin-dir`), and custom agents none.
 - **Codex** gets hooks for one run by `-c hooks.<Event>=[…]`. It runs none before the user trusted
@@ -483,28 +483,26 @@ and its opposite know the folders. Names are unique, and folders inside each oth
   restoring starts each agent again with `--resume`. A restart that exits within 10 s
   drops the conversation id so the next start is fresh.
 
-## 5e. Specs
+## 5e. What agents may do with the window
 
-One page of Markdown in `.hefest/specs`, written by an agent and read by people.
+`hefest_agents::control` has both sides.
 
-- **The form** is in `hefest_core::model::spec`: points with their `Ask:`, `Test:`, `Code:` and `Remark:` lines. What
-  cannot be read as one of these is shown as text, so nothing on the page is hidden. What agents are told is made
-  there, too.
-- **Files and tests** are in `hefest_agents::specs`. A link that leads out of the folder is not followed. What the user
-  said and has not sent is in Hefest's own data folder, never in the project.
-- **Tests are commands an agent wrote.** They run after the user saw each one in full and said yes, at most eight at a
-  time. The yes is for that text in that folder; a changed command is asked about again.
-- **A point is proven** if its test passed and nothing changed after it began, as for the tests of an agent
-  (`checks.rs` runs both).
-- **Nothing answers a question of the agent CLI itself.** While one waits, a message from the spec is not sent.
-- **Several at once.** Hefest names the file of a new spec itself (`spec::file_for`) and tells the agent, so it knows
-  whose spec it is with every agent CLI (`Specs::by`). It is kept with the session. Agents that write another spec
-  make a spec's results old only if they changed one of its files (`Workspace::around`); once all are quiet, its tests
-  run again. Tests run one at a time in a session, as two builds in one folder would wait for each other.
-- **Accepting one of several** stages what its agent changed and what its points name, after a list of it was shown.
-- In the app `views/spec.rs` draws the page and tells what was clicked; `agents/spec/` does it: `mod.rs` asks for specs
-  and finds them, `runs.rs` has the tests and what is known, `point.rs` the changes for a point and accepting. The diff
-  shows one point through `About` (its files and remarks).
+- **In the agent's process**, `hefest do --mcp` is an MCP server (`hefest-window`; the protocol is that of
+  `hefest_brain::mcp::serve`) and `hefest do <what>` the same as a command. The start options name it for one run:
+  `--mcp-config` (Claude Code), `--additional-mcp-config=@file` (Copilot), `-c mcp_servers.…` (Codex). These programs start
+  servers with little of their environment, so it is written there, too (`Start::servers`).
+- **The way to the window** is the agent's own private folder: `do/<id>.json`, and the answer in `do/<id>.answer`. The window
+  that follows the agent looks there when it reads its events, so there is no port and no other window can be reached.
+  Whoever removes the request does it. One that nobody took within five seconds is withdrawn, and old ones are dropped.
+- **`Request` is everything there is**, checked on both sides, as anybody who may write to that folder can write one. There
+  is no request that answers a question, types or presses a key, trusts, changes settings, closes, deletes, commits or pushes.
+  A task goes the way of a ticket's: typed into the new agent's prompt, never sent. A file is shown only if its real path is
+  in an open folder. There are at most `MOST` sessions and agents.
+- **Allowed without asking** are those in `HARMLESS` (`permissions.allow`, `--allow-tool`); what starts a program is asked
+  about by the agent's program.
+- **The user keeps the keyboard.** `agents/control.rs` in the app and `app/control.rs` in the terminal version do it beside
+  the pane in use and give the focus back. The app goes to another session only after a second without a key: the next one
+  could answer a question there.
 
 ## 5f. Tickets
 

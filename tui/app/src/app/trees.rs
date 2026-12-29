@@ -36,6 +36,13 @@ pub enum TreesReply {
         /// What to type for the user once it listens.
         ask: Option<String>,
     },
+    /// The same for an agent that asked for it, and waits to hear of it.
+    Begun {
+        path: PathBuf,
+        agent: String,
+        ask: Option<String>,
+        taken: hefest_agents::control::Taken,
+    },
     Done(Result<String, String>),
 }
 
@@ -212,6 +219,16 @@ impl App {
                         self.set_status(format!("Made {}", path.display()), StatusLevel::Info);
                     }
                 }
+                true
+            }
+            TreesReply::Begun {
+                path,
+                agent,
+                ask,
+                taken,
+            } => {
+                self.look_at_trees();
+                self.session_begun(path, agent, ask, taken);
                 true
             }
             TreesReply::Done(result) => {

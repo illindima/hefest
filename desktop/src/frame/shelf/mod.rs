@@ -24,7 +24,7 @@ use crate::agents::{Agent, LATER};
 use crate::base::sizes::Sizes;
 use crate::base::theme::Theme;
 use crate::base::ui::program_icon;
-use crate::base::ui::{button, divider, heat, icon, icon_button, icon_label, tip, tool_button};
+use crate::base::ui::{button, heat, icon, icon_button, icon_label, tip, tool_button};
 use crate::panes::arrange::{Dragged, What};
 use crate::panes::{Item, SHELF};
 use crate::workspace::Workspace;
@@ -229,8 +229,6 @@ impl Workspace {
     pub fn shelf_height(&self) -> f32 {
         match self.shelf.low {
             true => self.shelf_head(),
-            // Its buttons are elsewhere, and need no strip.
-            false if self.lays_agents() => self.card_height() + 2. * SPACE,
             false => self.shelf_head() + self.card_height() + SPACE,
         }
     }
@@ -243,28 +241,11 @@ impl Workspace {
             let most = all.iter().map(|c| rows(c.agents.len())).max();
             self.shelf.rows.set(most.unwrap_or(0));
         }
-        let top = self
-            .top(window, cx)
-            .child(self.project_button(cx))
-            .children(self.branch_button(cx))
-            .child(self.top_space())
-            .children(self.update_button(cx))
-            .child(self.search_button(window, cx))
-            .children(self.agents_button(cx))
-            .children(self.voice_button(cx))
-            .when(self.lays_agents(), |d| d.child(self.new_session_button(cx)))
-            .child(divider(t))
-            .children(self.run_button(cx))
-            .child(self.arrange_button(cx))
-            .child(self.terminal_button(cx))
-            .child(divider(t))
-            .child(self.mode_button(cx))
-            .child(self.awake_button(cx));
         div()
             .flex()
             .flex_col()
             .size_full()
-            .child(self.top_end(top, window))
+            .child(self.title_bar(window, cx))
             .child(self.draw_work(window, cx))
             .child(
                 div()
@@ -286,22 +267,15 @@ impl Workspace {
     fn draw_shelf(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let low = self.shelf.low;
-        let bare = self.lays_agents() && !low;
         let behind = crate::agents::others::background(cx);
         let sessions = self.sessions(cx);
         let time = now();
-        let start = low.then(|| self.start_button("shelf", cx).into_any_element());
-        let start = start.filter(|_| self.root.is_some());
         let (cards, count, hints) = {
             let cx: &Context<Self> = cx;
             let all = self.cards(&sessions, &behind, cx);
             let quiet = all.iter().all(|c| c.agents.is_empty()) && all.len() < 2;
             let count = if quiet { 2 } else { all.len().max(1) } as f32;
-            let beside = match self.lays_agents() {
-                true => self.theme.size.button,
-                false => self.new_width(),
-            };
-            let room = f32::from(window.viewport_size().width) - beside - 3. * SPACE;
+            let room = f32::from(window.viewport_size().width) - self.new_width() - 3. * SPACE;
             let least = least(t);
             let wide = (room / count - SPACE).clamp(least, MOST.max(least)).round();
             // Beside a lone card there are hints: as many as fit, and the card gives way to them.
@@ -374,7 +348,6 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
                 )
             })
-            .children(start)
             .child(
                 icon_label("past", "history", "Past conversations", t)
                     .border_color(gpui::transparent_black())
@@ -406,7 +379,6 @@ impl Workspace {
                 .h(px(self.card_height()))
                 .gap(px(SPACE))
                 .px(px(SPACE))
-                .when(bare, |d| d.mt(px(SPACE)))
                 .child(
                     div()
                         .id("cards")
@@ -420,10 +392,7 @@ impl Workspace {
                         .children(cards)
                         .when(hints > 0, |d| d.child(self.draw_how(hints))),
                 )
-                .child(match bare {
-                    true => self.draw_shelf_tools(cx),
-                    false => self.draw_new(cx).into_any_element(),
-                })
+                .child(self.draw_new(cx))
         });
         div()
             .id("shelf")
@@ -437,33 +406,8 @@ impl Workspace {
             .on_drop(cx.listener(|this, d: &Dragged, window, cx| {
                 this.drop_on_shelf(&d.what, window, cx);
             }))
-            .when(!bare, |d| d.child(head))
+            .child(head)
             .children(body)
-    }
-
-    /// What else the strip has, where there is none.
-    fn draw_shelf_tools(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap_1()
-            .child(
-                tool_button("shelf-low", "fold", t)
-                    .debug_selector(|| "shelf-low".into())
-                    .tooltip(tip("Only their names", "", t))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.shelf.low = true;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                tool_button("past", "history", t)
-                    .tooltip(tip("Past conversations", "⌥⌘R", t))
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_past(window, cx))),
-            )
-            .into_any_element()
     }
 
     /// How this works, until there is more than one.

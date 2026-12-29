@@ -15,42 +15,29 @@ Building it, its icons and its tests: [DEVELOPING.md](../docs/DEVELOPING.md#the-
 
 ## The window
 
-- **Welcome:** an empty pane shows where you are (branch, changes, agents), four ways to start, and what you can go on
-  with: agents that are there, earlier conversations and other folders. Arrows and `↩` choose, digits open a folder.
-  Beside that a **tour** shows fifteen things Hefest does, each with a small drawing, its keys and a button that does
-  it. `Space` goes on, `⇧Space` back. What you have used gets a tick. Its close button hides it for good; "Get to know
-  Hefest" brings it back.
+- **Welcome:** an empty pane says in a sentence what goes on: the branch, the changes, the agents that work or wait for
+  you. A click on those words goes there. Below are four ways to start and up to three things to go on with. Arrows and
+  `↩` choose, digits open a folder. Where there is room, one thing Hefest does is shown with a small drawing, a line
+  about it and a button that does it; it begins with what you have not used yet. `Space` goes on, `⇧Space` back. Its
+  close button hides these for good, and "Show tips" brings them back.
 - **Themes:** thirteen, eight dark and five light. "Theme…" in the View menu or the mode button lists them, and the
   window shows each one while you go through the list; `esc` leaves things as they were.
 - **Help** (`⇧⌘/`): everything there is, with what it does, and the shortcuts worth learning.
-- **Three modes**, with the same panes, panels and shortcuts. Switch with the mode button in the title bar, `⌥⌘S`, or
+- **Two modes**, with the same panes, panels and shortcuts. Switch with the mode button in the title bar, `⌥⌘S`, or
   with `app.layout` in `config.yaml`; everything open stays open.
   - **Solo** (`solo`): one project, with its files, panes and agents.
   - **Parallel** (`parallel`): several sessions at once, each a card on the shelf below your work.
-  - **Crew** (`crew`): the shelf, for several agents on one task. Each has its own terminal in a pane of its own,
-    and beside them is what they made.
-  - Up to 0.13.0 they were called Simple (`menu`), Shelf (`shelf`) and Agents (`agents`). A `config.yaml` that says so
-    still works.
+  - There was a third one, Crew (`crew`), up to 0.16.0. A `config.yaml` that still says so means Parallel. The names
+    from before 0.14.0 (`menu`, `shelf`, `agents`) work, too.
 - **Files:** the tree goes along with your work. However you open a file (a search, a command, a jump to a definition,
   its tab), its folders open and the tree scrolls to it. A folder you close after that stays closed.
-- **Agents side by side** (Crew mode): a new agent gets its pane by itself; drag, resize, zoom and close them as ever.
-  - Above them is what they work on. **Write to all** gives every agent the same words: one that is ready gets them at
-    once, one at work finds them in its prompt for you to send, and one that asks you something gets nothing.
-  - **The result** is a pane beside them: what you asked each one, whether the tests pass, which files changed and
-    which agent changed them, and the changes themselves. Tests count only if nothing changed after they began. A
-    file that a command or you changed says so: nobody knows which agent it was.
-  - Answers are shown as the Markdown they are: headings, lists, tables and code. A link to a file opens the file.
-  - What an agent has to say without changing anything, such as a review, can be given to another one. It lands in
-    that one's prompt, for you to read and send. A comment on a line goes to the agent that wrote it.
-  - **Accept** stages all of it and takes you to the message. Nothing is committed by itself.
-  - The result stays, however many agents there are, and a file or a search opens beside it if there is room. Closed, or in a narrow window, it is one line below them, and
-    "Show the result" opens it.
-    In the other modes the command "Agents: Show their result" does.
-- **Specs:** one page about what will work when it is done, written by an agent, before anything is built. "New spec" is
-  above the agents; the palette has it in every mode. You answer its questions with a click, mark words to comment on
-  them, and after it is built see at each point whether its test passes and which changes were made for it.
-  Several can go on at once, each with a tab and an agent of its own ([more](../docs/GUIDE.md#specs)).
-- **Sessions** (Parallel and Crew): several things at once in one window. Each session is a worktree, with its
+- **Agents side by side:** `⌥⌘P` starts up to six at once, each in a pane of its own; drag, resize, zoom and close
+  them as ever.
+  - A comment on a line goes to the agent that wrote it.
+- **Agents use the window themselves:** ask one to open a file, a search or its changes, to arrange the panes, or to begin a
+  session with another agent. It happens beside what you are doing, and you keep the keyboard
+  ([more](../docs/GUIDE.md#agents-that-use-hefest)).
+- **Sessions** (Parallel): several things at once in one window. Each session is a worktree, with its
   own files, tabs, panes, terminals, changes and agents. A click on its card, or `⌥⌘1` to `⌥⌘9`, switches
   the window to it; the others go on.
   - **New session** (`⌥⌘K`) asks what it is for, makes a branch and a worktree of that name, and starts an agent
@@ -132,11 +119,10 @@ There is no menu bar; `Ctrl+Shift+P` has every command.
 | `⌥⌘A`, `⌥⌘R` | Next agent that needs you, past conversations |
 | `⌥⌘W`, `⇧⌘V` | Worktrees, preview or text |
 | `⌥⌘P` | Arrange the panes, start several agents, choose the layout |
-| `⌥⌘S` | Switch mode: Solo, Parallel or Crew |
+| `⌥⌘S` | Switch mode: Solo or Parallel |
 | `⌥⌘K`, `⌥⌘1` to `⌥⌘9` | New session, go to a session |
 | `⌥⌘V`, `⌥⌘B` | Dictate to an agent, a voice chat with it |
 | `⌘L`, `⌥⌘L` | Send the selection to an agent, comment on it |
-| `⌥⌘M`, `⌥⌘↩` | In a spec: comment on the chosen point or the page, go on (build, send, run its tests) |
 | `⌥⌘N` | New brain note |
 | `⌘J`, `⌘T` | Show the terminal, open another |
 | `⌘\`, `⇧⌘\`, `⇧⌘↩` | Split right, split down, zoom a pane |
@@ -161,7 +147,7 @@ change shows at once, and a mistake in the file changes nothing until it is fixe
 app:
   theme: auto          # auto (follows the system) | dark | forge | contrast | nord | tokyo_night | catppuccin |
                        # gruvbox | rose_pine | light | paper | catppuccin_latte | gruvbox_light | rose_pine_dawn
-  layout: solo         # solo (one project) | parallel (several sessions) | crew (several agents on one task)
+  layout: solo         # solo (one project) | parallel (several sessions, a card for each)
   zoom: 100            # percent, 70 to 200: all text and rows
   text_size: 14        # menus, tabs, panels
   explorer_size: 14    # the file explorer
@@ -190,9 +176,10 @@ the end. It comes back when you open the file again, as an edit you can undo.
 ## Copilot
 
 Copilot starts with a small plugin (`--plugin-dir`) that reports what it is doing, the lines it
-changed and which conversation to continue. A Copilot too old for it is started without, and
-Hefest then goes by what its terminal shows. The plugin is written from Copilot's documentation
-and has been tried with a stand-in, not yet with the real program.
+changed and which conversation to continue. It also gets the tools of the brain and of the window for that
+run (`--additional-mcp-config`). A Copilot too old for these is started without, and
+Hefest then goes by what its terminal shows. Both are written from Copilot's documentation
+and have been tried with a stand-in, not yet with the real program.
 
 ## What is missing
 

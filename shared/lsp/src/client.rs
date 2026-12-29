@@ -396,6 +396,11 @@ impl Client {
         lock(&self.shared).can.format
     }
 
+    /// Whether the server has started, and said what it can do.
+    pub fn is_ready(&self) -> bool {
+        lock(&self.shared).ready
+    }
+
     /// Whether the server finds definitions. `false` until it has started.
     pub fn can_define(&self) -> bool {
         lock(&self.shared).can.define

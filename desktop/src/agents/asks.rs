@@ -420,7 +420,6 @@ impl Workspace {
             command => format!("Agents are done here when this passes: {command}"),
         };
         self.say(text, cx);
-        self.look_at_changes(cx);
         // They run what agents wrote, so only where you trust the folder.
         let own = self.folders().iter().any(|f| f == folder);
         if !command.trim().is_empty() && own && !self.trusts.yes(folder) {

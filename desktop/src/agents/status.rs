@@ -44,15 +44,9 @@ impl Workspace {
         {
             // Its prompt is drawn just after it reports that it started.
             let (view, timer) = (a.view.clone(), cx.background_executor().timer(BUSY / 2));
-            let sends = std::mem::take(&mut a.sends);
-            cx.spawn(async move |this, cx| {
+            cx.spawn(async move |_, cx| {
                 timer.await;
-                // Not with what somebody typed there meanwhile.
-                let empty = view.read_with(cx, |v, _| v.prompt_is_empty());
                 view.update(cx, |v, cx| v.add_line(&text, cx));
-                if sends && empty {
-                    let _ = this.update(cx, |this, cx| this.enter_later(vec![id], cx));
-                }
             })
             .detach();
         }
@@ -172,7 +166,7 @@ impl Workspace {
             let Some(a) = self.agents.get_mut(id) else {
                 continue;
             };
-            let news = a.track.look(&a.info, ended);
+            let (news, wants) = (a.track.look(&a.info, ended), a.track.wants());
             if let Some(name) = a.track.name(&a.info).map(str::to_string) {
                 if let Some(t) = a.view.read(cx).terminal() {
                     live::rename(t, &name);
@@ -183,12 +177,9 @@ impl Workspace {
             for change in news {
                 self.agent_changed(id, change, window, cx);
             }
-        }
-        self.look_at_result(window, cx);
-        self.know_specs(cx);
-        // One of them ended, or began again.
-        if self.team().len() != self.together.fitted {
-            self.fit_result(window, cx);
+            for taken in wants {
+                self.do_for_agent(id, taken, window, cx);
+            }
         }
         self.tell_board(cx);
     }

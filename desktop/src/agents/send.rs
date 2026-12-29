@@ -94,4 +94,13 @@ impl Workspace {
             view.update(cx, |v, cx| v.add_line(text, cx));
         }
     }
+
+    /// The agent that changed this file: a comment on it is for that one.
+    pub fn author_of(&self, rel: &str) -> Option<u64> {
+        let all = self.agents.all();
+        let team: Vec<&Agent> = all.filter(|a| !a.gone()).collect();
+        let own: Vec<&[(String, usize, usize)]> = team.iter().map(|a| a.files()).collect();
+        let all = hefest_agents::together::authors(&self.home(), rel, &own);
+        all.last().map(|i| team[*i].id)
+    }
 }

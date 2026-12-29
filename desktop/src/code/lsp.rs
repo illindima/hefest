@@ -32,7 +32,7 @@ use crate::workspace::{Msg, Workspace};
 /// Larger files are not checked.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// How long a server has to say where a name is defined before the files are searched.
+/// How long a server has to say where a name is defined, if the files do not say it.
 const DEFINITION_TIME: Duration = Duration::from_secs(5);
 /// How long formatting may hold up a save, and how long it may take when asked for.
 const SAVE_TIME: Duration = Duration::from_secs(3);
@@ -53,13 +53,8 @@ struct Open {
 
 /// A request a server has not answered yet.
 pub enum Asked {
-    Definition {
-        word: String,
-        here: Place,
-        lookup: u64,
-        /// How many servers are still thinking about it.
-        left: Rc<Cell<usize>>,
-    },
+    /// Where a name is defined, by the number of the lookup (`nav.rs`).
+    Definition(u64),
     Rewrite {
         editor: Entity<EditorView>,
         version: u64,
@@ -137,6 +132,12 @@ impl Lsp {
     pub fn of(&self, path: &Path) -> impl Iterator<Item = (&String, &Client)> {
         let ids = self.open.get(path).into_iter().flat_map(|o| &o.servers);
         ids.filter_map(|id| Some((id, &self.servers.get(id)?.1)))
+    }
+
+    /// Whether a file has servers, none of which can tell anything yet.
+    pub fn starts(&self, path: &Path) -> bool {
+        let mut all = self.of(path).peekable();
+        all.peek().is_some() && all.all(|(_, c)| !c.is_ready())
     }
 
     /// Forgets everything; servers stop as their clients drop.
@@ -510,26 +511,19 @@ impl Workspace {
         token
     }
 
-    /// Asks a server where `word` at `here` is defined. `false` when none can tell.
-    pub fn ask_definition(&mut self, word: &str, here: &Place, cx: &mut Context<Self>) -> bool {
+    /// Asks the servers where the name at `here` is defined. How many were asked.
+    pub fn ask_definition(&mut self, here: &Place, cx: &mut Context<Self>) -> usize {
         self.sync_lsp(cx);
         let (path, line, col) = here;
         let text = self.editor().map(|e| e.read(cx).doc().text().clone());
         let Some(text) = text.filter(|t| *line < t.len_lines()) else {
-            return false;
+            return 0;
         };
         let text = text.line(*line).to_string();
         let able = self.lsp.of(path).filter(|(_, c)| c.can_define());
         let ids: Vec<String> = able.map(|(id, _)| id.clone()).collect();
-        // The first place anyone names is taken; the search is for when nobody does.
-        let left = Rc::new(Cell::new(ids.len()));
         for id in &ids {
-            let asked = Asked::Definition {
-                word: word.to_string(),
-                here: here.clone(),
-                lookup: self.lookup(),
-                left: left.clone(),
-            };
+            let asked = Asked::Definition(self.lookup());
             let token = self.asking(asked, DEFINITION_TIME, cx);
             if let Some((_, client)) = self.lsp.servers.get(id) {
                 let at = Pos {
@@ -539,7 +533,7 @@ impl Workspace {
                 client.define(token, path, at);
             }
         }
-        !ids.is_empty()
+        ids.len()
     }
 
     /// The commands: format the file in front, or fix it.
@@ -636,24 +630,23 @@ impl Workspace {
 
     fn on_answer(&mut self, token: u64, answer: Answer, cx: &mut Context<Self>) {
         match self.lsp.asked.remove(&token) {
-            Some(Asked::Definition {
-                word,
-                here,
-                lookup,
-                left,
-            }) => {
-                left.set(left.get().saturating_sub(1));
-                if lookup != self.lookup() {
-                    return;
-                }
-                match answer {
-                    Answer::Places(encoding, places) if !places.is_empty() => {
+            // The first place anyone names is taken.
+            Some(Asked::Definition(lookup)) => match answer {
+                Answer::Places(encoding, places) if !places.is_empty() => {
+                    if let Some((word, here)) = self.server_knows(lookup) {
                         self.show_places(word, here, encoding, places, cx);
                     }
-                    _ if left.get() == 0 => self.search_definition(word, here, cx),
-                    _ => {}
                 }
-            }
+                _ => {
+                    let window = self.window;
+                    cx.spawn(async move |this, cx| {
+                        let _ = window.update(cx, |_, window, cx| {
+                            this.update(cx, |this, cx| this.server_gave_up(lookup, window, cx))
+                        });
+                    })
+                    .detach();
+                }
+            },
             Some(Asked::Rewrite {
                 editor,
                 version,

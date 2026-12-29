@@ -224,33 +224,7 @@ impl Workspace {
         if repo && !there {
             menu.push(start("trees", "Only make a worktree".into(), None, true));
         }
-        let at = at.clone();
-        menu.push(Choice::new(
-            "file-text",
-            "Write a spec first",
-            move |w, _, cx| {
-                w.spec_for(&at, cx);
-            },
-        ));
         menu
-    }
-
-    /// Has a spec written of what the ticket says.
-    fn spec_for(&mut self, at: &TicketAt, cx: &mut Context<Self>) {
-        let ticket = at.ticket.clone();
-        self.with_source(
-            at.source.clone(),
-            move |tracker| tracker.open(&ticket),
-            |this, detail, _, cx| match detail {
-                Ok(d) => {
-                    // Others may have written it: the user reads it, and sends it.
-                    let about = Some(d.ticket.title.clone());
-                    this.begin_spec(d.told("The task", shown), about, false, cx);
-                }
-                Err(e) => this.warn(e, cx),
-            },
-            cx,
-        );
     }
 
     fn start_on(

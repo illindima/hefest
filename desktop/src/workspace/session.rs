@@ -40,9 +40,9 @@ enum SavedItem {
     /// Shown as what it is, not as text.
     Preview(PathBuf),
     Search(crate::search::tab::Asked),
-    Result,
-    /// Its file, from the root.
-    Spec(String),
+    /// What there was in another version: it is left out, and the rest stays as it was.
+    #[serde(untagged, skip_serializing)]
+    Gone(serde::de::IgnoredAny),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,12 +70,6 @@ struct Saved {
     folders: Vec<String>,
     #[serde(default)]
     shelf_low: bool,
-    /// Whether the result of the agents is to be seen, if somebody said so.
-    #[serde(default)]
-    result: Option<bool>,
-    /// Which agent writes which spec.
-    #[serde(default)]
-    writers: Vec<(String, AgentSaved)>,
 }
 
 fn recent_file(paths: &Paths) -> PathBuf {
@@ -226,8 +220,6 @@ impl Workspace {
                 let asked = crate::search::tab::Asked::of(&v.read(cx).search, cx);
                 (!asked.text.is_empty()).then_some(SavedItem::Search(asked))
             }
-            Item::Result(_) => Some(SavedItem::Result),
-            Item::Spec(v) => Some(SavedItem::Spec(v.read(cx).rel.clone())),
             Item::Diff(_) | Item::Ticket(_) => None,
         };
         let mut groups: Vec<_> = self
@@ -252,8 +244,6 @@ impl Workspace {
             section: self.section,
             folders,
             shelf_low: self.shelf.low,
-            result: self.together.wish,
-            writers: self.spec_writers(),
         }
     }
 
@@ -309,8 +299,6 @@ impl Workspace {
         self.dock_place = None;
         self.dock_even = false;
         self.shelf.low = saved.shelf_low;
-        self.together.wish = saved.result;
-        self.together.hold = true;
         if saved.dock && !self.dock_shown() {
             let high = f32::from(self.area.size.height).max(480.);
             let share = 1. - saved.dock_height / high;
@@ -370,8 +358,7 @@ impl Workspace {
                     SavedItem::Agent(a) => self.open_agent(a, pane, None, window, cx),
                     SavedItem::History => self.add_history(pane, window, cx),
                     SavedItem::Board => self.add_board(pane, window, cx),
-                    SavedItem::Result => self.add_result(pane, window, cx),
-                    SavedItem::Spec(rel) => self.restore_spec(rel, pane, window, cx),
+                    SavedItem::Gone(_) => {}
                     SavedItem::Search(asked) => {
                         self.add_search_tab(asked, pane, window, cx);
                     }
@@ -389,9 +376,6 @@ impl Workspace {
         for pane in self.tree.leaves() {
             self.drop_if_empty(pane, window, cx);
         }
-        self.restore_writers(saved.writers);
-        self.together.hold = false;
-        self.fit_result(window, cx);
         if !self.has_shelf() {
             self.clear_shelf();
         }
@@ -602,6 +586,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -618,5 +603,17 @@ mod tests {
             at([-300., -50., 10., 10.], 1512., 982.),
             [0., 0., 560., 360.]
         );
+    }
+
+    #[test]
+    fn what_another_version_had_open_is_left_out() {
+        let old = r#"["History", "Result", {"Spec": ".hefest/specs/a.md"}, {"Terminal": "zsh"}]"#;
+        let all: Vec<SavedItem> = serde_json::from_str(old).unwrap();
+        let gone = |i: &SavedItem| matches!(i, SavedItem::Gone(_));
+        assert_eq!(
+            all.iter().map(gone).collect::<Vec<_>>(),
+            [false, true, true, false]
+        );
+        assert_eq!(all[3], SavedItem::Terminal("zsh".into()));
     }
 }

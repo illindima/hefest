@@ -382,12 +382,6 @@ impl DiffView {
         about.files.contains(&file.path) || !self.finds()
     }
 
-    #[cfg(test)]
-    pub fn shown_files(&self) -> Vec<String> {
-        let shown = self.files.iter().filter(|f| self.wants(f));
-        shown.map(|f| f.path.clone()).collect()
-    }
-
     fn finds(&self) -> bool {
         let mut files = self.files.iter();
         let about = self.about.as_ref();

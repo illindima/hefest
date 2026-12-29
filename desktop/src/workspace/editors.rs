@@ -362,18 +362,8 @@ impl Workspace {
                 self.end_agent(v, cx);
                 self.agents.forget(v);
                 self.tell_board(cx);
-                // Those that are left may have more room.
-                let (window, this) = (self.window, cx.weak_entity());
-                cx.defer(move |cx| {
-                    let _ = window.update(cx, |_, window, cx| {
-                        this.update(cx, |this, cx| this.fit_result(window, cx))
-                    });
-                });
             }
             Item::Diff(_) | Item::Log(_) | Item::Board(_) | Item::Preview(_) => {}
-            // Closed by hand: it does not come back by itself.
-            Item::Result(_) => self.together.wish = Some(false),
-            Item::Spec(v) => self.forget_spec(v, cx),
             Item::Ticket(_) => {}
             Item::Search(v) => v.update(cx, |v, _| v.search.stop()),
         }

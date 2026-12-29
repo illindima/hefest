@@ -424,14 +424,11 @@ impl Workspace {
         let aside = self.set_aside(&[SIDE]);
         let mut panes = self.tree.leaves();
         self.dock_even = shells && slots > 1;
-        // What the agents made is not hidden behind one of them, as long as they have a pane, too.
-        let result = self.result_pane().filter(|_| self.lays_agents());
-        let result = result.filter(|_| slots > 1 + usize::from(shells));
         while panes.len() > slots.max(1) {
             let single = slots <= 1 && panes.contains(&DOCK);
             // An empty one goes before one with something in it.
             let empty = |id: &PaneId| self.groups.get(id).is_none_or(|g| g.items.is_empty());
-            let goes = |id: &PaneId| *id != DOCK && Some(*id) != result;
+            let goes = |id: &PaneId| *id != DOCK;
             let at = match single {
                 true => panes.iter().position(|id| *id == DOCK),
                 false => panes.iter().rposition(|id| goes(id) && empty(id)),

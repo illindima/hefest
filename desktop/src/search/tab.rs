@@ -965,7 +965,7 @@ impl Workspace {
     }
 
     /// Another pane for files, next to the one in front: one that is there, or a new one.
-    fn go_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn go_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.focused;
         let mut others = self.tree.leaves();
         others.retain(|id| is_main(*id) && *id != from && !self.only_agents(*id));

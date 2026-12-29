@@ -6,9 +6,24 @@ use hefest_core::config::AgentsConfig;
 use hefest_core::model::agent::{self, AgentInfo, is_session_id};
 use hefest_sys::{caps, shells::which};
 use hefest_term::Spawn;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-use crate::{ask, hooks};
+use crate::{ask, control, hooks};
+
+/// What this program needs to find its folders and yours.
+const NEEDED: [&str; 11] = [
+    "HEFEST_CONFIG_DIR",
+    "HEFEST_DATA_DIR",
+    "HEFEST_STATE_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+];
 
 /// Everything there is to know for starting an agent.
 #[derive(Debug, Clone, Copy)]
@@ -68,13 +83,17 @@ impl Start<'_> {
             if !cfg.permission_mode.trim().is_empty() {
                 option("--permission-mode", cfg.permission_mode.trim().into());
             }
-            if let Some(hooks) = self.file("hooks.json", &hooks::settings(self.hefest)) {
-                option("--settings", hooks);
+            let mut settings = hooks::settings(self.hefest);
+            if cfg.control {
+                let rule = |tool| format!("mcp__{}__{tool}", control::SERVER);
+                settings["permissions"] = json!({"allow": control::HARMLESS.map(rule)});
             }
-            if let Some(dirs) = self.brain {
-                let mcp = hefest_brain::mcp::client_config(self.hefest, self.folder);
-                if let Some(mcp) = self.file("mcp.json", &mcp) {
-                    option("--mcp-config", mcp);
+            if let Some(settings) = self.file("hooks.json", &settings) {
+                option("--settings", settings);
+            }
+            if let Some(mcp) = self.servers_file() {
+                option("--mcp-config", mcp);
+                if let Some(dirs) = self.brain {
                     let prompt = hefest_brain::store::agent_prompt(dirs);
                     option("--append-system-prompt", prompt);
                 }
@@ -90,14 +109,19 @@ impl Start<'_> {
             if let Some(plugin) = state.and_then(|d| hooks::copilot_plugin(d, self.hefest)) {
                 args.push(format!("--plugin-dir={}", plugin.display()));
             }
+            // As old a version may not know this either.
+            if let Some(mcp) = self.servers_file().filter(|_| self.report) {
+                args.push(format!("--additional-mcp-config=@{mcp}"));
+                if self.config.control {
+                    let rule = |tool| format!("{}({tool})", control::SERVER);
+                    let rules = control::HARMLESS.map(rule).join(",");
+                    args.push(format!("--allow-tool={rules}"));
+                }
+            }
         }
-        if info.program == "codex" {
-            if self.files.is_some() {
-                args.extend(hooks::codex_options());
-            }
-            if self.brain.is_some() && self.files.is_some() {
-                args.extend(self.codex_brain());
-            }
+        if info.program == "codex" && self.files.is_some() {
+            args.extend(hooks::codex_options());
+            args.extend(self.codex_servers());
         }
         if info.has_hooks() || matches!(&*info.program, "copilot" | "codex") {
             // One word: a list would take what comes after it too.
@@ -151,12 +175,57 @@ impl Start<'_> {
         })
     }
 
-    /// The brain's tools for Codex, for this run only.
-    fn codex_brain(&self) -> Vec<String> {
-        let all = hefest_brain::mcp::client_config(self.hefest, self.folder);
-        let servers = all["mcpServers"].as_object();
+    /// The tools it is given for this run only: the brain, and what it may do with the window.
+    fn servers(&self) -> Map<String, Value> {
+        let mut all = Map::new();
+        // Programs start these with next to nothing of their own environment.
+        let mut env = Map::new();
+        let mut set = |name: &str, value: String| {
+            // Copilot would put a variable there.
+            if !value.contains('$') {
+                env.insert(name.into(), value.into());
+            }
+        };
+        for name in NEEDED {
+            if let Ok(value) = std::env::var(name) {
+                set(name, value);
+            }
+        }
+        if let Some(dirs) = self.brain {
+            set("HEFEST_BRAIN_DIR", dirs.global.display().to_string());
+        }
+        let mut add = |name: &str, args: Value, env: &Map<String, Value>| {
+            let server = json!({
+                "type": "stdio",
+                "command": self.hefest.to_string_lossy(),
+                "args": args,
+                "env": env,
+                "tools": ["*"],
+            });
+            all.insert(name.into(), server);
+        };
+        if self.brain.is_some() {
+            let args = json!(["mcp", "--workspace", self.folder.to_string_lossy()]);
+            add("hefest-brain", args, &env);
+        }
+        if let Some(files) = self.files.filter(|_| self.config.control) {
+            let events = events(files).display().to_string();
+            env.insert(hooks::EVENTS.into(), events.into());
+            add(control::SERVER, json!(["do", "--mcp"]), &env);
+        }
+        all
+    }
+
+    /// The same as a file, for the programs that read one. `None`: there are none.
+    fn servers_file(&self) -> Option<String> {
+        let all = self.servers();
+        let some = !all.is_empty();
+        some.then(|| self.file("mcp.json", &json!({"mcpServers": all})))?
+    }
+
+    fn codex_servers(&self) -> Vec<String> {
         let mut args = Vec::new();
-        for (name, server) in servers.into_iter().flatten() {
+        for (name, server) in &self.servers() {
             for key in ["command", "args", "env"] {
                 if let Some(value) = server.get(key).and_then(toml) {
                     args.extend(["-c".into(), format!("mcp_servers.{name}.{key}={value}")]);
@@ -282,6 +351,77 @@ mod tests {
         assert_eq!(told("copilot"), both);
         assert_eq!(told("codex"), both);
         assert!(told("other").is_empty(), "it may not know the option");
+    }
+
+    #[test]
+    fn claude_copilot_and_codex_get_the_brain_and_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = std::env::current_exe().unwrap();
+        let own = own.to_str().unwrap();
+        let mut config = AgentsConfig {
+            claude: own.into(),
+            copilot: own.into(),
+            codex: own.into(),
+            kiro: own.into(),
+            ..AgentsConfig::default()
+        };
+        let dirs = hefest_brain::Dirs::new(Some(dir.path()), &dir.path().join("notes"));
+        let start = |program: &str, config: &AgentsConfig, brain: bool, report: bool| {
+            let start = Start {
+                info: &AgentInfo::new(program, program.into()),
+                folder: dir.path(),
+                config,
+                brain: brain.then_some(&dirs),
+                more: &[],
+                hefest: Path::new("hefest"),
+                files: Some(&dir.path().join("files")),
+                state_dir: Some(&dir.path().join("state")),
+                data_dir: None,
+                history: None,
+                report,
+                pane: 1,
+            };
+            start.spawn().unwrap().args.join("\n")
+        };
+        let written = || -> Value {
+            let text = std::fs::read(dir.path().join("files/mcp.json")).unwrap();
+            serde_json::from_slice(&text).unwrap()
+        };
+        for program in ["claude", "copilot"] {
+            let args = start(program, &config, true, true);
+            assert!(args.contains("mcp-config"), "{args}");
+            let all = &written()["mcpServers"];
+            assert_eq!(all["hefest-brain"]["args"][0], "mcp");
+            let notes = dir.path().join("notes").display().to_string();
+            assert_eq!(all["hefest-brain"]["env"]["HEFEST_BRAIN_DIR"], *notes);
+            assert_eq!(all["hefest-window"]["args"], json!(["do", "--mcp"]));
+            let events = events(&dir.path().join("files")).display().to_string();
+            assert_eq!(all["hefest-window"]["env"][hooks::EVENTS], *events);
+            assert!(all["hefest-brain"]["env"].get(hooks::EVENTS).is_none());
+        }
+        let args = start("copilot", &config, true, true);
+        assert!(args.contains("--allow-tool=hefest-window(look),hefest-window(open_file)"));
+        assert!(!args.contains("(new_"), "those it asks about");
+        let old = start("copilot", &config, true, false);
+        assert!(
+            !old.contains("mcp") && !old.contains("--allow-tool"),
+            "{old}"
+        );
+        let args = start("codex", &config, true, true);
+        assert!(args.contains("mcp_servers.hefest-brain.command=\"hefest\""));
+        assert!(args.contains("mcp_servers.hefest-window.args=[\"do\",\"--mcp\"]"));
+        assert!(!start("kiro", &config, true, true).contains("mcp"));
+        // Each without the other, and neither.
+        config.control = false;
+        start("copilot", &config, true, true);
+        assert_eq!(written()["mcpServers"].as_object().unwrap().len(), 1);
+        for program in ["claude", "copilot", "codex"] {
+            let args = start(program, &config, false, true);
+            assert!(
+                !args.contains("mcp") && !args.contains("--allow-tool"),
+                "{args}"
+            );
+        }
     }
 
     #[test]

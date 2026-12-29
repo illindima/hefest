@@ -4,6 +4,7 @@
 
 pub mod change;
 pub mod complete;
+pub mod declared;
 pub mod document;
 pub mod editor;
 pub mod graphemes;

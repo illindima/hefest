@@ -36,7 +36,7 @@ use crate::services::AppMsg;
 /// Larger documents are not sent to servers.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// How long a server has to say where a name is defined before the files are searched.
+/// How long a server has to say where a name is defined, if the files do not say it.
 const DEFINITION_TIME: Duration = Duration::from_secs(5);
 /// How long formatting may hold up a save, and how long it may take when asked for.
 const SAVE_TIME: Duration = Duration::from_secs(3);
@@ -75,13 +75,8 @@ pub(super) enum Then {
 
 /// A request a server has not answered yet.
 pub(super) enum Asked {
-    Definition {
-        word: String,
-        here: Location,
-        lookup: u64,
-        /// How many servers are still thinking about it.
-        left: Rc<Cell<usize>>,
-    },
+    /// Where a name is defined, by the number of the lookup (`nav.rs`).
+    Definition(u64),
     Rewrite {
         id: DocId,
         version: u64,
@@ -172,6 +167,12 @@ impl Lsp {
     pub fn shown(&self, path: &Path) -> Option<usize> {
         let all = &self.problems.get(path)?.by_server;
         Some(all.values().map(|(_, items)| items.len()).sum())
+    }
+
+    /// Whether a file has servers, none of which can tell anything yet.
+    pub(super) fn starts(&self, path: &Path) -> bool {
+        let mut all = self.of(path).peekable();
+        all.peek().is_some() && all.all(|s| !s.client.is_ready())
     }
 
     /// The running servers of an open file.
@@ -541,11 +542,11 @@ impl App {
         self.on_answer(token, Answer::Failed("it takes too long".into()));
     }
 
-    /// Asks a server where `word` at `here` is defined. `false` when none can tell.
-    pub(super) fn ask_definition(&mut self, word: &str, here: &Location) -> bool {
+    /// Asks the servers where the name at `here` is defined. How many were asked.
+    pub(super) fn ask_definition(&mut self, here: &Location) -> usize {
         self.sync_lsp();
         let Some(doc) = self.docs.get(&here.path) else {
-            return false;
+            return 0;
         };
         let line = {
             let doc = doc.borrow();
@@ -561,20 +562,13 @@ impl App {
             };
             o.servers.iter().filter(can).cloned().collect()
         });
-        let (Some(line), false) = (line, ids.is_empty()) else {
-            return false;
+        let Some(line) = line else {
+            return 0;
         };
         let lookup = self.current_lookup();
-        // The first place anyone names is taken; the search is for when nobody does.
-        let left = Rc::new(Cell::new(ids.len()));
+        let asked = ids.len();
         for id in ids {
-            let asked = Asked::Definition {
-                word: word.to_string(),
-                here: here.clone(),
-                lookup,
-                left: left.clone(),
-            };
-            let token = self.asking(asked, DEFINITION_TIME);
+            let token = self.asking(Asked::Definition(lookup), DEFINITION_TIME);
             if let Some(s) = self.lsp.servers.get(&id) {
                 let at = Pos {
                     line: u32::try_from(here.line).unwrap_or(u32::MAX),
@@ -583,7 +577,7 @@ impl App {
                 s.client.define(token, &here.path, at);
             }
         }
-        true
+        asked
     }
 
     /// The command: format the focused file, or fix it.
@@ -668,24 +662,15 @@ impl App {
 
     fn on_answer(&mut self, token: u64, answer: Answer) {
         match self.lsp.asked.remove(&token) {
-            Some(Asked::Definition {
-                word,
-                here,
-                lookup,
-                left,
-            }) => {
-                left.set(left.get().saturating_sub(1));
-                if lookup != self.current_lookup() {
-                    return;
-                }
-                match answer {
-                    Answer::Places(encoding, places) if !places.is_empty() => {
+            // The first place anyone names is taken.
+            Some(Asked::Definition(lookup)) => match answer {
+                Answer::Places(encoding, places) if !places.is_empty() => {
+                    if let Some((word, here)) = self.server_knows(lookup) {
                         self.show_places(word, here, encoding, places);
                     }
-                    _ if left.get() == 0 => self.search_definition(word, Some(here)),
-                    _ => {}
                 }
-            }
+                _ => self.server_gave_up(lookup),
+            },
             Some(Asked::Rewrite {
                 id,
                 version,
@@ -747,7 +732,7 @@ impl App {
     fn show_places(
         &mut self,
         word: String,
-        here: Location,
+        here: Option<Location>,
         encoding: Encoding,
         mut places: Vec<(PathBuf, Pos)>,
     ) {
@@ -776,7 +761,7 @@ impl App {
             let _ = tx.send(AppMsg::Definitions {
                 generation,
                 word,
-                from: Some(here),
+                from: here,
                 defs,
             });
         });

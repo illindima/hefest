@@ -225,6 +225,12 @@ impl App {
             msg @ (AppMsg::FindHits { .. }
             | AppMsg::FindDone { .. }
             | AppMsg::FindPreview { .. }) => self.on_find_msg(msg),
+            AppMsg::FilesRead {
+                generation,
+                patience,
+                defs,
+            } => self.on_files_read(generation, |servers| patience[servers.min(1)], defs),
+            AppMsg::GoByFiles(generation) => self.go_by_files(generation),
             AppMsg::Definitions {
                 generation,
                 word,

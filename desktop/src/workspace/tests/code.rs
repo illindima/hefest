@@ -13,7 +13,11 @@ fn at(w: &Workspace, cx: &App) -> (usize, usize) {
 }
 
 /// Clicks on a character of the file in front, or holds the pointer there.
-fn over(view: &Entity<Workspace>, char: usize, cx: &mut VisualTestContext) -> gpui::Point<Pixels> {
+pub fn over(
+    view: &Entity<Workspace>,
+    char: usize,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<Pixels> {
     let spot = view.read_with(cx, |w, cx| {
         w.editor().unwrap().read(cx).box_of(char).unwrap()
     });

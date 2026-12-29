@@ -117,11 +117,7 @@ impl Workspace {
             .right_3()
             // Not at the bottom: there are the buttons one answers and talks to agents with. Nor
             // over the tabs and buttons of a pane.
-            .top(px(t.size.bar
-                + self.above_panes()
-                + 2. * t.size.head
-                + 8.
-                + search))
+            .top(px(t.size.bar + 2. * t.size.head + 8. + search))
             .flex()
             .flex_col()
             .items_end()
@@ -440,13 +436,6 @@ impl Render for Workspace {
             ShowGit => |this, w, cx| this.show_section(Section::Git, w, cx);
             ShowAgents => |this, w, cx| this.show_section(Section::Agents, w, cx);
             NextAgent => |this, w, cx| this.show_waiting(w, cx);
-            ShowResult => |this, w, cx| this.open_result(w, cx);
-            TestResult => |this, w, cx| this.test_result(w, cx);
-            WriteToAll => |this, w, cx| this.write_to_all(w, cx);
-            NewSpec => |this, w, cx| this.new_spec(w, cx);
-            OpenSpec => |this, _w, cx| this.pick_spec(cx);
-            CommentOnSpec => |this, w, cx| this.comment_on_spec(w, cx);
-            GoOnWithSpec => |this, w, cx| this.go_on_with_spec(w, cx);
             PastConversations => |this, w, cx| this.pick_past(w, cx);
             ShowTasks => |this, w, cx| this.show_section(Section::Tasks, w, cx);
             NewTask => |this, w, cx| this.new_ticket(None, w, cx);

@@ -105,57 +105,6 @@ pub fn authors(root: &Path, rel: &str, all: &[&[(String, usize, usize)]]) -> Vec
     found.map(|(i, _)| i).collect()
 }
 
-/// How tests went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Went {
-    Running,
-    Passed,
-    Failed,
-    /// The folder is not trusted, so nothing ran.
-    NotTrusted,
-}
-
-/// Tests that ran, and when they began (seconds since the Unix epoch).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tested {
-    pub went: Went,
-    pub since: u64,
-}
-
-/// What matters of an agent for the tests.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Did {
-    pub tests: Option<Tested>,
-    /// When it last changed a file; 0: never.
-    pub edited: u64,
-}
-
-/// What the tests say about the folder as it is now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
-    /// None ran.
-    None,
-    /// Somebody changed a file after they had begun. They may have seen half of it.
-    Old,
-    Is(Tested),
-}
-
-/// The newest tests count, for all agents together.
-pub fn verdict(all: &[Did]) -> Verdict {
-    let newest = all.iter().enumerate();
-    let newest = newest.filter_map(|(i, d)| Some((i, d.tests?)));
-    let Some((of, tests)) = newest.max_by_key(|(_, t)| t.since) else {
-        return Verdict::None;
-    };
-    // Its own last change is always before its tests, if only by less than a second.
-    let later =
-        |(i, d): (usize, &Did)| d.edited > tests.since || i != of && d.edited == tests.since;
-    match tests.went {
-        Went::Passed | Went::Failed if all.iter().enumerate().any(later) => Verdict::Old,
-        _ => Verdict::Is(tests),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -208,23 +157,5 @@ mod tests {
         assert_eq!(authors(dir.path(), "src/a.rs", &all), [0, 2]);
         assert_eq!(authors(dir.path(), "b.rs", &all), [0]);
         assert!(authors(dir.path(), "a.rs", &all).is_empty());
-    }
-
-    #[test]
-    fn tests_count_until_somebody_changes_something() {
-        let did = |went: Option<(Went, u64)>, edited| Did {
-            tests: went.map(|(went, since)| Tested { went, since }),
-            edited,
-        };
-        let passed = |since| Some((Went::Passed, since));
-        assert_eq!(verdict(&[did(None, 5)]), Verdict::None);
-        let is = |went, since| Verdict::Is(Tested { went, since });
-        assert_eq!(verdict(&[did(passed(9), 9)]), is(Went::Passed, 9));
-        assert_eq!(verdict(&[did(passed(9), 9), did(None, 9)]), Verdict::Old);
-        assert_eq!(verdict(&[did(passed(9), 7), did(None, 12)]), Verdict::Old);
-        let later = did(Some((Went::Failed, 13)), 12);
-        assert_eq!(verdict(&[did(passed(9), 7), later]), is(Went::Failed, 13));
-        let runs = did(Some((Went::Running, 9)), 0);
-        assert_eq!(verdict(&[runs, did(None, 12)]), is(Went::Running, 9));
     }
 }

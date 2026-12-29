@@ -8,15 +8,13 @@ use std::path::{Path, PathBuf};
 use gpui::{
     AnyWindowHandle, App, Context, Entity, Global, Task, WeakEntity, Window, div, prelude::*,
 };
+use hefest_agents::names::branch_of;
 use hefest_core::AgentStatus;
 use hefest_sys::Paths;
 use serde::{Deserialize, Serialize};
 
 use crate::workspace::Workspace;
 use crate::workspace::picker::{Choice, Source};
-
-/// How long the name of a branch gets that is made from what a session is for.
-const BRANCH: usize = 40;
 
 /// What is in a window: its sessions, one of them in front.
 pub struct Host {
@@ -168,6 +166,33 @@ pub fn open(
         let view = cx.new(|cx| Workspace::new(Some(path), window, cx));
         host.update(cx, |h, _| h.all.push(view.clone()));
         bring(&view, window, cx);
+        view.update(cx, |w, cx| then(w, window, cx));
+        keep(window, cx);
+    });
+}
+
+/// Opens a folder as a session of this window, behind the one in front.
+fn open_behind(
+    path: PathBuf,
+    then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.defer(cx, move |window, cx| {
+        let path = dunce::canonicalize(&path).unwrap_or(path);
+        if let Some(there) = find(cx, |w| w.root.as_ref() == Some(&path)) {
+            if there.0.window_id() == window.window_handle().window_id() {
+                return there.1.update(cx, |w, cx| then(w, window, cx));
+            }
+            within(&there, cx, then);
+            return;
+        }
+        let Some(host) = host(window) else { return };
+        let view = cx.new(|cx| Workspace::new_behind(path, window, cx));
+        host.update(cx, |h, cx| {
+            h.all.push(view.clone());
+            cx.notify();
+        });
         view.update(cx, |w, cx| then(w, window, cx));
         keep(window, cx);
     });
@@ -416,27 +441,6 @@ struct Looks {
 
 // ---- in a session ----------------------------------------------------------------------
 
-/// A branch for what somebody wrote: the name of one as it is, else its first words.
-fn branch_of(text: &str) -> String {
-    let text = text.trim();
-    let plain = |c: char| c.is_alphanumeric() || "-_/.".contains(c);
-    if !text.is_empty() && text.chars().all(plain) {
-        return text.to_string();
-    }
-    let words = text.split(|c: char| !c.is_alphanumeric());
-    let mut out = String::new();
-    for word in words.filter(|w| !w.is_empty()) {
-        if !out.is_empty() && out.chars().count() + 1 + word.chars().count() > BRANCH {
-            break;
-        }
-        if !out.is_empty() {
-            out.push('-');
-        }
-        out.extend(word.chars().take(BRANCH).flat_map(char::to_lowercase));
-    }
-    out
-}
-
 impl Workspace {
     /// The others in this window.
     pub fn beside(&self, cx: &App) -> Vec<Entity<Workspace>> {
@@ -680,6 +684,27 @@ impl Workspace {
         then: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.session_at(text, out, false, then, cx);
+    }
+
+    /// The same, but the user stays where they are.
+    pub fn session_behind(
+        &mut self,
+        text: String,
+        then: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.session_at(text, &[], true, then, cx);
+    }
+
+    fn session_at(
+        &mut self,
+        text: String,
+        out: &[PathBuf],
+        behind: bool,
+        then: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let branch = branch_of(&text);
         if branch.is_empty() {
             return self.warn("Say in a word or two what it is for".into(), cx);
@@ -698,7 +723,10 @@ impl Workspace {
                 }
                 then(w, text, window, cx);
             };
-            open(path, begin, window, cx);
+            match behind {
+                true => open_behind(path, begin, window, cx),
+                false => open(path, begin, window, cx),
+            }
         };
         let mut roots = self.repo_folders();
         roots.retain(|r| !out.contains(r));
@@ -788,21 +816,6 @@ impl Workspace {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-
-    #[test]
-    fn a_branch_is_named_by_what_it_is_for() {
-        assert_eq!(branch_of("Discounts in the cart"), "discounts-in-the-cart");
-        assert_eq!(branch_of(" fix/login-2 "), "fix/login-2");
-        assert_eq!(branch_of("Знижки в кошику!"), "знижки-в-кошику");
-        assert_eq!(branch_of("a: b; rm -rf ~"), "a-b-rm-rf");
-        assert_eq!(branch_of("?!"), "");
-        let long = branch_of(&"many words ".repeat(20));
-        assert!(
-            long.chars().count() <= BRANCH && long.ends_with("-many"),
-            "{long}"
-        );
-        assert_eq!(branch_of(&format!("{} x", "y".repeat(90))).len(), BRANCH);
-    }
 
     #[test]
     fn what_is_beside_a_folder_comes_back_with_it() {

@@ -95,7 +95,16 @@ pub enum AppMsg {
         text: String,
         spans: Vec<hefest_editor::syntax::Span>,
     },
-    /// Go to definition: what was found for `word`, looked up from `from`.
+    /// Go to definition: what the files say, and how long it waits with no server still
+    /// thinking, and with some.
+    FilesRead {
+        generation: u64,
+        patience: [Option<std::time::Duration>; 2],
+        defs: Vec<crate::app::nav::Definition>,
+    },
+    /// No server answered in that time.
+    GoByFiles(u64),
+    /// Go to definition: what servers named for `word`, looked up from `from`.
     Definitions {
         generation: u64,
         word: String,

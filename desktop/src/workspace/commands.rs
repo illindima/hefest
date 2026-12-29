@@ -70,26 +70,12 @@ pub fn all() -> Vec<Command> {
             "Puts a reference to the selected lines into the agent's prompt.";
         "comment" "Agents: Comment on these lines…" CommentForAgent
             "Write what should change about these lines; it waits in the agent's prompt.";
-        "edit" "Agents: Write to all of them here…" WriteToAll
-            "The same words into the prompt of every agent of this session.";
-        "check" "Agents: Show their result" ShowResult
-            "What you asked, whether the tests pass, and who changed which file.";
         "done" "Agents: Tests they have to pass…" AgentTests
             "An agent that changed something is not done before this command passes.";
-        "play" "Agents: Run the tests they have to pass" TestResult
-            "On what is in the folder now. Again to stop them.";
         "history" "Agents: Past conversations…" PastConversations
             "Search the conversations of all folders, and continue one where it was.";
         "kiro" "Agents: Let Kiro tell Hefest what it does" KiroReports
             "Writes one file, ~/.kiro/hooks/hefest.json. It does nothing outside of Hefest.";
-        "file-text" "Specs: New…" NewSpec
-            "Say what is to be built. An agent writes one page about it, for you to read first.";
-        "file-text" "Specs: Open…" OpenSpec
-            "The specs of this folder, the one changed last on top.";
-        "comment" "Specs: Comment…" CommentOnSpec
-            "About the words you marked, or the point you chose. Sent when you say so.";
-        "play" "Specs: Go on" GoOnWithSpec
-            "The green button of the spec: build it, send your comments, or accept it.";
         "mic" "Voice: Dictate to the agent" TalkToAgent
             "Its own dictation writes what you say into its prompt. Again to stop.";
         "voice" "Voice: Chat with the agent aloud" CallAgent
@@ -251,7 +237,7 @@ pub fn all() -> Vec<Command> {
         "close" "Session: Close" CloseSession
             "Its folder stays, and what is open in it comes back with it.";
         "layout" "View: Switch mode" SwitchLayout
-            "Solo: one project. Parallel: several sessions. Crew: several agents on one task.";
+            "Solo: one project. Parallel: several sessions at once, a card for each.";
         "theme" "View: Choose a theme…" ChooseTheme
             "Dark, light or as the system is. Each is shown as you go through the list.";
         "sidebar" "View: Show or hide the sidebar" ToggleSidebar

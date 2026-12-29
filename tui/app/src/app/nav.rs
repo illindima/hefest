@@ -1,13 +1,14 @@
 //! Go to definition and back / forward navigation.
 //!
-//! A running language server is asked first (`lsp.rs`). Without one, or when it has no
-//! answer, `hefest-nav` looks for the definition in the files. On a definition already, the
-//! command shows the usages instead.
+//! Running language servers (`lsp.rs`) and the files (`hefest-nav`) are asked at the same time: a
+//! server knows more, but nobody waits for one that is busy starting. A search never opens by
+//! itself.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use hefest_core::model::find::Hit;
 use hefest_editor::Lang;
@@ -48,6 +49,18 @@ pub(crate) struct Nav {
     cancel: Option<Arc<AtomicBool>>,
     /// The definition is only to be shown, not gone to.
     peek: bool,
+    waiting: Option<Waiting>,
+}
+
+/// A name being looked up.
+#[derive(Debug)]
+struct Waiting {
+    word: String,
+    here: Option<Location>,
+    /// How many servers are still thinking.
+    servers: usize,
+    /// What the files say, once they were read.
+    found: Option<Vec<Definition>>,
 }
 
 impl App {
@@ -117,49 +130,103 @@ impl App {
         };
         self.stop_lookup();
         self.nav.peek = peek;
-        if !here.as_ref().is_some_and(|h| self.ask_definition(&word, h)) {
-            self.search_definition(word, here);
-        }
+        let servers = here.as_ref().map_or(0, |h| self.ask_definition(h));
+        self.set_status(
+            format!("Looking for {word}{}", self.glyphs.ellipsis),
+            StatusLevel::Info,
+        );
+        self.look_up(word, here, servers, hefest_nav::definitions);
     }
 
     /// From a template to its component, or from the component to its template.
     pub(super) fn goto_other_side(&mut self) {
         if let Some(here) = self.here() {
+            self.stop_lookup();
             self.nav.peek = false;
-            self.look_up(String::new(), Some(here), hefest_nav::other_side);
+            self.look_up(String::new(), Some(here), 0, hefest_nav::other_side);
         }
     }
 
-    /// Whatever is being looked up is not wanted any more. The number of the next lookup.
-    pub(super) fn stop_lookup(&mut self) -> u64 {
+    /// Whatever is being looked up is not wanted any more.
+    pub(super) fn stop_lookup(&mut self) {
         if let Some(c) = self.nav.cancel.take() {
             c.store(true, Ordering::Relaxed);
         }
         self.nav.generation += 1;
-        self.nav.generation
+        self.nav.waiting = None;
     }
 
     pub(super) fn current_lookup(&self) -> u64 {
         self.nav.generation
     }
 
-    /// Looks for a definition in the text of the files, without a language server.
-    pub(super) fn search_definition(&mut self, word: String, here: Option<Location>) {
-        self.set_status(
-            format!("Looking for {word}{}", self.glyphs.ellipsis),
-            StatusLevel::Info,
-        );
-        self.look_up(word, here, hefest_nav::definitions);
+    /// A server knows where it is: what the files say is not needed. What was asked, if it is
+    /// still wanted.
+    pub(super) fn server_knows(&mut self, lookup: u64) -> Option<(String, Option<Location>)> {
+        let wanted = lookup == self.nav.generation;
+        let w = self.nav.waiting.take_if(|_| wanted)?;
+        self.stop_lookup();
+        Some((w.word, w.here))
+    }
+
+    /// A server does not know, or takes too long.
+    pub(super) fn server_gave_up(&mut self, lookup: u64) {
+        let wanted = lookup == self.nav.generation;
+        if let Some(w) = self.nav.waiting.as_mut().filter(|_| wanted) {
+            w.servers = w.servers.saturating_sub(1);
+            if w.servers == 0 && w.found.is_some() {
+                self.go_by_files(lookup);
+            }
+        }
+    }
+
+    /// What the files say, and how long it waits for the servers.
+    pub(super) fn on_files_read(
+        &mut self,
+        lookup: u64,
+        patience: impl Fn(usize) -> Option<Duration>,
+        defs: Vec<Definition>,
+    ) {
+        let wanted = lookup == self.nav.generation;
+        let Some(w) = self.nav.waiting.as_mut().filter(|_| wanted) else {
+            return;
+        };
+        w.found = Some(defs);
+        match patience(w.servers) {
+            Some(Duration::ZERO) => self.go_by_files(lookup),
+            Some(time) => {
+                let tx = self.msg_tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(time).await;
+                    let _ = tx.send(AppMsg::GoByFiles(lookup));
+                });
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn go_by_files(&mut self, lookup: u64) {
+        let wanted = lookup == self.nav.generation;
+        if let Some(w) = self.nav.waiting.take_if(|_| wanted) {
+            self.on_definitions(lookup, w.word, w.here, w.found.unwrap_or_default());
+        }
     }
 
     fn look_up(
         &mut self,
         word: String,
         here: Option<Location>,
+        servers: usize,
         how: fn(&Question, &AtomicBool) -> Vec<hefest_nav::Definition>,
     ) {
-        let generation = self.stop_lookup();
+        let generation = self.nav.generation;
         let cancel = Arc::new(AtomicBool::new(false));
+        self.nav.waiting = Some(Waiting {
+            word: word.clone(),
+            here: here.clone(),
+            servers,
+            found: None,
+        });
         self.nav.cancel = Some(cancel.clone());
         // Text as edited wins over the file on disk.
         let docs = self.docs.all();
@@ -169,7 +236,7 @@ impl App {
                 Some((d.path.clone()?, d.text().to_string()))
             })
             .collect();
-        let at = here.clone();
+        let at = here;
         let question = Question {
             places: self.index.places().clone(),
             files: self.index.files().to_vec(),
@@ -177,11 +244,12 @@ impl App {
             line: at.as_ref().map_or(0, |h| h.line),
             col: at.as_ref().map_or(0, |h| h.col),
             here: at.map(|h| h.path).unwrap_or_default(),
-            word: word.clone(),
+            word,
         };
         let tx = self.msg_tx.clone();
         tokio::task::spawn_blocking(move || {
             let found = how(&question, &cancel);
+            let patience = [0, 1].map(|servers| hefest_nav::patience(&found, servers));
             // The kind first, as in a list of definitions.
             let defs = found.into_iter().map(|d| {
                 let kind = format!("{:<9} ", d.kind);
@@ -199,10 +267,9 @@ impl App {
             });
             let defs = defs.collect();
             if !cancel.load(Ordering::Relaxed) {
-                let _ = tx.send(AppMsg::Definitions {
+                let _ = tx.send(AppMsg::FilesRead {
                     generation,
-                    word,
-                    from: here,
+                    patience,
                     defs,
                 });
             }
@@ -232,7 +299,6 @@ impl App {
                 defs.retain(same);
             }
         }
-        // Already on a definition: show where it is used instead.
         let on_definition = from.as_ref().is_some_and(|f| {
             defs.iter().any(|d| {
                 d.at.path == f.path
@@ -241,7 +307,10 @@ impl App {
             })
         });
         if on_definition && !self.nav.peek {
-            self.find_usages_of(word);
+            self.set_status(
+                format!("This is where {word} is defined; shift+f12 shows its uses"),
+                StatusLevel::Info,
+            );
             return;
         }
         // Nearest first: this file, then by path.
@@ -259,11 +328,15 @@ impl App {
                 self.set_status(format!("Nothing here defines {word}"), StatusLevel::Info);
             }
             0 => {
+                let starts = from.as_ref().is_some_and(|f| self.lsp.starts(&f.path));
+                let why = match starts {
+                    true => ": the language server is still starting",
+                    false => "; shift+f12 shows its uses",
+                };
                 self.set_status(
-                    format!("No definition of {word} found; showing its uses"),
+                    format!("No definition of {word} found{why}"),
                     StatusLevel::Info,
                 );
-                self.find_usages_of(word);
             }
             1 if !self.nav.peek => {
                 let d = defs.remove(0);

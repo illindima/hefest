@@ -1,24 +1,43 @@
 //! Finding where things are defined without a language server, for both versions of Hefest.
 //!
-//! A whole-word search finds the files that mention a name, and each is parsed for what it
-//! defines. Pages have more to them (`hefest_editor::markup`): a tag leads to its component,
+//! A variable is looked for in the code around it. For the rest, a whole-word search finds the
+//! files that mention a name, and each is parsed for what it defines. Pages have more to them (`hefest_editor::markup`): a tag leads to its component,
 //! an attribute to an input or a directive, a CSS class to its rules, a name in a template to
 //! the component's class, and a path to the file.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use hefest_core::model::files::Places;
 use hefest_core::model::find::{Hit, SearchQuery};
 use hefest_editor::Lang;
+use hefest_editor::declared::{self, Meaning};
 use hefest_editor::markup::{self, Part, PartKind, Thing};
-use hefest_editor::symbols::definitions_in_text;
+
+/// How long what the files say waits for a server, which knows more but may be slow, or busy
+/// starting: if nothing else can be meant, and if it is only likely.
+const SURE: Duration = Duration::from_millis(150);
+const LIKELY: Duration = Duration::from_millis(900);
+
+/// Servers and files are asked at the same time. When to go by the files, with so many servers
+/// still thinking: `None` if there is nothing to go by yet.
+pub fn patience(found: &[Definition], servers: usize) -> Option<Duration> {
+    match found {
+        _ if servers == 0 => Some(Duration::ZERO),
+        [] => None,
+        [one] if one.sure => Some(SURE),
+        _ => Some(LIKELY),
+    }
+}
 
 /// Files read for one name, at most.
 const MAX_FILES: usize = 2000;
 const MAX_HITS: usize = 50_000;
+const MAX_THREADS: usize = 6;
 
 /// Something to look for, and where it was seen.
 #[derive(Debug)]
@@ -44,6 +63,8 @@ pub struct Definition {
     pub hit: Hit,
     /// `component`, `fn`: what it is, in a word.
     pub kind: &'static str,
+    /// Nothing else can be meant. Otherwise a language server may know better.
+    pub sure: bool,
 }
 
 impl Question {
@@ -56,12 +77,12 @@ impl Question {
     }
 
     /// The files that say a word, among those that `suit`.
-    fn mention(
+    fn mentions(
         &self,
         word: &str,
         suit: impl Fn(&Path) -> bool,
         cancel: &AtomicBool,
-    ) -> Vec<(PathBuf, String)> {
+    ) -> Vec<PathBuf> {
         let query = SearchQuery {
             pattern: word.to_string(),
             whole_word: true,
@@ -76,7 +97,18 @@ impl Question {
         let _ = hefest_fs::search::search(&self.places, &files, &query, MAX_HITS, cancel, |hits| {
             found.extend(hits.iter().map(|h| self.places.abs(&h.rel)));
         });
-        let read = found.into_iter().take(MAX_FILES).filter_map(|p| {
+        found.into_iter().take(MAX_FILES).collect()
+    }
+
+    /// The same, with their texts.
+    fn mention(
+        &self,
+        word: &str,
+        suit: impl Fn(&Path) -> bool,
+        cancel: &AtomicBool,
+    ) -> Vec<(PathBuf, String)> {
+        let found = self.mentions(word, suit, cancel).into_iter();
+        let read = found.filter_map(|p| {
             let text = (!cancel.load(Ordering::Relaxed)).then(|| self.text(&p))??;
             text.contains(word).then_some((p, text))
         });
@@ -95,6 +127,7 @@ impl Question {
         Definition {
             path: path.to_path_buf(),
             kind,
+            sure: true,
             hit: Hit {
                 rel: self.places.show(path),
                 line: text[..from].matches('\n').count() + 1,
@@ -217,7 +250,10 @@ pub fn definitions(q: &Question, cancel: &AtomicBool) -> Vec<Definition> {
         None => Vec::new(),
     };
     if out.is_empty() {
-        out = symbols(q, cancel);
+        out = symbols(q, &text, at, cancel);
+    }
+    if out.len() > 1 {
+        out.iter_mut().for_each(|d| d.sure = false);
     }
     out
 }
@@ -384,16 +420,78 @@ fn names(
     out
 }
 
-/// What code defines under a name, in any language.
-fn symbols(q: &Question, cancel: &AtomicBool) -> Vec<Definition> {
-    let suit = |p: &Path| Lang::detect(p).is_some_and(Lang::has_definitions);
-    let mut out = Vec::new();
-    for (path, text) in q.mention(&q.word, suit, cancel) {
-        let found = definitions_in_text(&path, &text).into_iter();
-        let named = found.filter(|d| d.name == q.word);
-        out.extend(named.map(|d| q.found(&path, &text, d.bytes, d.kind.label())));
+/// What a name in code means, in any language: a variable near it, or what the files define.
+fn symbols(q: &Question, text: &str, at: usize, cancel: &AtomicBool) -> Vec<Definition> {
+    let lang = Lang::detect(&q.here);
+    // `$x` is `x` with a sign, where variables have one.
+    let signed = matches!(lang, Some(Lang::Php | Lang::Bash));
+    let word = q.word.trim_start_matches(|c| signed && c == '$');
+    let meaning = declared::meaning_in_text(&q.here, text, word, at);
+    if let Meaning::Local(r) = meaning {
+        return vec![q.found(&q.here, text, r, "local")];
+    }
+    // What this file has under that name comes before what others have.
+    if meaning == Meaning::Other {
+        let own = declared::defined_in_text(&q.here, text, word).into_iter();
+        let own: Vec<_> = own
+            .map(|(r, kind)| q.found(&q.here, text, r, kind))
+            .collect();
+        if !own.is_empty() {
+            return own;
+        }
+    }
+    let family = lang.map(Lang::family);
+    let known = |p: &Path| Lang::detect(p).filter(|l| l.has_definitions());
+    let same = |p: &Path| known(p).is_some_and(|l| Some(l.family()) == family);
+    let mut out = defined(q, word, same, cancel);
+    if out.is_empty() {
+        out = defined(q, word, |p| known(p).is_some() && !same(p), cancel);
+        out.iter_mut().for_each(|d| d.sure = false);
+    }
+    if meaning == Meaning::Member {
+        // The only one of that name here, but it may be of something from a library.
+        out.iter_mut().for_each(|d| d.sure = false);
     }
     out
+}
+
+/// What the files that `suit` define under a name. They are parsed on several threads.
+fn defined(
+    q: &Question,
+    word: &str,
+    suit: impl Fn(&Path) -> bool,
+    cancel: &AtomicBool,
+) -> Vec<Definition> {
+    let files = q.mentions(word, suit, cancel);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let threads = threads.min(MAX_THREADS).min(files.len());
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let (tx, next, files) = (tx.clone(), &next, &files);
+            scope.spawn(move || {
+                while !cancel.load(Ordering::Relaxed) {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = files.get(i) else {
+                        break;
+                    };
+                    // What is open may not say it any more.
+                    let text = q.text(path).filter(|t| t.contains(word));
+                    let Some(text) = text else {
+                        continue;
+                    };
+                    for (r, kind) in declared::defined_in_text(path, &text, word) {
+                        let _ = tx.send((i, q.found(path, &text, r, kind)));
+                    }
+                }
+            });
+        }
+    });
+    drop(tx);
+    let mut out: Vec<_> = rx.into_iter().collect();
+    out.sort_by_key(|(i, d)| (*i, d.hit.line, d.hit.col));
+    out.into_iter().map(|(_, d)| d).collect()
 }
 
 /// From a component to its template, and from a template to its component.
@@ -533,6 +631,54 @@ mod tests {
     fn components_named_after_their_files_are_found() {
         assert_eq!(ask("web/Card.vue", "my-row"), at("web/MyRow.vue", 1, ""));
         assert_eq!(ask("web/Card.vue", "title"), at("web/Card.vue", 3, "title"));
+    }
+
+    #[test]
+    fn code_leads_to_variables_and_to_members_of_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let store = "record Todo(int Id);\nclass Store {\n  int _last;\n  void Add(int id) { _last = id; }\n}\n";
+        let copy =
+            "record Todo(int Id);\nclass Copy { int _last; void Add() { this._last = 1; } }\n";
+        let page =
+            "class Page {\n  void Show(Todo t) { f(t.Id); g(t.Id, id); s.Add(1); Add(2); }\n}\n";
+        for (name, text) in [
+            ("Store.cs", store),
+            ("Page.cs", page),
+            ("a.py", "def Page(id): pass\n"),
+        ] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let ask = |file: &str, line: usize, col: usize, word: &str| {
+            let q = Question {
+                places: Places::one(root.clone()),
+                files: ["Store.cs", "Page.cs", "a.py"].map(String::from).to_vec(),
+                open: HashMap::new(),
+                here: root.join(file),
+                line,
+                col,
+                word: word.to_string(),
+            };
+            let found = definitions(&q, &AtomicBool::new(false)).into_iter();
+            let one = |d: Definition| (d.hit.rel, d.hit.line, d.hit.col, d.sure);
+            found.map(one).collect::<Vec<_>>()
+        };
+        let at = |file: &str, line, col, sure| vec![(file.to_string(), line, col, sure)];
+        // A parameter, and a field used in its own class.
+        assert_eq!(ask("Store.cs", 3, 30, "id"), at("Store.cs", 4, 15, true));
+        assert_eq!(ask("Store.cs", 3, 23, "_last"), at("Store.cs", 3, 6, true));
+        // In another file. After a dot it may be of something else.
+        assert_eq!(ask("Page.cs", 1, 14, "Todo"), at("Store.cs", 1, 7, true));
+        assert_eq!(ask("Page.cs", 1, 27, "Id"), at("Store.cs", 1, 16, false));
+        assert_eq!(ask("Page.cs", 1, 47, "Add"), at("Store.cs", 4, 7, false));
+        assert_eq!(ask("Page.cs", 1, 55, "Add"), at("Store.cs", 4, 7, true));
+        // Two have it: the one in the same file is meant.
+        std::fs::write(root.join("a.py"), "").unwrap();
+        std::fs::write(root.join("Page.cs"), copy).unwrap();
+        assert_eq!(ask("Store.cs", 3, 23, "_last"), at("Store.cs", 3, 6, true));
+        assert_eq!(ask("Page.cs", 1, 44, "_last"), at("Page.cs", 2, 17, true));
+        // A parameter of another function, in another language even, is not it.
+        assert!(ask("Page.cs", 1, 39, "id").is_empty());
     }
 
     #[test]

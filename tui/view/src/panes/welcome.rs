@@ -1,24 +1,23 @@
-//! The welcome screen: a dashboard of the open folder, and a guide for the first steps.
+//! The welcome screen: what goes on here in a sentence, what one starts with, and what one can go
+//! on with. Short, to be read at a glance; the palette and help have everything else.
 //!
-//! "Start" lists what to do next, each row with its key and live details (agents at work,
-//! the branch and its changes, whether the folder has a brain or a setup); "Recent" lists
-//! folders. Arrows or `j`/`k` choose, `enter` runs, `1`–`9` open a recent folder, a click
-//! runs the row. Beside them, "First steps" ticks itself off as the folder gets set up.
+//! Arrows or `j`/`k` choose, `enter` runs, a number opens a recent folder, a click runs the row.
 
 use std::path::PathBuf;
 
-use hefest_core::config::{AwakeWhen, ThemeName};
-use hefest_core::model::agent;
+use hefest_core::config::AwakeWhen;
+use hefest_core::model::agent::{self, ago, place};
+use hefest_core::model::glance::{About, Glance};
 use hefest_core::{Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind};
 use hefest_tui_state::{Action, AppState, COMMANDS};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Widget};
+use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use crate::pane::{Pane, PaneOutcome, RenderCtx};
-use crate::theme::{Glyphs, Theme};
+use crate::theme::Theme;
 
 const LOGO: [&str; 3] = [
     "╻ ╻┏━╸┏━╸┏━╸┏━╸╺┳╸",
@@ -133,24 +132,14 @@ fn leader_key(state: &AppState, id: &str) -> String {
         .unwrap_or_default()
 }
 
-/// How a row's detail reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tone {
-    Dim,
-    Good,
-    Busy,
-    Warn,
-}
-
 /// A row that runs something.
 #[derive(Debug, Clone)]
 struct Entry {
     label: String,
     /// The key that does the same from anywhere.
     key: String,
-    /// Live detail: counts, the branch, a path.
+    /// The folder, and when.
     detail: String,
-    tone: Tone,
     /// What it does, shown at the bottom while the row is selected.
     help: &'static str,
     action: Action,
@@ -167,438 +156,153 @@ impl Entry {
             label: label.to_string(),
             key: leader_key(state, id),
             detail: String::new(),
-            tone: Tone::Dim,
             help,
             action,
         }
     }
-
-    fn detail(mut self, text: impl Into<String>, tone: Tone) -> Entry {
-        self.detail = text.into();
-        self.tone = tone;
-        self
-    }
 }
 
-/// Rows that only a screen of this many lines has room for.
-const ROOMY: u16 = 34;
-const SET_ONCE: [&str; 3] = ["Tests for agents", "Stay awake", "Next theme"];
+/// So many conversations and folders one can go on with.
+const PAST: usize = 3;
+const RECENT: usize = 4;
 
-/// The "Start" rows, with what the state knows about each.
+/// The few things one starts with.
 fn start(state: &AppState) -> Vec<Entry> {
-    let folder = state.folder.clone().unwrap_or_default();
-    let (working, waiting, done) = agent::summary(state.agents.values());
+    let row = |id, label, help| Entry::command(state, id, label, help);
     let mut out = Vec::new();
-
     if let Some(version) = &state.new_release {
-        out.push(
-            Entry::command(
-                state,
-                "hefest.update",
-                "Update Hefest",
-                "Runs `hefest update` in a terminal; restart Hefest afterwards.",
-            )
-            .detail(format!("{version} is out"), Tone::Good),
+        let mut update = row(
+            "hefest.update",
+            "Update Hefest",
+            "Runs `hefest update` in a terminal; restart Hefest afterwards.",
         );
+        update.detail = format!("{version} is out");
+        out.push(update);
     }
-
-    let agents = state.agents.len();
-    out.push(
-        Entry::command(
-            state,
-            "agent.new",
-            "New Claude Code agent",
-            "Claude Code in a pane beside this one, with its live status on its tab.",
-        )
-        .detail(
-            match agents {
-                0 => "start one beside your code".to_string(),
-                1 => "1 running".to_string(),
-                n => format!("{n} running"),
-            },
-            if agents == 0 { Tone::Dim } else { Tone::Busy },
-        ),
-    );
-    let mut parts = Vec::new();
-    let waiting = waiting + state.background.iter().filter(|b| b.needs_you()).count();
-    if waiting > 0 {
-        let need = if waiting == 1 { "needs" } else { "need" };
-        parts.push(format!("{waiting} {need} you"));
-    }
-    if working > 0 {
-        parts.push(format!("{working} working"));
-    }
-    if done > 0 {
-        parts.push(format!("{done} done"));
-    }
-    if !state.background.is_empty() {
-        parts.push(format!("{} in the background", state.background.len()));
-    }
-    let tone = if waiting > 0 {
-        Tone::Warn
-    } else if working > 0 {
-        Tone::Busy
-    } else if done > 0 {
-        Tone::Good
-    } else {
-        Tone::Dim
-    };
-    out.push(
-        Entry::command(
-            state,
+    out.push(row(
+        "agent.new",
+        "New Claude Code agent",
+        "Claude Code in a pane beside this one, with its live status on its tab.",
+    ));
+    if !state.agents.is_empty() || !state.background.is_empty() {
+        out.push(row(
             "agents.open",
-            "Agents overview",
+            "Agents",
             "Every agent, what it is doing, and which one needs you.",
-        )
-        .detail(
-            if parts.is_empty() {
-                "no agents yet".to_string()
-            } else {
-                parts.join(" · ")
-            },
-            tone,
-        ),
-    );
-    out.push(
-        Entry::command(
-            state,
-            "file.find",
-            "Open a file",
-            "Type part of a file name to open it.",
-        )
-        .detail("fuzzy search by name", Tone::Dim),
-    );
-    out.push(
-        Entry::command(
-            state,
-            "search.project",
-            "Find in files",
-            "Searches the text of every file; results stream in as they are found.",
-        )
-        .detail("text or regex, in every file", Tone::Dim),
-    );
-    out.push(
-        Entry::command(
-            state,
-            "filetree.toggle",
-            "File explorer",
-            "The folder's files beside your code.",
-        )
-        .detail("browse the folder", Tone::Dim),
-    );
-    if !state.past.is_empty() {
-        let n = state.past.len();
-        out.push(
-            Entry::command(
-                state,
-                "agents.history",
-                "Past conversations",
-                "Search the conversations with agents, in all folders, and continue one.",
-            )
-            .detail(
-                format!("{n} conversation{}", if n == 1 { "" } else { "s" }),
-                Tone::Dim,
-            ),
-        );
+        ));
     }
-    let shell = state.config.terminal.shell.trim();
-    out.push(
-        Entry::command(
-            state,
-            "terminal.new",
-            "Terminal",
-            "A shell in a pane. ctrl+] twice sends ctrl+] to it.",
-        )
-        .detail(
-            if shell.is_empty() {
-                "your default shell".to_string()
-            } else {
-                shell.to_string()
-            },
-            Tone::Dim,
-        ),
-    );
-    let (git, tone) = match &state.git {
-        None => ("not a git repository".to_string(), Tone::Dim),
-        Some(g) => {
-            let mut s = g.branch.clone();
-            if g.ahead > 0 {
-                s.push_str(&format!(" ↑{}", g.ahead));
-            }
-            if g.behind > 0 {
-                s.push_str(&format!(" ↓{}", g.behind));
-            }
-            if let Some(op) = &g.operation {
-                s.push_str(&format!(" · {op}"));
-            }
-            let tone = if g.conflicts > 0 {
-                s.push_str(&format!(" · {} conflicts", g.conflicts));
-                Tone::Warn
-            } else if g.changes > 0 {
-                s.push_str(&format!(
-                    " · {} change{}",
-                    g.changes,
-                    if g.changes == 1 { "" } else { "s" }
-                ));
-                Tone::Busy
-            } else {
-                s.push_str(" · clean");
-                Tone::Good
-            };
-            (s, tone)
-        }
-    };
-    out.push(
-        Entry::command(
-            state,
+    out.extend([
+        row(
             "worktrees.open",
             "Worktrees",
-            "Every worktree of your repositories: changes, commits, and who works there.",
-        )
-        .detail("each branch in a folder of its own", Tone::Dim),
-    );
-    out.push(
-        Entry::command(
-            state,
-            "tasks.open",
-            "Tasks",
-            "What there is to do, in this project and in Jira, Azure DevOps, GitHub, GitLab or \
-             Linear; hand one to an agent.",
-        )
-        .detail("w starts an agent on one", Tone::Dim),
-    );
-    out.push(
-        Entry::command(
-            state,
-            "git.open",
-            "Source control",
-            "Stage, commit, branches and stashes; enter on a file shows its diff.",
-        )
-        .detail(git, tone),
-    );
-    out.push(if folder.brain {
-        Entry::command(
-            state,
-            "brain.open",
-            "Brain",
-            "Search the notes; agents started here read them and add to them.",
-        )
-        .detail("this folder's notes + global", Tone::Good)
-    } else {
-        Entry::command(
-            state,
-            "brain.create",
-            "Create a brain",
-            "Creates .hefest/brain/ and tells Claude Code about it (.mcp.json, CLAUDE.md).",
-        )
-        .detail("notes Claude Code reads and adds to", Tone::Dim)
-    });
-    out.push(if folder.setup || !state.config.setup.is_empty() {
-        let from = if folder.setup {
-            ".hefest.yaml"
-        } else {
-            "from config.yaml"
-        };
-        Entry::command(
-            state,
-            "setup.open",
-            "Open the setup",
-            "Replaces the open tabs with the ones the setup describes.",
-        )
-        .detail(from, Tone::Good)
-    } else {
-        Entry::command(
-            state,
-            "setup.create",
-            "Write a setup",
-            "Writes a starter .hefest.yaml (files, Claude Code, a terminal) and opens it.",
-        )
-        .detail("the tabs this folder opens with", Tone::Dim)
-    });
-    out.push(
-        Entry::command(
-            state,
-            "agent.tests",
-            "Tests for agents",
-            "An agent is only done when they pass; if they fail, it goes on working.",
-        )
-        .detail("what has to pass before one is done", Tone::Dim),
-    );
-    let on = state.config.awake.when == AwakeWhen::Agents;
-    out.push(
-        Entry::command(
-            state,
-            "awake.agents",
-            "Stay awake",
-            "Keeps the computer awake for as long as an agent works, and no longer.",
-        )
-        .detail(
-            if on {
-                "while an agent works"
-            } else {
-                "turn it on for long work"
-            },
-            if on { Tone::Good } else { Tone::Dim },
+            "Each branch in a folder of its own: what changed, and who works there.",
         ),
-    );
-    let theme = state.config.ui.theme;
-    let next = ThemeName::ALL.iter().cycle().skip_while(|t| **t != theme);
-    let next = next.copied().nth(1).unwrap_or_default();
-    let mut themes = Entry::command(
-        state,
-        "",
-        "Next theme",
-        "Shows it at once and keeps it. In the command list, type “theme” to see them all.",
-    )
-    .detail(format!("now {}", theme.title()), Tone::Dim);
-    themes.action = Action::SetTheme(next);
-    out.push(themes);
-    out.push(
-        Entry::command(
-            state,
-            "workspace.open",
-            "Open folder…",
-            "Opens another folder; this one's layout is saved.",
-        )
-        .detail("or pick a recent one below", Tone::Dim),
-    );
-    out.push(
-        Entry::command(
-            state,
-            "git.clone",
-            "Clone a repository…",
-            "Clones a repository by URL into a folder you choose.",
-        )
-        .detail("by URL", Tone::Dim),
-    );
-    out.push(
-        Entry::command(
-            state,
+        row("file.find", "Open a file", "Type a part of its name."),
+        row(
+            "search.project",
+            "Find in files",
+            "Text or a regular expression, in every file.",
+        ),
+        row("terminal.new", "Terminal", "A shell in a pane."),
+        row(
             "palette.open",
             "Every command",
             "Every command by name, with its key.",
-        )
-        .detail("type to search", Tone::Dim),
-    );
-    out
-}
-
-/// The "Recent" rows: up to nine folders, opened by their number.
-fn recent(state: &AppState) -> Vec<Entry> {
-    state
-        .recent
-        .iter()
-        .take(9)
-        .enumerate()
-        .map(|(i, p)| Entry {
-            label: p.file_name().map_or_else(
-                || p.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            ),
-            key: (i + 1).to_string(),
-            detail: tilde(p),
-            tone: Tone::Dim,
-            help: "Opens this folder as you left it.",
-            action: Action::OpenWorkspace(p.clone()),
-        })
-        .collect()
-}
-
-/// The guide: steps that tick themselves off, then the leader keys.
-fn guide(state: &AppState, t: &Theme, g: &Glyphs) -> Vec<Line<'static>> {
-    let folder = state.folder.clone().unwrap_or_default();
-    let steps = [
-        ("Open a folder", "workspace.open", !state.recent.is_empty()),
-        ("Start an agent", "agent.new", !state.agents.is_empty()),
-        ("Create a brain", "brain.create", folder.brain),
-        (
-            "Write a setup",
-            "setup.create",
-            folder.setup || !state.config.setup.is_empty(),
         ),
-    ];
-    let done = steps.iter().filter(|s| s.2).count();
-    let mut out = vec![Line::from(vec![
-        Span::styled("First steps", t.heading()),
-        Span::styled(format!("  {done}/{}", steps.len()), t.dimmed()),
-    ])];
-    let (yes, no) = if g.unicode {
-        ("✓", "○")
-    } else {
-        ("[x]", "[ ]")
-    };
-    for (label, id, ok) in steps {
-        let key = leader_key(state, id);
-        out.push(Line::from(vec![
-            Span::styled(
-                format!("  {} ", if ok { yes } else { no }),
-                Style::new().fg(if ok { t.added } else { t.dim }),
-            ),
-            Span::styled(
-                format!("{label:<16}"),
-                if ok { t.dimmed() } else { t.text() },
-            ),
-            Span::styled(if ok { String::new() } else { key }, t.key_hint()),
-        ]));
-    }
-
-    // The leader keys: the ones worth learning first.
-    let leader = format!("{} ", hefest_tui_state::keymap::LEADER);
-    let after = |id: &str| -> Option<String> {
-        state
-            .keymap
-            .bindings_for(id)
-            .iter()
-            .find_map(|k| k.strip_prefix(&leader).map(str::to_string))
-    };
-    let items: Vec<(String, &str)> = [
-        ("pane.focus_1", "go to pane N"),
-        ("pane.focus_right", "move focus"),
-        ("pane.split_right", "split that way"),
-        ("pane.move", "move pane (arrows)"),
-        ("pane.zoom", "zoom"),
-        ("pane.close", "close pane"),
-        ("help.open", "every shortcut"),
-    ]
-    .into_iter()
-    .filter_map(|(id, text)| {
-        let k = after(id)?;
-        let k = match id {
-            "pane.focus_1" => format!("{k}…9"),
-            "pane.split_right" if g.unicode => k.replace("shift+right", "⇧ arrows"),
-            "pane.split_right" | "pane.focus_right" => k.replace("right", "arrows"),
-            _ => k,
-        };
-        Some((k, text))
-    })
-    .collect();
-    if !items.is_empty() {
-        let w = items
-            .iter()
-            .map(|(k, _)| k.chars().count())
-            .max()
-            .unwrap_or(0);
-        out.push(Line::raw(""));
-        out.push(Line::styled(
-            format!("Panes: {}, then", hefest_tui_state::keymap::LEADER),
-            t.heading(),
-        ));
-        out.extend(items.into_iter().map(|(k, text)| {
-            Line::from(vec![
-                Span::styled(format!("  {k:<w$}  "), t.key_hint()),
-                Span::styled(text, t.text()),
-            ])
-        }));
-    }
+    ]);
     out
+}
+
+/// The next thing worth having here, until all of it is there.
+fn tip(state: &AppState) -> Option<Entry> {
+    let folder = state.folder.as_ref()?;
+    let row = |id, label, help| Some(Entry::command(state, id, label, help));
+    if !folder.brain {
+        return row(
+            "brain.create",
+            "Create a brain",
+            "Notes about this project that Claude Code reads and adds to.",
+        );
+    }
+    if !folder.setup && state.config.setup.is_empty() {
+        return row(
+            "setup.create",
+            "Write a setup",
+            "The files, agents and terminals this folder opens with, in .hefest.yaml.",
+        );
+    }
+    if state.config.awake.when != AwakeWhen::Agents {
+        return row(
+            "awake.agents",
+            "Stay awake for agents",
+            "Keeps the computer awake for as long as an agent works, and no longer.",
+        );
+    }
+    None
+}
+
+/// Conversations, those of this folder first.
+fn past(state: &AppState) -> Vec<Entry> {
+    let here = state.folder.as_ref().map(|f| f.root.as_path());
+    let mut all: Vec<_> = state.past.iter().filter(|p| !p.gone).collect();
+    all.sort_by_key(|p| Some(p.folder.as_path()) != here);
+    let time = super::agents::now();
+    let each = all.into_iter().take(PAST).map(|p| Entry {
+        label: p.title.clone(),
+        key: String::new(),
+        detail: format!("{}, {} ago", place(&p.folder), ago(p.last, time)),
+        help: "Continues this conversation.",
+        action: Action::OpenAgent(p.saved()),
+    });
+    each.collect()
+}
+
+/// Folders, opened by their number.
+fn recent(state: &AppState) -> Vec<Entry> {
+    let here = state.folder.as_ref().map(|f| &f.root);
+    let others = state.recent.iter().filter(|p| Some(*p) != here);
+    let each = others.take(RECENT).enumerate().map(|(i, p)| Entry {
+        label: place(p),
+        key: (i + 1).to_string(),
+        detail: tilde(p),
+        help: "Opens this folder as you left it.",
+        action: Action::OpenWorkspace(p.clone()),
+    });
+    each.collect()
+}
+
+/// What goes on here, in a sentence. What matters stands out.
+fn glance(state: &AppState, t: &Theme) -> Line<'static> {
+    let Some(folder) = &state.folder else {
+        return Line::styled("A terminal cockpit for coding agents.", t.text());
+    };
+    let (working, waiting, _) = agent::summary(state.agents.values());
+    let behind = state.background.iter();
+    let works = |b: &&agent::Background| b.status == Some(hefest_core::AgentStatus::Working);
+    let said = Glance {
+        project: &place(&folder.root),
+        branch: state.git.as_ref().map(|g| g.branch.as_str()),
+        changes: state.git.as_ref().map_or(0, |g| g.changes),
+        working: working + behind.clone().filter(works).count(),
+        waiting: waiting + behind.filter(|b| b.needs_you()).count(),
+    }
+    .say();
+    let spans = said.into_iter().map(|(text, about)| {
+        let style = match about {
+            About::Nothing => t.dimmed(),
+            About::Project | About::Branch | About::Changes => t.heading(),
+            About::Working => Style::new().fg(t.info),
+            About::Waiting => Style::new().fg(t.warn),
+        };
+        Span::styled(text, style)
+    });
+    Line::from(spans.collect::<Vec<_>>())
 }
 
 #[derive(Debug, Default)]
 pub struct WelcomePane {
-    /// "Start" then "Recent", as last drawn.
+    /// As last drawn: what one starts with, what one can go on with, and the tip.
     entries: Vec<Entry>,
-    /// Where "Recent" starts in `entries`.
-    recent_from: usize,
     selected: usize,
     /// Each drawn row and its entry, for clicks.
     rows: Vec<(Rect, usize)>,
@@ -674,135 +378,75 @@ impl Pane for WelcomePane {
             ..area
         };
 
-        // The rows that run something.
-        let mut start = start(state);
-        // On a small screen the recent folders matter more than what one sets once.
-        if area.height < ROOMY {
-            start.retain(|e| !SET_ONCE.contains(&e.label.as_str()));
-        }
-        self.recent_from = start.len();
-        self.entries = start;
-        self.entries.extend(recent(state));
-        self.selected = self.selected.min(self.entries.len().saturating_sub(1));
-        // Rows the list needs: titles, entries, the footer.
-        let recent_rows = if self.entries.len() > self.recent_from {
-            2
-        } else {
-            0
-        };
-        let list_rows = (1 + self.entries.len() + recent_rows + 3) as u16;
-
-        // Header. Wide: the big logo and tagline beside a drawing of a workspace.
-        // Narrower: the big logo alone, then the small one with the tagline beside it.
-        let mut head: Vec<Line<'_>> = Vec::new();
-        let tagline = [
-            Line::styled(
-                "A terminal cockpit for coding agents: code, git, shells, and many",
-                t.text(),
-            ),
-            Line::styled(
-                "Claude Code / Copilot agents side by side, with live status and alerts.",
-                t.text(),
-            ),
-            Line::styled(
-                format!(
-                    "v{} {} {} for every shortcut {} {} for every command",
-                    env!("CARGO_PKG_VERSION"),
-                    g.dot,
-                    leader_key(state, "help.open"),
-                    g.dot,
-                    leader_key(state, "palette.open"),
-                ),
-                t.dimmed(),
-            ),
+        // Each group with its title.
+        let mut go_on = past(state);
+        go_on.extend(recent(state));
+        let groups = [
+            ("", start(state)),
+            ("Go on with", go_on),
+            ("Worth a try", tip(state).into_iter().collect()),
         ];
+        let titles: Vec<(usize, &str)> = groups
+            .iter()
+            .scan(0, |from, (title, all)| {
+                let at = *from;
+                *from += all.len();
+                Some((at, *title, all.is_empty()))
+            })
+            .filter(|(_, title, empty)| !empty && !title.is_empty())
+            .map(|(at, title, _)| (at, title))
+            .collect();
+        self.entries = groups.into_iter().flat_map(|g| g.1).collect();
+        self.selected = self.selected.min(self.entries.len().saturating_sub(1));
+        let list_rows = (self.entries.len() + 2 * titles.len()) as u16;
+
+        // The logo: big where the list still has room below it, and then, in a wide pane, with a
+        // drawing of a workspace beside it.
         let big_w = BIG_LOGO[0].chars().count() as u16;
-        // The big header needs room below it for the keys.
-        let big = g.unicode && area.width >= big_w + 2 && area.height >= list_rows + 11;
-        let sketch = big && area.width >= big_w.max(73) + 4 + SKETCH_W as u16;
+        let big = g.unicode && area.width >= big_w + 2 && area.height >= list_rows + 13;
+        let mut head: Vec<Line<'_>> = Vec::new();
         if big {
             // White-hot at the top, cooling to the accent.
             let heat = [t.fg, t.warn, t.modified, t.accent, t.accent, t.removed];
-            let logo_lines: Vec<Line<'_>> = BIG_LOGO
-                .iter()
-                .zip(heat)
-                .map(|(l, c)| Line::styled(*l, Style::new().fg(c)))
-                .collect();
-            let mut left = logo_lines;
-            left.push(Line::raw(""));
-            left.extend(tagline.iter().cloned());
-            if sketch {
-                let lw = big_w.max(73) + 4;
-                let mut sketch_lines: Vec<Line<'_>> = SKETCH
-                    .iter()
-                    .map(|row| {
-                        Line::from(
-                            row.iter()
-                                .map(|(text, ink)| Span::styled(*text, ink_style(t, *ink)))
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                    .collect();
-                sketch_lines.push(Line::styled(
-                    format!("{:^SKETCH_W$}", "every agent's status at a glance"),
-                    t.dimmed(),
-                ));
-                let rows = left.len().max(sketch_lines.len());
-                for r in 0..rows {
-                    let l = left.get(r).cloned().unwrap_or_default();
-                    let pad = usize::from(lw).saturating_sub(l.width());
-                    let mut spans = l.spans;
-                    spans.push(Span::raw(" ".repeat(pad)));
-                    if let Some(sk) = sketch_lines.get(r) {
-                        spans.extend(sk.spans.iter().cloned());
-                    }
-                    head.push(Line::from(spans));
-                }
-            } else {
-                head = left;
-            }
+            let rows = BIG_LOGO.iter().zip(heat);
+            head.extend(rows.map(|(l, c)| Line::styled(*l, Style::new().fg(c))));
         } else {
-            // Compact: the small logo with a short tagline beside it (or under it).
             let logo: &[&str] = if g.unicode { &LOGO } else { &LOGO_ASCII };
-            let short = [
-                Line::styled("A terminal cockpit for coding agents", t.text()),
-                Line::styled(
-                    format!(
-                        "v{} {} {} every shortcut",
-                        env!("CARGO_PKG_VERSION"),
-                        g.dot,
-                        leader_key(state, "help.open")
-                    ),
-                    t.dimmed(),
-                ),
-            ];
-            let logo_w = logo.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-            if usize::from(area.width) >= logo_w + 3 + 40 {
-                for i in 0..logo.len().max(short.len()) {
-                    let l = logo.get(i).copied().unwrap_or("");
-                    let mut spans = vec![Span::styled(
-                        format!("{l:<logo_w$}   "),
-                        Style::new().fg(t.accent),
-                    )];
-                    if let Some(tl) = short.get(i) {
-                        spans.extend(tl.spans.iter().cloned());
-                    }
-                    head.push(Line::from(spans));
-                }
-            } else {
-                head.extend(
-                    logo.iter()
-                        .map(|l| Line::styled(*l, Style::new().fg(t.accent))),
-                );
-                head.extend(short);
-            }
+            let rows = logo.iter();
+            head.extend(rows.map(|l| Line::styled(*l, Style::new().fg(t.accent))));
         }
-        head.push(Line::raw(""));
-        let head_h = (head.len() as u16).min(area.height);
+        let logo_h = (head.len() as u16).min(area.height);
         Paragraph::new(head).render(area, buf);
+        let said = Paragraph::new(glance(state, t)).wrap(Wrap { trim: true });
+        let left_w = 64.min(area.width);
+        let drawn = big && area.width >= left_w + 4 + SKETCH_W as u16;
+        if drawn {
+            let rows = SKETCH.iter().map(|row| {
+                let each = row.iter();
+                let spans = each.map(|(text, ink)| Span::styled(*text, ink_style(t, *ink)));
+                Line::from(spans.collect::<Vec<_>>())
+            });
+            let place = Rect {
+                x: area.x + left_w + 4,
+                width: SKETCH_W as u16,
+                ..area
+            };
+            Paragraph::new(rows.collect::<Vec<_>>()).render(place, buf);
+        }
+        let room = Rect {
+            y: area.y + (logo_h + 1).min(area.height),
+            height: area.height.saturating_sub(logo_h + 1).min(3),
+            // It is read in one go: not wider than a page.
+            width: if drawn { left_w } else { area.width.min(90) },
+            ..area
+        };
+        let length = glance(state, t).width() as u16;
+        let said_h = length.div_ceil(room.width.max(1)).clamp(1, 3);
+        said.render(room, buf);
+        let head_h = (logo_h + 1 + said_h + 1).min(area.height);
 
         // The bottom: what the selected row does, and how to choose.
-        let footer_h = if area.height >= head_h + 14 { 2 } else { 0 };
+        let footer_h = if area.height >= head_h + 12 { 2 } else { 0 };
         if footer_h > 0 {
             let help = self.entries.get(self.selected).map_or("", |e| e.help);
             let (arrows, sep) = if g.unicode {
@@ -810,13 +454,11 @@ impl Pane for WelcomePane {
             } else {
                 ("up/down", "-")
             };
+            let help_key = leader_key(state, "help.open");
             let lines = vec![
-                Line::styled(help.to_string(), t.text()),
+                Line::styled(help, t.text()),
                 Line::styled(
-                    format!(
-                        "{arrows} choose {sep} enter run {sep} 1-9 a recent folder {sep} {} every command",
-                        leader_key(state, "palette.open")
-                    ),
+                    format!("{arrows} choose {sep} enter run {sep} {help_key} every shortcut"),
                     t.dimmed(),
                 ),
             ];
@@ -837,42 +479,18 @@ impl Pane for WelcomePane {
             ..area
         };
 
-        // Left: "Start" and "Recent", one line per entry (None: a title or a gap).
-        let lw = self
-            .entries
-            .iter()
-            .map(|e| e.label.chars().count())
-            .max()
-            .unwrap_or(0);
-        let kw = self
-            .entries
-            .iter()
-            .map(|e| e.key.chars().count())
-            .max()
-            .unwrap_or(0);
-        let mut left: Vec<(Line<'static>, Option<usize>)> = Vec::new();
-        let title = match &state.folder {
-            Some(f) => Line::from(vec![
-                Span::styled("Start", t.heading()),
-                Span::styled(
-                    format!(
-                        "  {}  {}",
-                        f.root
-                            .file_name()
-                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-                        tilde(&f.root)
-                    ),
-                    t.dimmed(),
-                ),
-            ]),
-            None => Line::styled("Start", t.heading()),
+        // One line per entry (None: a title or a gap).
+        let widest = |of: fn(&Entry) -> &String, most: usize| {
+            let all = self.entries.iter().map(|e| of(e).chars().count());
+            all.max().unwrap_or(0).min(most)
         };
-        left.push((title, None));
+        let (lw, kw) = (widest(|e| &e.label, 40), widest(|e| &e.key, 20));
+        let mut left: Vec<(Line<'static>, Option<usize>)> = Vec::new();
         let selected_style = Style::new().bg(t.selection_bg);
         for (i, e) in self.entries.iter().enumerate() {
-            if i == self.recent_from {
+            if let Some((_, title)) = titles.iter().find(|(at, _)| *at == i) {
                 left.push((Line::raw(""), None));
-                left.push((Line::styled("Recent", t.heading()), None));
+                left.push((Line::styled(title.to_string(), t.heading()), None));
             }
             let chosen = ctx.focused && i == self.selected;
             let marker = match (chosen, g.unicode) {
@@ -880,42 +498,17 @@ impl Pane for WelcomePane {
                 (true, false) => "> ",
                 _ => "  ",
             };
-            let tone = match e.tone {
-                Tone::Dim => t.dimmed(),
-                Tone::Good => Style::new().fg(t.added),
-                Tone::Busy => Style::new().fg(t.info),
-                Tone::Warn => Style::new().fg(t.warn),
-            };
+            let label = crate::view::fit(&e.label, lw, g.ellipsis);
             let mut line = Line::from(vec![
                 Span::styled(marker, Style::new().fg(t.accent)),
-                Span::styled(format!("{:<lw$}  ", e.label), t.text()),
+                Span::styled(format!("{label:<lw$}  "), t.text()),
                 Span::styled(format!("{:<kw$}  ", e.key), t.key_hint()),
-                Span::styled(e.detail.clone(), tone),
+                Span::styled(e.detail.clone(), t.dimmed()),
             ]);
             if chosen {
                 line = line.style(selected_style);
             }
             left.push((line, Some(i)));
-        }
-
-        // Right: the guide, beside the list when it fits, else under it when there is room.
-        let guide = guide(state, t, g);
-        let width = |lines: &[Line<'_>]| lines.iter().map(Line::width).max().unwrap_or(0) as u16;
-        let left_w = left.iter().map(|(l, _)| l.width()).max().unwrap_or(0) as u16;
-        let gap = 4;
-        let beside = body.width >= left_w + gap + width(&guide);
-        if !beside && left.len() + 1 + guide.len() <= usize::from(body.height) {
-            left.push((Line::raw(""), None));
-            left.extend(guide.iter().cloned().map(|l| (l, None)));
-        } else if beside {
-            Paragraph::new(guide).render(
-                Rect {
-                    x: body.x + left_w + gap,
-                    width: body.width - left_w - gap,
-                    ..body
-                },
-                buf,
-            );
         }
 
         // Scroll the list so the selected row shows.
@@ -925,7 +518,6 @@ impl Pane for WelcomePane {
             .unwrap_or(0);
         let skip = (sel_line + 1).saturating_sub(usize::from(body.height));
         self.rows.clear();
-        let list_w = if beside { left_w } else { body.width };
         for (row, (line, entry)) in left
             .into_iter()
             .skip(skip)
@@ -935,7 +527,7 @@ impl Pane for WelcomePane {
             let rect = Rect {
                 x: body.x,
                 y: body.y + row as u16,
-                width: list_w,
+                width: body.width,
                 height: 1,
             };
             if let Some(i) = entry {
@@ -954,12 +546,8 @@ impl Pane for WelcomePane {
         }
         match key.code {
             KeyCode::Char(c @ '1'..='9') => {
-                let i = self.recent_from + (c as usize - '1' as usize);
-                if i < self.entries.len() {
-                    self.run(i)
-                } else {
-                    PaneOutcome::Ignored
-                }
+                let folder = self.entries.iter().position(|e| e.key == c.to_string());
+                folder.map_or(PaneOutcome::Ignored, |i| self.run(i))
             }
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
@@ -1000,31 +588,37 @@ mod tests {
     }
 
     #[test]
-    fn rows_follow_the_folder_and_run_their_command() {
+    fn rows_run_their_command() {
         let mut state = AppState::new(Config::default(), Keymap::defaults());
-        state.recent = vec![PathBuf::from("/w/a"), PathBuf::from("/w/b")];
-        let labels =
-            |s: &AppState| -> Vec<String> { start(s).into_iter().map(|e| e.label).collect() };
-        assert!(labels(&state).contains(&"Create a brain".to_string()));
-        assert!(labels(&state).contains(&"Write a setup".to_string()));
-        state.folder = Some(Folder {
-            root: PathBuf::from("/w/a"),
-            brain: true,
-            setup: true,
-        });
-        assert!(labels(&state).contains(&"Brain".to_string()));
-        assert!(labels(&state).contains(&"Open the setup".to_string()));
+        let folder = |brain, setup| {
+            Some(Folder {
+                root: PathBuf::from("/w/here"),
+                brain,
+                setup,
+            })
+        };
+        let named = |s: &AppState| tip(s).map(|e| e.label);
+        assert_eq!(named(&state), None);
+        // One thing worth a try after the other.
+        state.folder = folder(false, false);
+        assert_eq!(named(&state).as_deref(), Some("Create a brain"));
+        state.folder = folder(true, false);
+        assert_eq!(named(&state).as_deref(), Some("Write a setup"));
+        state.folder = folder(true, true);
+        assert_eq!(named(&state).as_deref(), Some("Stay awake for agents"));
+        state.config.awake.when = AwakeWhen::Agents;
+        assert_eq!(named(&state), None);
 
+        state.recent = ["/w/here", "/w/a", "/w/b"].map(PathBuf::from).to_vec();
         let mut p = WelcomePane::new();
         p.entries = start(&state);
-        p.recent_from = p.entries.len();
         p.entries.extend(recent(&state));
         // enter runs the first row: a new agent.
         assert!(matches!(
             p.handle_key(key(KeyCode::Enter)),
             PaneOutcome::Action(Action::NewAgent { .. })
         ));
-        // Up from the top wraps to the last recent folder; 1 opens the first.
+        // Up from the top wraps to the last folder; 1 opens the first, which is not this one.
         assert!(matches!(
             p.handle_key(key(KeyCode::Up)),
             PaneOutcome::Consumed
@@ -1040,6 +634,34 @@ mod tests {
             PaneOutcome::Ignored
         ));
     }
+
+    #[test]
+    fn conversations_of_this_folder_come_first() {
+        let mut state = AppState::new(Config::default(), Keymap::defaults());
+        state.folder = Some(Folder {
+            root: PathBuf::from("/w/here"),
+            brain: false,
+            setup: false,
+        });
+        let one = |title: &str, folder: &str, gone| agent::Past {
+            session: title.into(),
+            program: "claude".into(),
+            title: title.into(),
+            first: String::new(),
+            folder: folder.into(),
+            gone,
+            branch: None,
+            last: 0,
+        };
+        state.past = vec![
+            one("Gone", "/w/old", true),
+            one("There", "/w/there", false),
+            one("Here", "/w/here", false),
+        ];
+        let labels: Vec<_> = past(&state).into_iter().map(|e| e.label).collect();
+        assert_eq!(labels, ["Here", "There"]);
+    }
+
     #[test]
     fn a_new_release_leads_the_list() {
         let mut state = AppState::new(Config::default(), Keymap::defaults());
