@@ -279,3 +279,42 @@ fn lines_are_counted_on_both_sides() {
     let counts = counts.follow(&r, &r.status().unwrap());
     assert_eq!(counts.of("new", false), Some((3, 0)));
 }
+
+/// What is staged may be large where the file itself is small, or gone.
+#[test]
+fn large_versions_are_not_counted() {
+    let d = Demo::new();
+    let large = "a line\n".repeat(200_000);
+    d.write("was", &large);
+    d.write("is", "one\n");
+    d.commit("base");
+    d.write("was", "one\n");
+    d.write("is", &large);
+    d.git(&["add", "-A"]);
+    d.write("is", "one\n");
+    d.write("small", "one\n");
+    let r = d.repo();
+    let counts = Counts::default().follow(&r, &r.status().unwrap());
+    assert_eq!(counts.of("was", true), None);
+    assert_eq!(counts.of("is", true), None);
+    assert_eq!(counts.of("is", false), None);
+    assert_eq!(counts.of("small", false), Some((1, 0)));
+}
+
+/// A repository from someone else: git's message there may be a link to a file of the user's.
+#[cfg(unix)]
+#[test]
+fn a_message_that_is_a_link_is_not_read() {
+    let d = Demo::merging();
+    let r = d.repo();
+    assert!(r.prepared_message().is_some());
+    let other = tempfile::tempdir().unwrap();
+    let secret = other.path().join("key");
+    std::fs::write(&secret, "secret\n").unwrap();
+    let message = r.git_dir().join("MERGE_MSG");
+    std::fs::remove_file(&message).unwrap();
+    std::os::unix::fs::symlink(&secret, &message).unwrap();
+    assert_eq!(r.prepared_message(), None);
+    let status = r.status().unwrap();
+    assert!(!status.merging.unwrap().theirs.contains("secret"));
+}

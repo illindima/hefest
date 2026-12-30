@@ -505,7 +505,8 @@ impl App {
             }
         };
         if let Some(p) = self.panes.get_mut(agent) {
-            p.handle_paste(&text);
+            let mode = p.as_terminal().map(Terminal::mode).unwrap_or_default();
+            p.handle_paste(&hefest_term::typed(&text, mode));
         }
         self.dispatch(Action::FocusPane(agent));
     }

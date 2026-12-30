@@ -231,6 +231,32 @@ impl Repo {
         }
     }
 
+    /// How large `rel` is in the given version, without reading it.
+    pub(crate) fn size(&self, rel: &str, version: Version) -> Result<u64> {
+        let repo = self.local();
+        let id = match version {
+            Version::Worktree => {
+                let there = self.abs(rel).symlink_metadata();
+                return Ok(there.map_or(0, |m| m.len()));
+            }
+            Version::Head => {
+                let Ok(tree) = repo.head_tree() else {
+                    return Ok(0);
+                };
+                let entry = tree.lookup_entry_by_path(rel).map_err(GitError::gix)?;
+                entry.filter(|e| e.mode().is_blob()).map(|e| e.object_id())
+            }
+            Version::Index => {
+                let index = repo.index_or_empty().map_err(GitError::gix)?;
+                index.entry_by_path(rel.into()).map(|e| e.id)
+            }
+        };
+        let Some(id) = id else {
+            return Ok(0);
+        };
+        Ok(repo.find_header(id).map_err(GitError::gix)?.size())
+    }
+
     /// The index mode of `rel` (`100644`, `100755`, `120000`), if it is in the index.
     pub fn index_mode(&self, rel: &str) -> Result<Option<u32>> {
         let index = self.local().index_or_empty().map_err(GitError::gix)?;

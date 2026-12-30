@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use hefest_core::model::git::{LineCounts, Side, Status};
 
-use crate::Repo;
+use crate::{Repo, Version};
 
 /// Of more files than this nobody reads the numbers.
 const MOST: usize = 400;
@@ -53,10 +53,17 @@ impl Counts {
             let now = [index, if staged { head } else { file }];
             let key = (path.clone(), staged);
             let old = self.known.get(&key).copied().filter(|(at, _)| *at == now);
-            let large = file.is_some_and(|(_, len)| len > LARGE);
             let lines = old.unwrap_or_else(|| {
                 let side = if staged { Side::Staged } else { Side::Unstaged };
-                let view = (!large)
+                // Both that are compared: what is in git may be large where the file is not.
+                let both = match side {
+                    Side::Staged => [Version::Head, Version::Index],
+                    Side::Unstaged => [Version::Index, Version::Worktree],
+                };
+                let small = |v| repo.size(path, v).is_ok_and(|len| len <= LARGE);
+                let view = both
+                    .into_iter()
+                    .all(small)
                     .then(|| repo.diff_file(path, side, 0).ok())
                     .flatten();
                 let view = view.filter(|v| !v.binary);

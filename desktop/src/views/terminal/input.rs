@@ -78,7 +78,15 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Types text into a prompt, for the user to send.
+    /// Types text into a prompt as it is, for the user to send.
+    pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(term) = &self.term {
+            let text = hefest_term::typed(text, term.mode());
+            self.paste_text(&text, cx);
+        }
+    }
+
+    /// Types a line into a prompt, for the user to send.
     pub fn add_line(&mut self, text: &str, cx: &mut Context<Self>) {
         if let Some(term) = &self.term {
             let text = hefest_term::unsent(text, term.mode());

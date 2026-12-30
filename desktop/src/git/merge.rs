@@ -88,6 +88,8 @@ impl Workspace {
              the conflict markers out. Tell me where the two do not go together. Do not commit. ",
             files.join(" ")
         );
+        // Names come from the repository: a line break in one must not end the sentence.
+        let text = text.replace(char::is_control, " ");
         self.send_text(text, window, cx);
     }
 

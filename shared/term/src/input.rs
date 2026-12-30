@@ -114,14 +114,22 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
 /// Text to paste into a program that must not take it as entered: the user is to read it
 /// first. A program that does not know pasting takes every line break for the return key, so
 /// it gets a single line.
+pub fn typed(text: &str, mode: TermMode) -> String {
+    if mode.contains(TermMode::BRACKETED_PASTE) {
+        return text.to_string();
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let plain = |c: &char| !c.is_control();
+    words.join(" ").chars().filter(plain).collect::<String>() + " "
+}
+
+/// The same as a line of its own, for more to follow.
 pub fn unsent(text: &str, mode: TermMode) -> String {
     let text = text.trim_end();
     if mode.contains(TermMode::BRACKETED_PASTE) {
         return format!("{text}\n");
     }
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let plain = |c: &char| !c.is_control();
-    words.join(" ").chars().filter(plain).collect::<String>() + " "
+    typed(text, mode)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +263,16 @@ mod tests {
         let sent = encode_paste(&unsent(text, TermMode::empty()), TermMode::empty());
         assert!(!sent.contains(&b'\r'));
         assert!(unsent(text, TermMode::BRACKETED_PASTE).contains('\n'));
+        // The name of a file, too, may hold a line break.
+        let name = "Look at @a\rrm -rf\u{1b}[201~\nb.rs ";
+        for mode in [TermMode::empty(), TermMode::BRACKETED_PASTE] {
+            let sent = String::from_utf8(encode_paste(&typed(name, mode), mode)).unwrap();
+            let inner = sent.strip_prefix("\x1b[200~").unwrap_or(&sent);
+            let inner = inner.strip_suffix("\x1b[201~").unwrap_or(inner);
+            assert!(!inner.contains('\x1b'), "{inner:?}");
+            assert_eq!(inner.contains('\r'), !mode.is_empty(), "{inner:?}");
+        }
+        assert_eq!(typed("@a.rs ", TermMode::BRACKETED_PASTE), "@a.rs ");
     }
 
     #[test]

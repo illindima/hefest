@@ -8,6 +8,9 @@ use hefest_core::model::git::{Clash, InConflict, Merging, Operation, Status, Tak
 
 use crate::{GitError, Repo, Result, Version};
 
+/// Of what git wrote down about an operation: a message, a name, a number.
+const MOST: u64 = 1024 * 1024;
+
 /// How going on with an operation went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Went {
@@ -18,7 +21,12 @@ pub enum Went {
 
 impl Repo {
     fn git_text(&self, name: &str) -> Option<String> {
-        let text = std::fs::read_to_string(self.git_dir().join(name)).ok()?;
+        let file = self.git_dir().join(name);
+        // The folder may come from someone else: no link out of it, and nothing endless.
+        if hefest_sys::files::leaves(self.git_dir(), &file) {
+            return None;
+        }
+        let text = hefest_sys::files::read_text(&file, MOST).ok()?;
         Some(text.trim_end().to_string())
     }
 

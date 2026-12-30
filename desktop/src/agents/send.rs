@@ -47,7 +47,7 @@ impl Workspace {
             return;
         };
         let view = a.view.clone();
-        view.update(cx, |v, cx| v.paste_text(&text, cx));
+        view.update(cx, |v, cx| v.type_text(&text, cx));
         self.show(&Item::Terminal(view), window, cx);
     }
 
