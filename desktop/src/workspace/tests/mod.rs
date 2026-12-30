@@ -10,6 +10,7 @@ pub mod agents;
 mod code;
 mod control;
 mod files;
+mod merge;
 mod panes;
 mod program;
 mod repos;

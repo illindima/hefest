@@ -352,7 +352,7 @@ impl Repo {
                 _ => "",
             };
             let what = match change {
-                None if e.conflict => "in conflict",
+                None if e.conflict.is_some() => "in conflict",
                 None => continue,
                 Some(Change::Added | Change::Untracked) => "added",
                 Some(Change::Deleted) => "deleted",

@@ -12,6 +12,7 @@ mod branches;
 mod commit;
 mod diffs;
 mod marks;
+mod merge;
 mod panel;
 mod remote;
 
@@ -27,10 +28,12 @@ use futures::channel::oneshot;
 use gpui::{App, Context, Entity, FocusHandle, Focusable, Subscription, Window, prelude::*};
 use hefest_core::DiffTarget;
 use hefest_core::model::git::{Blame, Change, Status};
-use hefest_git::{Due, GitError, Looks, Next, Repo};
+use hefest_editor::merge::Merge;
+use hefest_git::{Counts, Due, GitError, Looks, Next, Repo};
 
 use crate::base::input::{Input, InputEvent};
 use crate::base::theme::Theme;
+use crate::frame::side::Section;
 use crate::panes::Item;
 use crate::views::diff::DiffView;
 use crate::workspace::Workspace;
@@ -72,6 +75,12 @@ pub struct Git {
     pub message: Entity<Input>,
     amend: bool,
     committing: bool,
+    /// Lines each change adds and removes.
+    counts: Arc<Counts>,
+    /// What was decided about files in conflict, and is not in them yet.
+    pub(crate) decided: HashMap<String, Merge>,
+    /// The message git had for the merge.
+    prepared: Option<String>,
     /// In the panel only its name is there, if it is one of several.
     folded: bool,
     /// An agent is writing the message: this stops it.
@@ -87,8 +96,12 @@ enum Part {
 }
 
 enum Row {
+    /// Between two parts.
+    Gap,
     Head(Part, usize),
     File(Part, String, Change),
+    /// Nothing is staged, though something is changed.
+    NoneStaged,
 }
 
 impl Git {
@@ -115,6 +128,9 @@ impl Git {
             message,
             amend: false,
             committing: false,
+            counts: Arc::default(),
+            decided: HashMap::new(),
+            prepared: None,
             folded: false,
             writing: None,
             _events: events,
@@ -164,6 +180,7 @@ impl Git {
             .chain(s.untracked())
             .map(|e| file(Part::Changes, &e.path, &e.unstaged))
             .collect();
+        let changed = !changes.is_empty();
         let parts = [
             (Part::Conflicts, conflicts),
             (Part::Staged, staged),
@@ -171,9 +188,18 @@ impl Git {
         ];
         let mut rows = Vec::new();
         for (part, files) in parts {
-            if !files.is_empty() {
-                rows.push(Row::Head(part, files.len()));
-                rows.extend(files);
+            // What goes into the commit is a place that is always there.
+            let none = part == Part::Staged && changed && files.is_empty();
+            if files.is_empty() && !none {
+                continue;
+            }
+            if !rows.is_empty() {
+                rows.push(Row::Gap);
+            }
+            rows.push(Row::Head(part, files.len()));
+            rows.extend(files);
+            if none {
+                rows.push(Row::NoneStaged);
             }
         }
         rows
@@ -516,12 +542,21 @@ impl Workspace {
             }
             Next::Look(due) => due,
         };
+        // Only for the panel: they take longer than all the rest.
+        let counts = (self.section == Section::Git).then(|| self.git.counts.clone());
         self.git_job(
             move |repo| {
                 let start = Instant::now();
-                (repo.look(&due), start.elapsed())
+                let status = repo.look(&due);
+                let took = start.elapsed();
+                let counts = status.as_ref().ok().zip(counts);
+                let counts = counts.map(|(s, c)| c.follow(repo, s));
+                (status, took, counts)
             },
-            |this, (status, took), _, cx| {
+            |this, (status, took, counts), _, cx| {
+                if let Some(counts) = counts {
+                    this.git.counts = Arc::new(counts);
+                }
                 this.git.looks.done(took, Instant::now());
                 match status {
                     Ok(s) => this.on_status(s, cx),
@@ -535,6 +570,7 @@ impl Workspace {
 
     fn on_status(&mut self, status: Status, cx: &mut Context<Self>) {
         let changed = self.git.status.as_ref() != Some(&status);
+        self.git.decided.retain(|p, _| status.clash(p).is_some());
         self.git.changes.clear();
         self.git.folders.clear();
         for e in &status.entries {
@@ -549,6 +585,7 @@ impl Workspace {
             self.git.changes.insert(rel, change);
         }
         self.git.status = Some(status);
+        self.prepare_message(cx);
         let editors: Vec<_> = self.editors().cloned().collect();
         let id = self.git.id();
         for e in editors {
@@ -557,7 +594,10 @@ impl Workspace {
                 self.load_base(&e, cx);
             }
         }
-        let is_it = |d: &DiffView| d.repo == id && matches!(d.target, DiffTarget::File { .. });
+        let is_it = |d: &DiffView| {
+            let one = matches!(d.target, DiffTarget::File { .. } | DiffTarget::Conflicts(_));
+            d.repo == id && one
+        };
         let diffs: Vec<_> = self
             .items()
             .filter_map(|i| match i {

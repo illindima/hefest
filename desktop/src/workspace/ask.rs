@@ -80,6 +80,10 @@ impl Workspace {
     pub fn ask_trust(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.trust_asked.insert(root.clone());
         let name = root.file_name().unwrap_or(root.as_os_str());
+        #[cfg(feature = "drive")]
+        if crate::drive::says_yes("Do you trust the authors?", "") {
+            return self.set_trust(&root, true, cx);
+        }
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("Do you trust the authors of “{}”?", name.to_string_lossy()),

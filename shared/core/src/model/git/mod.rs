@@ -40,7 +40,9 @@ mod trees;
 pub use diff::{CommitInfo, FileDiffView, PickedLine, Side};
 pub use log::{Commit, GraphBuilder};
 pub use refs::{Blame, BlameLine, Branch, LineStory, Stash, Worktree};
-pub use status::{Change, Entry, Head, Operation, Status};
+pub use status::{
+    Change, Clash, Entry, Head, InConflict, LineCounts, Merging, Operation, Status, Taken,
+};
 pub use trees::{RepoTrees, TreeFile, TreeState, home_of};
 
 /// Short form of an object id.

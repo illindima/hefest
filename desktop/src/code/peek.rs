@@ -139,7 +139,7 @@ impl Workspace {
         let spot = view.box_of(p.at)?;
         let text = view.text_bounds();
         let (_, hit) = p.found.get(p.selected)?;
-        let row = (t.size.quote * 1.54).round();
+        let row = (t.size.quote * crate::base::sizes::CODE_LINE).round();
         let high = ROWS * row + t.size.control + 2.;
         let (dir, name) = hit.rel.rsplit_once('/').unwrap_or(("", &hit.rel));
         let (image, tint) = t.file(name);

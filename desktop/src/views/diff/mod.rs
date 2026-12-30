@@ -3,6 +3,7 @@
 //! asked for. Hunks and selected lines can be staged, unstaged or thrown away.
 
 mod draw;
+mod merge;
 mod place;
 
 use std::ops::Range;
@@ -16,9 +17,10 @@ use gpui::{
 use hefest_core::DiffTarget;
 use hefest_core::config::{DiffConfig, DiffLayout};
 use hefest_core::model::files::{Places, folder_name};
-use hefest_core::model::git::{PickedLine, short};
-use hefest_diff::{FileStatus, LineKind, Resolution, Segment};
+use hefest_core::model::git::{PickedLine, Taken, short};
+use hefest_diff::{FileStatus, LineKind, Resolution};
 use hefest_editor::Hl;
+use hefest_editor::merge::{InMerge, MergeRow};
 use hefest_editor::review::{Review, ReviewFile, ReviewRow, Show};
 
 use crate::base::actions::Copy as CopyText;
@@ -27,6 +29,7 @@ use crate::base::ui::lines_label;
 use crate::base::ui::{button, chip, icon, tip, tool_button};
 use crate::base::wheel::Turns;
 use crate::views::editor::zoom_action;
+use merge::Clashed;
 
 /// Rows kept above a change that is jumped to: the lines that lead to it.
 const LEAD: usize = 5;
@@ -40,8 +43,9 @@ pub enum Content {
         message: String,
         files: Vec<ReviewFile>,
     },
-    /// The conflicted file's text.
-    Conflicts(String),
+    Conflicts(InMerge),
+    /// The file was in conflict, and is not any more.
+    Resolved,
     Error(String),
 }
 
@@ -54,6 +58,23 @@ pub enum DiffEvent {
         path: String,
         text: String,
         done: bool,
+    },
+    /// Something was decided that is not in the file yet.
+    Decided,
+    /// Take a side of the file as a whole.
+    Take(String, Taken),
+    /// It is right as it is.
+    MarkResolved(String),
+    /// Bring its conflicts back.
+    Unresolve(String),
+    /// Edit what comes of a conflict: its number, and what to begin with.
+    Edit(usize, String),
+    /// Have an agent resolve the file.
+    Help(String),
+    /// Stage all of the file, or take all of it out again.
+    Whole {
+        path: String,
+        stage: bool,
     },
     /// Say something about these lines to an agent. `about` begins with `@` and the path.
     Comment {
@@ -114,10 +135,8 @@ enum Row {
     Code(usize, ReviewRow),
     /// A row of a remark, and whether it is its first one.
     Remark(usize, bool),
-    Text(usize),
-    Choose(usize),
-    /// A line of conflict `.0`: `.1` is ours (0), the common ancestor (1) or theirs (2).
-    Part(usize, u8, usize),
+    /// Of a file in conflict. Some take two rows: whether this is the second one.
+    Merge(MergeRow, bool),
 }
 
 /// What a row is about, whatever number it has.
@@ -141,10 +160,8 @@ pub struct DiffView {
     /// The rows of its remarks.
     said: Vec<String>,
     message: Vec<String>,
-    segments: Vec<Segment>,
-    choices: Vec<Resolution>,
-    /// Lines of the conflict view, by row.
-    texts: Vec<String>,
+    /// The file in conflict.
+    clash: Option<Clashed>,
     note: Option<String>,
     rows: Vec<Row>,
     style: DiffConfig,
@@ -202,9 +219,7 @@ impl DiffView {
             about: None,
             said: Vec::new(),
             message: Vec::new(),
-            segments: Vec::new(),
-            choices: Vec::new(),
-            texts: Vec::new(),
+            clash: None,
             note: None,
             rows: Vec::new(),
             style,
@@ -233,6 +248,9 @@ impl DiffView {
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         let (old, new) = (self.theme.size, theme.size);
         self.theme = theme;
+        if let Some(editor) = self.editing().cloned() {
+            editor.update(cx, |e, cx| e.set_theme(theme, cx));
+        }
         self.lay_out();
         let at = self.zoom_at.take();
         if old.code_row != new.code_row {
@@ -306,7 +324,11 @@ impl DiffView {
     }
 
     fn divides(&self) -> bool {
-        self.style.view.divides((self.width / self.char()) as usize)
+        let view = match self.target {
+            DiffTarget::Conflicts(_) => DiffLayout::Auto,
+            _ => self.style.view,
+        };
+        view.divides((self.width / self.char()) as usize)
     }
 
     /// How wide the code of one side is.
@@ -355,8 +377,8 @@ impl DiffView {
         if self.target != target {
             self.target = target;
             self.place = None;
-            self.segments.clear();
-            self.choices.clear();
+            self.clash = None;
+            self.split = self.divides();
             self.land = Some(land);
             cx.notify();
         }
@@ -456,6 +478,15 @@ impl DiffView {
         {
             return;
         }
+        let content = match content {
+            Content::Conflicts(file) => return self.show_clash(Clashed::new(file), cx),
+            Content::Resolved => return self.show_clash(Clashed::Resolved, cx),
+            Content::Error(_) | Content::Loading => content,
+            other => {
+                self.clash = None;
+                other
+            }
+        };
         let at = self.picked.map_or(self.top(), |p| p.1);
         let at = match self.spot(at) {
             Some(Spot::Line(f, i)) => Some((f, self.files[f].review.new_number(i))),
@@ -483,21 +514,7 @@ impl DiffView {
                 self.message.push(String::new());
                 self.files = files;
             }
-            Content::Conflicts(text) => match hefest_diff::parse_conflicts(&text) {
-                Some(segments) => {
-                    let n = segments
-                        .iter()
-                        .filter(|s| matches!(s, Segment::Conflict(_)))
-                        .count();
-                    self.segments = segments;
-                    self.choices = vec![Resolution::Unresolved; n];
-                }
-                None => {
-                    self.note = Some(
-                        "No conflicts are left in this file. Stage it to mark it resolved.".into(),
-                    );
-                }
-            },
+            Content::Conflicts(_) | Content::Resolved => {}
         }
         for (i, file) in self.files.iter_mut().enumerate() {
             if self.style.whole_file {

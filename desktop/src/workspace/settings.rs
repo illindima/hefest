@@ -160,6 +160,17 @@ impl Workspace {
         }));
     }
 
+    /// The sizes the app comes with, whatever `config.yaml` says until now.
+    pub fn default_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keeping_zoom = None;
+        self.config.desktop.reset_sizes();
+        self.restyle(window, cx);
+        self.say("Text is as large as at first".into(), cx);
+        let by_hand = "app.text_size, explorer_size, editor_size and terminal_size";
+        let new = DesktopConfig::with_default_sizes;
+        self.keep_in_file("The size of text", by_hand, new, cx);
+    }
+
     fn keep_zoom(&mut self, cx: &mut Context<Self>) {
         let (zoom, editor) = (self.config.desktop.zoom, self.config.desktop.editor_zoom);
         let new = |text: &str| DesktopConfig::with_zooms(text, zoom, editor);

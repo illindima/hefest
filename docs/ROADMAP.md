@@ -507,6 +507,16 @@ Open: a full look at a repository as large as Linux still takes most of a second
 - [x] A new welcome screen in both versions: one sentence about what goes on here, a few ways to start, and one tip
 - [x] Parallel has the button that starts an agent in its title bar, as Solo does
 
+## 0.18.0: changes and conflicts (2026-12-31) ✅
+- [x] The list of changes says what goes into the commit: clear sections, "Stage all" and "Unstage all" in words, discard, `+` and `−`
+  always in sight, the lines each file adds and removes, and a commit button that names how many files go in
+- [x] Conflicts side by side, under the branches' names, with what each side changed: take one, both, or write it by hand;
+  take a choice back; see how it was before. Files that one side deleted, and files that are not text, too. Decisions are kept
+  until they are written, and a resolved file can have its conflicts back
+- [x] A merge, rebase, cherry-pick or revert is finished, continued or stopped in Hefest. An agent can be asked to resolve it
+- [x] Nothing with conflict markers is committed: neither "commit all" nor "stage all" takes a file in conflict
+- [x] Text is as large as in Visual Studio Code by default, and "View: Default text sizes" goes back to that
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

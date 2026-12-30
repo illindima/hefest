@@ -130,6 +130,11 @@ impl Theme {
         Self::named(ThemeName::Dark)
     }
 
+    /// What comes in during a merge. What is there already is `steel`.
+    pub fn incoming(&self) -> Hsla {
+        gpui::rgb(self.ansi[5]).into()
+    }
+
     pub fn change(&self, change: &Change) -> Hsla {
         match change {
             Change::Added | Change::Untracked => self.added,

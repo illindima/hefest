@@ -21,7 +21,7 @@ pub struct Conflict {
     pub theirs: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Resolution {
     /// Keep the markers.
     #[default]
@@ -32,6 +32,8 @@ pub enum Resolution {
     Both,
     /// Theirs, then ours.
     BothReversed,
+    /// Written by hand.
+    Own(String),
 }
 
 const OURS: &str = "<<<<<<<";
@@ -132,7 +134,7 @@ pub fn resolve(segments: &[Segment], choices: &[Resolution]) -> String {
         match seg {
             Segment::Text(t) => out.push_str(t),
             Segment::Conflict(c) => {
-                let choice = choices.get(n).copied().unwrap_or_default();
+                let choice = choices.get(n).unwrap_or(&Resolution::Unresolved);
                 n += 1;
                 match choice {
                     Resolution::Ours => out.push_str(&c.ours),
@@ -144,6 +146,10 @@ pub fn resolve(segments: &[Segment], choices: &[Resolution]) -> String {
                     Resolution::BothReversed => {
                         push_joined(&mut out, &c.theirs, eol);
                         out.push_str(&c.ours);
+                    }
+                    Resolution::Own(text) => {
+                        let text = text.replace("\r\n", "\n").replace('\n', eol);
+                        push_joined(&mut out, &text, eol);
                     }
                     Resolution::Unresolved => {
                         let line = |m: &str, label: &str| {

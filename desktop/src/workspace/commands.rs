@@ -248,6 +248,8 @@ pub fn all() -> Vec<Command> {
             "Everything smaller. The wheel does it too, with ⌘ held.";
         "undo" "View: Actual size" ZoomReset
             "Everything back to 100 %, code too.";
+        "theme" "View: Default text sizes" DefaultSizes
+            "As in Visual Studio Code. Takes back the sizes and the zoom set in config.yaml.";
         "plus" "Editor: Larger code" EditorZoomIn
             "Code and diffs, and nothing else.";
         "minus" "Editor: Smaller code" EditorZoomOut

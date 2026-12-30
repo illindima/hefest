@@ -614,7 +614,7 @@ pub fn preview_line<'a>(
     size: f32,
     t: Theme,
 ) -> AnyElement {
-    let row = (size * 1.54).round();
+    let row = (size * crate::base::sizes::CODE_LINE).round();
     let Some(line) = p.lines.get(i) else {
         return div().h(px(row)).into_any_element();
     };

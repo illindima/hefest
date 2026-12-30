@@ -10,6 +10,13 @@ use hefest_git::{GitError, Repo, Writer};
 use super::*;
 use crate::workspace::Workspace;
 
+pub fn first_resolve(conflicts: usize) -> String {
+    match conflicts {
+        1 => "Resolve the conflict first".into(),
+        n => format!("Resolve {n} conflicts first"),
+    }
+}
+
 impl Workspace {
     pub fn stage_all(&mut self, stage: bool, cx: &mut Context<Self>) {
         let op = if stage {
@@ -31,7 +38,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn commit_now(&mut self, cx: &mut Context<Self>) {
+    pub fn commit_now(&mut self, cx: &mut Context<Self>) {
         let message = self.git.message.read(cx).text().trim().to_string();
         if message.is_empty() || self.git.committing {
             if message.is_empty() {
@@ -39,8 +46,16 @@ impl Workspace {
             }
             return;
         }
+        let status = self.git.status.as_ref();
+        let conflicts = status.map_or(0, |s| s.conflicts().count());
+        if conflicts > 0 {
+            self.say(first_resolve(conflicts), cx);
+            return;
+        }
         let amend = self.git.amend;
-        let all = !amend && self.nothing_staged();
+        // A merge is what git has put together, also if that changes nothing.
+        let merges = status.is_some_and(|s| s.operation.is_some());
+        let all = !amend && !merges && self.nothing_staged();
         self.git.committing = true;
         self.git_job(
             move |repo| {

@@ -7,18 +7,22 @@
 //! them from its blocking pool, never from the UI thread.
 
 pub mod cli;
+mod counts;
 mod describe;
 mod log;
 mod looks;
+mod merge;
 mod ops;
 mod refs;
 mod status;
 mod trees;
 
 pub use cli::Cli;
+pub use counts::Counts;
 pub use describe::Writer;
 pub use log::parse_log;
 pub use looks::{Due, Looks, Next, rest};
+pub use merge::Went;
 pub use refs::{clone, clone_dir_name, parse_blame, parse_branches, parse_worktrees};
 pub use status::parse_porcelain_v2;
 pub use trees::{Elsewhere, TreeDiff, TreeFor, Trees, is_linked};

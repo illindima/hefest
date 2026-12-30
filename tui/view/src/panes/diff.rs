@@ -6,19 +6,27 @@
 //! next/previous file. `v` one column ↔ side by side, `f` the whole file, `e` more lines
 //! around the change, `enter` on a fold shows it. `shift+↑↓` select lines, `y` copies them.
 //! `s` stages, `u` unstages and `d` discards (press twice) the selected lines, or the hunk
-//! under the cursor when nothing is selected. Conflicts: `o` ours, `t` theirs, `b` both,
-//! `shift+b` both (theirs first), `x` undecided, `w` writes the file (and marks it resolved
-//! once every conflict is decided).
+//! under the cursor when nothing is selected.
+//!
+//! Conflicts: `1` (`o`) takes the left side, `2` (`t`) the right one, `3` (`b`) both, `shift+b`
+//! both the other way round, `x` neither yet; `shift+o` and `shift+t` take a side everywhere.
+//! `u` takes the last choice back, `i` shows what both sides began with, `enter` opens the file
+//! to edit it. `w` writes it, and marks it resolved once every conflict is decided. `shift+u`
+//! brings the conflicts of a resolved file back.
 
+use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use hefest_core::config::{DiffConfig, DiffLayout};
 use hefest_core::model::files::folder_name;
-use hefest_core::model::git::{PickedLine, Side};
+use hefest_core::model::git::{InConflict, PickedLine, Side, Taken};
 use hefest_core::{Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind};
-use hefest_diff::{FileStatus, LineKind, Resolution, Segment};
+use hefest_diff::{FileStatus, LineKind, Resolution};
+use hefest_editor::merge::{InMerge, Merge, MergeLine, MergeRow, about_whole};
 use hefest_editor::review;
 use hefest_editor::review::{ReviewFile, ReviewRow, Show};
+use hefest_editor::syntax::Hl;
 use hefest_tui_state::Action;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -42,15 +50,8 @@ enum Row {
     File(usize),
     /// A row of file `.0`.
     Code(usize, ReviewRow),
-    /// Conflict view.
-    Clean(String),
-    ConflictHead(usize),
-    ConflictSide {
-        conflict: usize,
-        theirs: bool,
-        text: String,
-    },
-    ConflictBase(String),
+    /// Of a file in conflict.
+    Merge(MergeRow),
 }
 
 /// What the cursor is on, whatever row that is.
@@ -60,6 +61,7 @@ enum Spot {
     File(usize),
     Hunk(usize, usize),
     Line(LineRef),
+    Conflict(usize),
 }
 
 /// Where to start in a file that `n` or `[` leads to.
@@ -85,10 +87,13 @@ enum Content {
         tree: Option<PathBuf>,
     },
     Conflicts {
-        path: String,
-        segments: Vec<Segment>,
-        choices: Vec<Resolution>,
+        merge: Box<Merge>,
+        /// With what both sides began with.
+        base: bool,
     },
+    /// In conflict, and one version or the other.
+    Whole(Box<InConflict>),
+    Resolved(String),
     Error(String),
 }
 
@@ -97,6 +102,8 @@ pub struct DiffPane {
     workdir: Option<PathBuf>,
     content: Content,
     files: Vec<ReviewFile>,
+    /// What was decided about files that are not shown now, and is not written.
+    decided: HashMap<String, Merge>,
     rows: Vec<Row>,
     config: DiffConfig,
     /// Chosen here, instead of what the configuration says.
@@ -133,7 +140,10 @@ impl DiffPane {
             (Content::Commit { tree, .. }, DiffContent::Tree { folder, .. }) => {
                 tree.as_ref() == Some(folder)
             }
-            (Content::Conflicts { path, .. }, DiffContent::Conflicts { path: p, .. }) => path == p,
+            (Content::Conflicts { merge, .. }, DiffContent::Conflicts(InMerge::Lines(m))) => {
+                merge.path == m.path
+            }
+            (Content::Whole(f), DiffContent::Conflicts(InMerge::Whole(g, _))) => f.path == g.path,
             _ => false,
         };
         // Git was asked again, and it is all the same: what is selected stays.
@@ -152,6 +162,13 @@ impl DiffPane {
         {
             return;
         }
+        if let (Content::Conflicts { merge, .. }, DiffContent::Conflicts(InMerge::Lines(m))) =
+            (&self.content, &content)
+            && merge.is_same(m)
+        {
+            self.place = place;
+            return;
+        }
         // Line numbers of the new file outlive a change to it.
         let (at, screen) = (self.spot(), self.cursor.saturating_sub(self.scroll));
         let number = match at {
@@ -161,6 +178,13 @@ impl DiffPane {
         let old = std::mem::take(&mut self.files);
         self.workdir = Some(workdir);
         self.place = place;
+        let mut before = false;
+        if let Content::Conflicts { merge, base } = std::mem::take(&mut self.content) {
+            before = base;
+            if merge.is_touched() {
+                self.decided.insert(merge.path.clone(), *merge);
+            }
+        }
         self.content = match content {
             DiffContent::File { file, side } => {
                 let path = file.path.clone();
@@ -191,22 +215,24 @@ impl DiffPane {
                     tree: Some(folder),
                 }
             }
-            DiffContent::Conflicts { path, text } => match hefest_diff::parse_conflicts(&text) {
-                Some(segments) => {
-                    let n = segments
-                        .iter()
-                        .filter(|s| matches!(s, Segment::Conflict(_)))
-                        .count();
-                    Content::Conflicts {
-                        path,
-                        segments,
-                        choices: vec![Resolution::Unresolved; n],
-                    }
+            DiffContent::Conflicts(InMerge::Lines(mut merge)) => {
+                if let Some(old) = self.decided.remove(&merge.path) {
+                    merge.follow(&old);
                 }
-                None => Content::Error(format!(
-                    "{path} has no conflict markers left. Stage it from Source Control to mark it resolved."
-                )),
-            },
+                Content::Conflicts {
+                    merge,
+                    base: before,
+                }
+            }
+            DiffContent::Conflicts(InMerge::Whole(file, changes)) => {
+                self.files.extend(changes.map(|f| *f));
+                self.decided.remove(&file.path);
+                Content::Whole(file)
+            }
+            DiffContent::Resolved(path) => {
+                self.decided.remove(&path);
+                Content::Resolved(path)
+            }
             DiffContent::Error(e) => Content::Error(e),
         };
         self.anchor = None;
@@ -222,6 +248,9 @@ impl DiffPane {
         self.rebuild();
         self.widest = self.measure();
         if same {
+            if let Spot::Conflict(_) = at {
+                self.go(at, screen);
+            }
             if let (Spot::Line((f, _)), Some(n)) = (at, number)
                 && let Some(i) = self.files.get(f).and_then(|f| f.review.at_new(n))
             {
@@ -244,17 +273,15 @@ impl DiffPane {
         let of = |t: &str| hefest_editor::graphemes::widest(std::iter::once(t), 4);
         let code = self.files.iter().flat_map(|f| &f.review.lines);
         let code = code.map(|l| of(&l.text)).max();
-        let rows = self.rows.iter().map(|r| match r {
-            Row::Clean(t) | Row::ConflictBase(t) | Row::ConflictSide { text: t, .. } => of(t),
-            _ => 0,
-        });
-        code.max(rows.max()).unwrap_or(0)
+        let merge = self.merge().map(Merge::widest);
+        code.max(merge).unwrap_or(0)
     }
 
-    /// A line of a file as it is drawn: scrolled sideways.
-    fn moved(&self, text: &str) -> String {
-        let text = text.replace('\t', "    ");
-        text.chars().skip(self.hscroll).collect()
+    fn merge(&self) -> Option<&Merge> {
+        match &self.content {
+            Content::Conflicts { merge, .. } => Some(merge),
+            _ => None,
+        }
     }
 
     fn is_whole(&self) -> bool {
@@ -271,6 +298,9 @@ impl DiffPane {
             Some(Row::Code(f, row)) if row.line().is_some() => {
                 Spot::Line((*f, row.line().unwrap_or(0)))
             }
+            Some(Row::Merge(row)) => row
+                .conflict()
+                .map_or(Spot::Row(self.cursor), Spot::Conflict),
             _ => Spot::Row(self.cursor),
         }
     }
@@ -279,6 +309,7 @@ impl DiffPane {
     fn go(&mut self, spot: Spot, screen: usize) {
         let found = match spot {
             Spot::Row(i) => Some(i),
+            Spot::Conflict(n) => self.head_of(n),
             Spot::File(f) => self.rows.iter().position(|r| *r == Row::File(f)),
             Spot::Hunk(f, h) => {
                 let head = Row::Code(f, ReviewRow::Hunk(h));
@@ -363,32 +394,20 @@ impl DiffPane {
                     self.file_rows(0, &mut rows);
                 }
             }
-            Content::Conflicts { segments, .. } => {
-                let mut n = 0;
-                for seg in segments {
-                    match seg {
-                        Segment::Text(t) => {
-                            rows.extend(t.lines().map(|l| Row::Clean(l.to_string())));
-                        }
-                        Segment::Conflict(c) => {
-                            rows.push(Row::ConflictHead(n));
-                            rows.extend(c.ours.lines().map(|l| Row::ConflictSide {
-                                conflict: n,
-                                theirs: false,
-                                text: l.to_string(),
-                            }));
-                            if let Some(base) = &c.base {
-                                rows.extend(base.lines().map(|l| Row::ConflictBase(l.to_string())));
-                            }
-                            rows.extend(c.theirs.lines().map(|l| Row::ConflictSide {
-                                conflict: n,
-                                theirs: true,
-                                text: l.to_string(),
-                            }));
-                            n += 1;
-                        }
-                    }
+            Content::Conflicts { merge, base } => {
+                rows.extend(merge.rows(self.split, *base).into_iter().map(Row::Merge));
+            }
+            Content::Whole(f) => {
+                rows.push(Row::Text(about_whole(f)));
+                rows.push(Row::Text(String::new()));
+                if !self.files.is_empty() {
+                    self.file_rows(0, &mut rows);
                 }
+            }
+            Content::Resolved(_) => {
+                let says =
+                    "Resolved, and staged for the commit. shift+u brings the conflicts back.";
+                rows.push(Row::Text(says.into()));
             }
         }
         self.rows = rows;
@@ -412,7 +431,7 @@ impl DiffPane {
     fn is_stop(&self, i: usize) -> bool {
         matches!(
             self.rows.get(i),
-            Some(Row::Code(_, ReviewRow::Hunk(_)) | Row::ConflictHead(_))
+            Some(Row::Code(_, ReviewRow::Hunk(_)) | Row::Merge(MergeRow::Head(_)))
         )
     }
 
@@ -536,63 +555,113 @@ impl DiffPane {
         PaneOutcome::Request(Request::Git(req))
     }
 
-    fn conflict_at(&self, row: usize) -> Option<usize> {
-        // The conflict whose block contains `row`, else the next one below.
-        self.rows[..=row.min(self.rows.len().saturating_sub(1))]
-            .iter()
-            .rev()
-            .find_map(|r| match r {
-                Row::ConflictHead(n) => Some(*n),
-                Row::Clean(_) => Some(usize::MAX),
-                _ => None,
-            })
-            .filter(|n| *n != usize::MAX)
-            .or_else(|| {
-                self.rows[row..].iter().find_map(|r| match r {
-                    Row::ConflictHead(n) => Some(*n),
-                    _ => None,
-                })
-            })
+    fn head_of(&self, n: usize) -> Option<usize> {
+        let head = Row::Merge(MergeRow::Head(n));
+        self.rows.iter().position(|r| *r == head)
+    }
+
+    /// The conflict the cursor is in, else the next one below, else the last.
+    fn conflict_here(&self) -> Option<usize> {
+        let of = |r: &Row| match r {
+            Row::Merge(row) => row.conflict(),
+            _ => None,
+        };
+        let below = self.rows.iter().skip(self.cursor).find_map(of);
+        below.or_else(|| self.rows.iter().rev().find_map(of))
+    }
+
+    /// Another choice for a conflict takes more or fewer rows: its head stays where it is.
+    fn decide(&mut self, n: usize, change: impl FnOnce(&mut Merge)) {
+        self.cursor = self.head_of(n).unwrap_or(self.cursor);
+        self.rearrange(|p| {
+            if let Content::Conflicts { merge, .. } = &mut p.content {
+                change(merge);
+            }
+        });
+        self.widest = self.measure();
     }
 
     fn conflict_key(&mut self, c: char) -> PaneOutcome {
-        let at = self.conflict_at(self.cursor);
-        let Content::Conflicts {
-            path,
-            segments,
-            choices,
-        } = &mut self.content
-        else {
-            return PaneOutcome::Ignored;
-        };
-        let choice = match c {
-            'o' => Resolution::Ours,
-            't' => Resolution::Theirs,
-            'b' => Resolution::Both,
-            'B' => Resolution::BothReversed,
-            'x' => Resolution::Unresolved,
-            'w' => {
-                let done = choices.iter().all(|c| *c != Resolution::Unresolved);
-                let text = hefest_diff::resolve(segments, choices);
-                return PaneOutcome::Request(Request::Git(GitRequest::Resolve {
-                    path: path.clone(),
-                    text,
-                    done,
-                }));
+        let request = |r| PaneOutcome::Request(Request::Git(r));
+        let (path, both) = match &self.content {
+            Content::Resolved(path) if c == 'U' => {
+                return request(GitRequest::Unresolve(path.clone()));
+            }
+            Content::Whole(f) => (f.path.clone(), f.clash.both()),
+            Content::Conflicts { merge, .. } if c == 'w' => {
+                return request(GitRequest::Resolve {
+                    path: merge.path.clone(),
+                    text: merge.text(),
+                    done: merge.left() == 0,
+                });
+            }
+            Content::Conflicts { .. } => {
+                let Some(n) = self.conflict_here() else {
+                    return PaneOutcome::Ignored;
+                };
+                return self.choose_key(n, c);
             }
             _ => return PaneOutcome::Ignored,
         };
-        if let Some(n) = at
-            && let Some(slot) = choices.get_mut(n)
+        let text = self.is_text();
+        match c {
+            'w' if both && text => request(GitRequest::MarkResolved(path)),
+            'U' if both && text => request(GitRequest::Unresolve(path)),
+            '1' | 'o' if !(both && text) => request(GitRequest::Take {
+                path,
+                side: Taken::Ours,
+            }),
+            '2' | 't' if !(both && text) => request(GitRequest::Take {
+                path,
+                side: Taken::Theirs,
+            }),
+            _ => PaneOutcome::Ignored,
+        }
+    }
+
+    fn is_text(&self) -> bool {
+        !matches!(&self.content, Content::Whole(f) if f.binary)
+    }
+
+    fn choose_key(&mut self, n: usize, c: char) -> PaneOutcome {
+        let what = match c {
+            '1' | 'o' => Resolution::Ours,
+            '2' | 't' => Resolution::Theirs,
+            '3' | 'b' => Resolution::Both,
+            'B' => Resolution::BothReversed,
+            'x' => Resolution::Unresolved,
+            'O' | 'T' => {
+                let side = if c == 'O' { Taken::Ours } else { Taken::Theirs };
+                self.decide(n, |m| m.choose_all(side));
+                return PaneOutcome::Consumed;
+            }
+            'u' => {
+                self.decide(n, |m| {
+                    m.undo();
+                });
+                return PaneOutcome::Consumed;
+            }
+            'i' => {
+                self.rearrange(|p| {
+                    if let Content::Conflicts { base, .. } = &mut p.content {
+                        *base = !*base;
+                    }
+                });
+                return PaneOutcome::Consumed;
+            }
+            _ => return PaneOutcome::Ignored,
+        };
+        let on = what != Resolution::Unresolved;
+        self.decide(n, |m| m.choose(n, what));
+        // On to the next one that is not decided.
+        let open = self.merge().filter(|m| on && m.left() > 0);
+        if let Some(row) = open
+            .and_then(|m| m.next_open(n))
+            .and_then(|n| self.head_of(n))
         {
-            *slot = choice;
-            if choice != Resolution::Unresolved {
-                // On to the next undecided conflict.
-                let cur = self.cursor;
-                self.next_stop(true, false);
-                if self.cursor == cur {
-                    self.cursor = cur;
-                }
+            self.cursor = row;
+            if !(self.scroll..self.scroll + self.height.max(1)).contains(&row) {
+                self.scroll = row.saturating_sub(LEAD);
             }
         }
         PaneOutcome::Consumed
@@ -630,19 +699,31 @@ impl DiffPane {
                 ),
                 Span::styled(format!("  {} files", self.files.len()), t.dimmed()),
             ]),
-            Content::Conflicts { path, choices, .. } => {
-                let left = choices
-                    .iter()
-                    .filter(|c| **c == Resolution::Unresolved)
-                    .count();
-                Line::from(vec![
-                    Span::styled(format!("Resolve {path}"), t.heading()),
+            Content::Conflicts { merge, .. } => {
+                let (left, all) = (merge.left(), merge.count());
+                let mut spans = vec![
+                    Span::styled(format!("Resolve {}", merge.path), t.heading()),
                     Span::styled(
-                        format!("  {left} of {} undecided", choices.len()),
+                        match left {
+                            0 => "  every conflict is decided".to_string(),
+                            _ => format!("  {left} of {all} to decide"),
+                        },
                         Style::new().fg(if left == 0 { t.added } else { t.warn }),
                     ),
-                ])
+                ];
+                if let Some((n, of)) = self.place {
+                    spans.push(Span::styled(format!("  file {n} of {of}"), t.dimmed()));
+                }
+                Line::from(spans)
             }
+            Content::Whole(f) => Line::from(vec![
+                Span::styled(format!("Resolve {}", f.path), t.heading()),
+                Span::styled("  in conflict", Style::new().fg(t.warn)),
+            ]),
+            Content::Resolved(path) => Line::from(vec![
+                Span::styled(path.clone(), t.heading()),
+                Span::styled("  resolved", Style::new().fg(t.added)),
+            ]),
             Content::Empty | Content::Error(_) => Line::default(),
         }
     }
@@ -670,8 +751,36 @@ impl DiffPane {
             Content::Commit { .. } => {
                 format!("esc close · {read} · ] next file · enter open file")
             }
-            Content::Conflicts { .. } => {
-                "esc close · o ours · t theirs · b both · shift+b both reversed · x undecided · w write · n next · ←→ long lines".into()
+            Content::Conflicts { merge, .. } => {
+                let names = &merge.names;
+                let write = match merge.left() {
+                    0 => "w mark resolved",
+                    _ => "w save for now",
+                };
+                let choose = format!("1 {} · 2 {} · 3 both", names.ours, names.theirs);
+                let all = "shift+o shift+t a side everywhere";
+                match merge.left() {
+                    0 => format!("{write} · u undo · {choose} · enter edit · n next · esc close"),
+                    _ => format!(
+                        "{choose} · {write} · u undo · i before · enter edit · n next · {all} · {view} · esc close"
+                    ),
+                }
+            }
+            Content::Whole(f) if f.clash.both() && !f.binary => {
+                "w mark resolved · shift+u bring the conflicts back · enter edit · esc close".into()
+            }
+            Content::Whole(f) => {
+                let says = |side: Taken| match (f.clash.has(side), f.clash.both()) {
+                    (true, true) => format!("take it from {}", f.names.name(side)),
+                    (true, false) => "keep the file".into(),
+                    (false, _) => "delete the file".into(),
+                };
+                let (ours, theirs) = (says(Taken::Ours), says(Taken::Theirs));
+                format!("1 {ours} · 2 {theirs} · enter open file · esc close")
+            }
+            Content::Resolved(_) => {
+                "] next file · shift+u bring the conflicts back · enter open file · esc close"
+                    .into()
             }
             Content::Empty | Content::Error(_) => String::new(),
         }
@@ -689,33 +798,8 @@ impl DiffPane {
         let line = &self.files[f].review.lines[i];
         // On a terminal with few colors that of the line says what happened to it.
         let code = line.kind == LineKind::Context || word_bg.is_some();
-        let (text, end) = (&line.text, line.text.len());
-        let mut cuts: Vec<usize> = vec![0, end];
-        let inner = line.words.iter().chain(line.colors.iter().map(|(r, _)| r));
-        cuts.extend(inner.flat_map(|r| [r.start.min(end), r.end.min(end)]));
-        cuts.sort_unstable();
-        cuts.dedup();
-        let mut out: Vec<(String, Style)> = Vec::new();
-        for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
-            let mut style = base;
-            // Inner ones come later.
-            let hl = line.colors.iter().rfind(|(r, _)| r.contains(from));
-            if let Some((_, hl)) = hl.filter(|_| code) {
-                style = style.patch(t.hl(*hl));
-            }
-            if line.words.iter().any(|r| r.contains(from)) {
-                style = match word_bg {
-                    Some(bg) => style.bg(bg),
-                    None => style.add_modifier(Modifier::REVERSED),
-                };
-            }
-            let piece = text.get(*from..*to).unwrap_or_default();
-            match out.last_mut() {
-                Some((s, last)) if *last == style => s.push_str(piece),
-                _ => out.push((piece.to_string(), style)),
-            }
-        }
-        out
+        let colors: &[_] = if code { &line.colors } else { &[] };
+        code_spans((&line.text, &line.words, colors), t, base, word_bg)
     }
 
     fn line_style(
@@ -771,8 +855,18 @@ impl DiffPane {
             ),
             Span::styled(format!("{sign} "), style.add_modifier(Modifier::BOLD)),
         ];
+        spans.extend(self.moved(self.text_spans(r, t, style, word_bg)));
+        if line.unended {
+            spans.push(Span::styled(" ⏎̸ no newline at end", t.dimmed()));
+        }
+        Line::from(spans).render(area, buf);
+    }
+
+    /// Scrolled sideways.
+    fn moved(&self, pieces: Vec<(String, Style)>) -> Vec<Span<'static>> {
+        let mut spans = Vec::new();
         let mut skip = self.hscroll;
-        for (text, s) in self.text_spans(r, t, style, word_bg) {
+        for (text, s) in pieces {
             let text = text.replace('\t', "    ");
             let n = text.chars().count();
             if skip >= n {
@@ -782,10 +876,118 @@ impl DiffPane {
             spans.push(Span::styled(text.chars().skip(skip).collect::<String>(), s));
             skip = 0;
         }
-        if line.unended {
-            spans.push(Span::styled(" ⏎̸ no newline at end", t.dimmed()));
-        }
+        spans
+    }
+
+    /// A line of one side: a bar in the color of the side, then the text.
+    fn draw_side(
+        &self,
+        line: Option<&MergeLine>,
+        side: Option<Taken>,
+        area: Rect,
+        buf: &mut Buffer,
+        ctx: &RenderCtx<'_>,
+    ) {
+        let t = ctx.theme;
+        let Some(line) = line else {
+            buf.set_style(area, Style::new().bg(t.bar_bg));
+            return;
+        };
+        let colored = t.added_bg != Color::Reset;
+        let style = match line.changed {
+            true => Style::new().fg(t.fg).bg(t.added_bg),
+            false => t.text(),
+        };
+        buf.set_style(area, style);
+        let bar = if ctx.glyphs.unicode { "┃" } else { "|" };
+        let mut spans = vec![Span::styled(
+            format!(" {bar} "),
+            style.fg(side_color(side, t)).add_modifier(Modifier::BOLD),
+        )];
+        let words = colored.then_some(t.added_word_bg);
+        let text = (&line.text[..], &line.words[..], &line.colors[..]);
+        spans.extend(self.moved(code_spans(text, t, style, words)));
         Line::from(spans).render(area, buf);
+    }
+
+    fn render_merge(&self, row: MergeRow, area: Rect, buf: &mut Buffer, ctx: &RenderCtx<'_>) {
+        let (t, Some(m)) = (ctx.theme, self.merge()) else {
+            return;
+        };
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let half = area.width / 2;
+        let rest = area.width.saturating_sub(half + 1);
+        let halves = [
+            Rect::new(area.x, area.y, half, 1),
+            Rect::new(area.x + half + 1, area.y, rest, 1),
+        ];
+        let name = |side: Taken| {
+            Line::from(vec![
+                Span::styled(
+                    format!("   {}", m.names.name(side)),
+                    bold.fg(side_color(Some(side), t)),
+                ),
+                Span::styled(format!("  {}", m.names.role(side)), t.dimmed()),
+            ])
+        };
+        let quiet = |l: Option<&MergeLine>, sign: &str| {
+            let text = l.map_or(Vec::new(), |l| vec![(l.text.clone(), t.dimmed())]);
+            let mut spans = vec![Span::styled(sign.to_string(), t.dimmed())];
+            spans.extend(self.moved(text));
+            Line::from(spans)
+        };
+        match row {
+            MergeRow::Text(i) => quiet(m.text_line(i), "   ").render(area, buf),
+            MergeRow::Head(n) => {
+                buf.set_style(area, Style::new().bg(t.bar_bg));
+                let says = m.says(n);
+                let color = if says.is_some() { t.added } else { t.warn };
+                Line::from(vec![
+                    Span::styled(
+                        format!("  Conflict {} of {}  ", n + 1, m.count()),
+                        bold.fg(t.fg),
+                    ),
+                    Span::styled(
+                        says.unwrap_or_else(|| "to decide".into()),
+                        Style::new().fg(color),
+                    ),
+                ])
+                .render(area, buf);
+            }
+            MergeRow::Sides(_) => {
+                name(Taken::Ours).render(halves[0], buf);
+                name(Taken::Theirs).render(halves[1], buf);
+            }
+            MergeRow::Pair(n, l, r) => {
+                for (i, side, area) in [(l, Taken::Ours, halves[0]), (r, Taken::Theirs, halves[1])]
+                {
+                    let line = i.and_then(|i| m.line(n, side, i));
+                    self.draw_side(line, Some(side), area, buf, ctx);
+                }
+            }
+            MergeRow::Side(_, side) => name(side).render(area, buf),
+            MergeRow::Line(n, side, i) => {
+                self.draw_side(m.line(n, side, i), Some(side), area, buf, ctx);
+            }
+            MergeRow::BaseHead(_) => {
+                Line::styled("   before, on both sides", t.dimmed()).render(area, buf);
+            }
+            MergeRow::Base(n, i) => quiet(m.base_line(n, i), " · ").render(area, buf),
+            MergeRow::Result(n, i) => {
+                if let Some((side, line)) = m.result(n).nth(i) {
+                    // What is not chosen is not beside it any more: nothing to mark.
+                    let line = MergeLine {
+                        changed: false,
+                        words: Vec::new(),
+                        ..line.clone()
+                    };
+                    self.draw_side(Some(&line), side, area, buf, ctx);
+                }
+            }
+            MergeRow::Nothing(_) => {
+                Line::styled("   these lines are gone", t.dimmed()).render(area, buf);
+            }
+        }
     }
 
     fn render_row(
@@ -878,90 +1080,55 @@ impl DiffPane {
                     Style::new().fg(t.border),
                 );
             }
-            Row::Clean(s) => {
-                Line::styled(format!("   {}", self.moved(s)), t.dimmed()).render(area, buf)
-            }
-            Row::ConflictHead(n) => {
-                let Content::Conflicts {
-                    segments, choices, ..
-                } = &self.content
-                else {
-                    return;
-                };
-                let c = segments
-                    .iter()
-                    .filter_map(|s| match s {
-                        Segment::Conflict(c) => Some(c),
-                        Segment::Text(_) => None,
-                    })
-                    .nth(*n);
-                let choice = choices.get(*n).copied().unwrap_or_default();
-                let (label, color) = match choice {
-                    Resolution::Unresolved => ("undecided".to_string(), t.warn),
-                    Resolution::Ours => ("keep ours".into(), t.added),
-                    Resolution::Theirs => ("keep theirs".into(), t.added),
-                    Resolution::Both => ("keep both, ours first".into(), t.added),
-                    Resolution::BothReversed => ("keep both, theirs first".into(), t.added),
-                };
-                buf.set_style(area, Style::new().bg(t.bar_bg));
-                let names = c.map_or(String::new(), |c| {
-                    format!("  ours: {}  theirs: {}", c.ours_label, c.theirs_label)
-                });
-                Line::from(vec![
-                    Span::styled(
-                        format!(" Conflict {} ", n + 1),
-                        Style::new().fg(t.fg).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(label, Style::new().fg(color)),
-                    Span::styled(names, t.dimmed()),
-                ])
-                .render(area, buf);
-            }
-            Row::ConflictSide {
-                conflict,
-                theirs,
-                text,
-            } => {
-                let choice = match &self.content {
-                    Content::Conflicts { choices, .. } => {
-                        choices.get(*conflict).copied().unwrap_or_default()
-                    }
-                    _ => Resolution::Unresolved,
-                };
-                let kept = match choice {
-                    Resolution::Unresolved => None,
-                    Resolution::Ours => Some(!theirs),
-                    Resolution::Theirs => Some(*theirs),
-                    Resolution::Both | Resolution::BothReversed => Some(true),
-                };
-                let (sign, color, bg) = if *theirs {
-                    ("T", t.info, t.added_bg)
-                } else {
-                    ("O", t.accent, t.removed_bg)
-                };
-                let mut style = Style::new().fg(t.fg).bg(bg);
-                if kept == Some(false) {
-                    style = t.dimmed().add_modifier(Modifier::CROSSED_OUT);
-                }
-                buf.set_style(area, style);
-                Line::from(vec![
-                    Span::styled(
-                        format!(" {sign} "),
-                        Style::new().fg(color).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(self.moved(text), style),
-                ])
-                .render(area, buf);
-            }
-            Row::ConflictBase(text) => {
-                Line::styled(
-                    format!(" | {}", self.moved(text)),
-                    t.dimmed().add_modifier(Modifier::ITALIC),
-                )
-                .render(area, buf);
-            }
+            Row::Merge(row) => self.render_merge(*row, area, buf, ctx),
         }
     }
+}
+
+fn side_color(side: Option<Taken>, t: &Theme) -> Color {
+    match side {
+        Some(Taken::Ours) => t.accent,
+        Some(Taken::Theirs) => t.info,
+        None => t.added,
+    }
+}
+
+/// A line, the words of it that changed, and its colors.
+type Code<'a> = (&'a str, &'a [Range<usize>], &'a [(Range<usize>, Hl)]);
+
+/// A line colored as code, with the words that changed marked.
+fn code_spans(
+    (text, words, colors): Code<'_>,
+    t: &Theme,
+    base: Style,
+    word_bg: Option<Color>,
+) -> Vec<(String, Style)> {
+    let end = text.len();
+    let mut cuts: Vec<usize> = vec![0, end];
+    let inner = words.iter().chain(colors.iter().map(|(r, _)| r));
+    cuts.extend(inner.flat_map(|r| [r.start.min(end), r.end.min(end)]));
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out: Vec<(String, Style)> = Vec::new();
+    for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
+        let mut style = base;
+        // Inner ones come later.
+        if let Some((_, hl)) = colors.iter().rfind(|(r, _)| r.contains(from)) {
+            style = style.patch(t.hl(*hl));
+        }
+        if words.iter().any(|r| r.contains(from)) {
+            style = match word_bg {
+                Some(bg) => style.bg(bg),
+                None => style.add_modifier(Modifier::REVERSED),
+            };
+        }
+        let piece = text.get(*from..*to).unwrap_or_default();
+        match out.last_mut() {
+            Some((s, last)) if *last == style => s.push_str(piece),
+            _ => out.push((piece.to_string(), style)),
+        }
+    }
+    out
 }
 
 impl Pane for DiffPane {
@@ -980,8 +1147,9 @@ impl Pane for DiffPane {
             Content::Commit { oid, .. } => {
                 format!("Commit {}", hefest_core::model::git::short(oid))
             }
-            Content::Conflicts { path, .. } => {
-                format!("Resolve {}", path.rsplit('/').next().unwrap_or(path))
+            Content::Conflicts { .. } | Content::Whole(_) => {
+                let path = self.path_at(0).unwrap_or_default();
+                format!("Resolve {}", path.rsplit('/').next().unwrap_or(&path))
             }
             _ => "Diff".into(),
         }
@@ -1014,7 +1182,11 @@ impl Pane for DiffPane {
             self.scroll = self.cursor + 1 - h;
         }
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(h));
-        let changes = matches!(self.content, Content::File { .. } | Content::Commit { .. });
+        let changes = matches!(
+            self.content,
+            Content::File { .. } | Content::Commit { .. } | Content::Whole(_)
+        );
+        let merges = self.merge().is_some();
         if changes && self.rows.len() > h && list.width > 20 {
             list.width -= 1;
             self.render_overview(Rect::new(list.right(), list.y, 1, list.height), buf, ctx);
@@ -1026,7 +1198,7 @@ impl Pane for DiffPane {
         let max_line = self.files.iter().filter_map(last_number).max().unwrap_or(1);
         let num_w = max_line.to_string().len();
         let wide = usize::from(list.width);
-        let room = match (changes, self.split) {
+        let room = match (changes || merges, self.split) {
             (true, true) => (wide / 2).min(wide.saturating_sub(wide / 2 + 1)),
             _ => wide,
         };
@@ -1076,7 +1248,10 @@ impl Pane for DiffPane {
         }
         let last = self.rows.len().saturating_sub(1);
         let page = self.height.saturating_sub(2).max(1);
-        let conflicts = matches!(self.content, Content::Conflicts { .. });
+        let conflicts = matches!(
+            self.content,
+            Content::Conflicts { .. } | Content::Whole(_) | Content::Resolved(_)
+        );
         match key.code {
             KeyCode::Down | KeyCode::Up if m.shift => {
                 if self.anchor.is_none() {
@@ -1117,7 +1292,7 @@ impl Pane for DiffPane {
             KeyCode::Char(c @ (']' | '[')) => return self.next_file(c == ']', Land::First),
             KeyCode::Esc if self.anchor.is_some() => self.anchor = None,
             KeyCode::Esc => return PaneOutcome::Request(Request::Close),
-            KeyCode::Char('v') | KeyCode::Tab if !conflicts => {
+            KeyCode::Char('v') | KeyCode::Tab => {
                 let split = !self.split;
                 self.layout = Some(if split {
                     DiffLayout::SideBySide
@@ -1152,7 +1327,7 @@ impl Pane for DiffPane {
             }
             KeyCode::Enter if self.fold_at(self.cursor).is_some() => self.unfold(self.cursor),
             KeyCode::Char(c @ ('s' | 'u' | 'd')) if !conflicts => return self.line_op(c),
-            KeyCode::Char(c @ ('o' | 't' | 'b' | 'B' | 'x' | 'w')) if conflicts => {
+            KeyCode::Char(c) if conflicts && "123otbBOTxuUiw".contains(c) => {
                 return self.conflict_key(c);
             }
             KeyCode::Char('o') | KeyCode::Enter => {
@@ -1278,7 +1453,9 @@ impl DiffPane {
     /// The repo-relative file a row belongs to.
     fn path_at(&self, row: usize) -> Option<String> {
         match &self.content {
-            Content::File { path, .. } | Content::Conflicts { path, .. } => Some(path.clone()),
+            Content::File { path, .. } | Content::Resolved(path) => Some(path.clone()),
+            Content::Conflicts { merge, .. } => Some(merge.path.clone()),
+            Content::Whole(f) => Some(f.path.clone()),
             Content::Commit { .. } => {
                 let f = match self.rows.get(row)? {
                     Row::File(f) | Row::Code(f, _) => *f,
@@ -1292,6 +1469,10 @@ impl DiffPane {
 
     /// The new-side line number at a row, for opening the file there.
     fn new_line_at(&self, row: usize) -> Option<u32> {
+        if let Some(m) = self.merge() {
+            let n = self.conflict_here()?;
+            return u32::try_from(m.starts_at(n) + 1).ok();
+        }
         let (f, line) = match self.rows.get(row)? {
             Row::Code(f, ReviewRow::Hunk(h)) => (*f, self.files[*f].review.first_change(*h)),
             Row::Code(f, row) => (*f, row.line()?),
@@ -1604,33 +1785,72 @@ mod tests {
         assert_eq!(key(&mut p, "y"), copied("let a = 1;\n"));
     }
 
+    fn in_conflict(text: &str) -> PaneMsg {
+        let names = hefest_core::model::git::Merging {
+            ours: "main".into(),
+            theirs: "topic".into(),
+            ..Default::default()
+        };
+        let file = InConflict {
+            path: "f".into(),
+            clash: hefest_core::model::git::Clash::BothChanged,
+            names,
+            text: Some(text.into()),
+            base: None,
+            ours: Some(String::new()),
+            theirs: Some(String::new()),
+            binary: false,
+        };
+        PaneMsg::Diff {
+            workdir: PathBuf::from("/r"),
+            content: DiffContent::Conflicts(InMerge::new(file)),
+            place: None,
+        }
+    }
+
+    const TWO: &str = "x\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\ny\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> topic\n";
+
+    fn written(p: &mut DiffPane) -> (String, bool) {
+        match key(p, "w") {
+            PaneOutcome::Request(Request::Git(GitRequest::Resolve { text, done, .. })) => {
+                (text, done)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn resolve_conflicts_in_order() {
+        let head = |n| Row::Merge(MergeRow::Head(n));
         let mut p = DiffPane::new();
-        let text = "x\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\ny\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> topic\n";
+        p.on_message(in_conflict(TWO));
+        assert_eq!(p.rows[p.cursor], head(0));
+        key(&mut p, "t"); // theirs, moves to conflict 2
+        assert_eq!(p.rows[p.cursor], head(1));
+        assert!(!written(&mut p).1);
+        key(&mut p, "3");
+        assert_eq!(written(&mut p), ("x\ntheirs\ny\n1\n2\n".into(), true));
+        // One step back, and a side everywhere.
+        key(&mut p, "u");
+        assert!(!written(&mut p).1);
+        key(&mut p, "shift+o");
+        assert_eq!(written(&mut p), ("x\nours\ny\n1\n".into(), true));
+    }
+
+    #[test]
+    fn what_was_decided_waits_while_another_file_is_shown() {
+        let mut p = DiffPane::new();
+        p.on_message(in_conflict(TWO));
+        key(&mut p, "1");
         p.on_message(PaneMsg::Diff {
             workdir: PathBuf::from("/r"),
-            content: DiffContent::Conflicts {
-                path: "f".into(),
-                text: text.into(),
-            },
+            content: DiffContent::Error("another".into()),
             place: None,
         });
-        assert!(matches!(p.rows[p.cursor], Row::ConflictHead(0)));
-        key(&mut p, "t"); // theirs, moves to conflict 2
-        assert!(matches!(p.rows[p.cursor], Row::ConflictHead(1)));
-        let PaneOutcome::Request(Request::Git(GitRequest::Resolve { done, .. })) = key(&mut p, "w")
-        else {
-            panic!()
-        };
-        assert!(!done);
-        key(&mut p, "b");
-        let PaneOutcome::Request(Request::Git(GitRequest::Resolve { text, done, .. })) =
-            key(&mut p, "w")
-        else {
-            panic!()
-        };
-        assert!(done);
-        assert_eq!(text, "x\ntheirs\ny\n1\n2\n");
+        // An agent resolved the other one meanwhile.
+        p.on_message(in_conflict(
+            "x\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\ny\n3\n",
+        ));
+        assert_eq!(written(&mut p), ("x\nours\ny\n3\n".into(), true));
     }
 }

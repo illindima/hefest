@@ -1,10 +1,16 @@
 //! A diff as it is drawn: the lines, the folds, and the strip that shows where the changes are.
 
 use super::*;
-use crate::base::ui::lines_changed;
+use crate::base::ui::{icon_label, lines_changed};
 
 impl DiffView {
-    fn code(&self, text: &str, colors: &Colors, words: &[Range<usize>], word: Hsla) -> Div {
+    pub(super) fn code(
+        &self,
+        text: &str,
+        colors: &Colors,
+        words: &[Range<usize>],
+        word: Hsla,
+    ) -> Div {
         let t = self.theme;
         let mut out = String::with_capacity(text.len());
         let mut runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -280,78 +286,7 @@ impl DiffView {
                 )
                 .into_any_element()
             }
-            Row::Text(i) => line
-                .pl_4()
-                .child(self.code(&self.texts[i], &vec![], &[], t.dim))
-                .into_any_element(),
-            Row::Choose(n) => {
-                let (ours, theirs) = self
-                    .segments
-                    .iter()
-                    .filter_map(|s| match s {
-                        Segment::Conflict(c) => Some((&c.ours_label, &c.theirs_label)),
-                        Segment::Text(_) => None,
-                    })
-                    .nth(n)
-                    .map_or(("", ""), |(a, b)| (a.as_str(), b.as_str()));
-                let choice = self.choices[n];
-                let pick =
-                    |id: &'static str, label: String, what: Resolution, cx: &mut Context<Self>| {
-                        button((id, at), label, choice == what, t)
-                            .h(px(18.))
-                            .px_2()
-                            .text_size(px(t.size.small))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let c = &mut this.choices[n];
-                                *c = if *c == what {
-                                    Resolution::Unresolved
-                                } else {
-                                    what
-                                };
-                                cx.notify();
-                            }))
-                    };
-                ui(line)
-                    .px_4()
-                    .gap_2()
-                    .bg(t.steel.opacity(0.09))
-                    .child(format!("Conflict {} of {}", n + 1, self.choices.len()))
-                    .child(div().flex_1())
-                    .child(pick(
-                        "ours",
-                        format!("Keep ours ({ours})"),
-                        Resolution::Ours,
-                        cx,
-                    ))
-                    .child(pick(
-                        "theirs",
-                        format!("Keep theirs ({theirs})"),
-                        Resolution::Theirs,
-                        cx,
-                    ))
-                    .child(pick("both", "Keep both".into(), Resolution::Both, cx))
-                    .child(pick(
-                        "swap",
-                        "Both, theirs first".into(),
-                        Resolution::BothReversed,
-                        cx,
-                    ))
-                    .into_any_element()
-            }
-            Row::Part(n, side, i) => {
-                let color = [t.added, t.faint, t.steel][usize::from(side)];
-                let out = match self.choices[n] {
-                    Resolution::Unresolved => false,
-                    Resolution::Ours => side != 0,
-                    Resolution::Theirs => side != 2,
-                    Resolution::Both | Resolution::BothReversed => side == 1,
-                };
-                line.pl_4()
-                    .bg(color.opacity(0.12))
-                    .when(out, |d| d.opacity(0.4))
-                    .child(self.code(&self.texts[i], &vec![], &[], t.dim))
-                    .into_any_element()
-            }
+            Row::Merge(row, second) => self.merge_row(line, at, row, second, cx),
         }
     }
 
@@ -539,18 +474,18 @@ impl Render for DiffView {
             }
             DiffTarget::Commit(oid) => (format!("Commit {}", short(oid)), ""),
             DiffTarget::Tree(folder) => (self.tree_name(folder), "all changes"),
-            DiffTarget::Conflicts(path) => (path.clone(), "conflicts"),
+            DiffTarget::Conflicts(path) if self.is_resolved() => (path.clone(), "resolved"),
+            DiffTarget::Conflicts(path) => (path.clone(), "in conflict"),
         };
         let path = match &self.target {
             DiffTarget::File { path, .. } | DiffTarget::Conflicts(path) => Some(path.clone()),
             DiffTarget::Commit(_) | DiffTarget::Tree(_) => None,
         };
-        let left = self
-            .choices
-            .iter()
-            .filter(|c| **c == Resolution::Unresolved)
-            .count();
-        let conflicts = !self.choices.is_empty();
+        let conflicts = matches!(self.target, DiffTarget::Conflicts(_));
+        let staged = match &self.target {
+            DiffTarget::File { staged, .. } if !self.files.is_empty() => Some(*staged),
+            _ => None,
+        };
         let commit = self.many();
         let place = match self.place {
             _ if commit => Some(match self.files.iter().filter(|f| self.wants(f)).count() {
@@ -592,6 +527,8 @@ impl Render for DiffView {
             .size_full()
             .bg(t.plate)
             .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_undo))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
@@ -609,21 +546,25 @@ impl Render for DiffView {
                     .border_color(t.line)
                     .child(div().min_w_0().truncate().child(SharedString::from(name)))
                     .when(!label.is_empty() && self.about.is_none() && roomy, |d| {
-                        d.child(chip(label, t.steel, t))
+                        d.child(chip(label, if conflicts { t.modified } else { t.steel }, t))
                     })
                     .when(matches!(self.target, DiffTarget::File { .. }), |d| {
                         d.children(self.files.first().map(|f| self.counts(&f.review)))
                     })
                     .child(div().flex_1())
-                    .when(conflicts, |d| {
-                        let label = if left == 0 {
-                            "Save and mark resolved".to_string()
-                        } else {
-                            format!("Save ({left} undecided)")
+                    .when_some(staged, |d, staged| {
+                        let (image, label, key) = match staged {
+                            true => ("minus", "Unstage file", "⇧U"),
+                            false => ("plus", "Stage file", "⇧S"),
+                        };
+                        let b = match roomy {
+                            true => icon_label("whole-file", image, label, t),
+                            false => tool_button("whole-file", image, t),
                         };
                         d.child(
-                            button("save", label, left == 0, t)
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            b.debug_selector(|| "whole-file".into())
+                                .tooltip(tip(format!("{label} and go on to the next"), key, t))
+                                .on_click(cx.listener(|this, _, _, cx| this.whole(cx))),
                         )
                     })
                     .when(self.about.is_some() && self.finds(), |d| {
@@ -745,6 +686,7 @@ impl Render for DiffView {
                             }))
                     })),
             )
+            .children(self.merge_bar(cx))
             .children(
                 self.note
                     .clone()
@@ -821,6 +763,7 @@ impl Render for DiffView {
             .when(self.most() > 0. && self.width > 0., |d| {
                 d.child(self.bar_across(cx))
             })
+            .children(self.draw_editing(cx))
             .on_action(cx.listener(|this, _: &CopyText, _, cx| {
                 let text = this.copied();
                 if !text.is_empty() {

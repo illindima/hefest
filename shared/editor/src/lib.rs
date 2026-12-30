@@ -11,6 +11,7 @@ pub mod graphemes;
 pub mod history;
 pub mod lines;
 pub mod markup;
+pub mod merge;
 pub mod mouse;
 pub mod pairs;
 pub mod review;

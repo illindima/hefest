@@ -9,8 +9,9 @@ use hefest_core::DiffTarget;
 use hefest_core::config::DiffConfig;
 use hefest_core::model::files::Places;
 use hefest_core::model::git::{Side, Status};
+use hefest_editor::merge::InMerge;
 use hefest_editor::review::ReviewFile;
-use hefest_git::{GitError, Repo, TreeDiff, Version};
+use hefest_git::{GitError, Repo, TreeDiff};
 
 use crate::panes::Item;
 use crate::views::diff::{Content, DiffEvent, DiffView, Land};
@@ -66,31 +67,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let fits = |old: &DiffTarget| match (old, &target) {
-            (DiffTarget::File { .. }, DiffTarget::File { .. })
+            (
+                DiffTarget::File { .. } | DiffTarget::Conflicts(_),
+                DiffTarget::File { .. } | DiffTarget::Conflicts(_),
+            )
             | (DiffTarget::Commit(_), DiffTarget::Commit(_))
             | (DiffTarget::Tree(_), DiffTarget::Tree(_)) => true,
             (a, b) => a == b,
         };
         let id = self.git.id();
-        // Half resolved conflicts of another repository stay, too.
-        let fits = |d: &DiffView| {
-            let same = d.repo == id || !matches!(d.target, DiffTarget::Conflicts(_));
-            same && fits(&d.target)
-        };
+        // What one is writing stays where it is.
+        let fits = |d: &DiffView| fits(&d.target) && (!d.is_editing() || d.target == target);
         let open = self.items().find_map(|i| match i {
             Item::Diff(d) if fits(d.read(cx)) => Some(d.clone()),
             _ => None,
         });
         if let Some(view) = open {
-            let keep = view.read(cx).target == target && view.read(cx).repo == id;
-            // A conflict half resolved stays as it is.
-            if !(keep && matches!(target, DiffTarget::Conflicts(_))) {
-                view.update(cx, |v, cx| {
-                    v.repo = id;
-                    v.aim(target, land, cx);
-                });
-                self.load_diff(&view, cx);
-            }
+            view.update(cx, |v, cx| {
+                v.repo = id;
+                v.aim(target, land, cx);
+            });
+            self.load_diff(&view, cx);
             self.show(&Item::Diff(view), window, cx);
             return;
         }
@@ -159,15 +156,19 @@ impl Workspace {
                     },
                     Err(e) => Content::Error(e.to_string()),
                 },
-                DiffTarget::Conflicts(path) => match r.read(&path, Version::Worktree) {
-                    Ok(Some(b)) => Content::Conflicts(String::from_utf8_lossy(&b).into_owned()),
-                    Ok(None) => Content::Error(format!("{path} is not there")),
+                DiffTarget::Conflicts(path) => match r.in_conflict(&path) {
+                    Ok(Some(file)) => Content::Conflicts(InMerge::new(file)),
+                    Ok(None) => Content::Resolved,
                     Err(e) => Content::Error(e.to_string()),
                 },
             },
             move |this, content, _, cx| {
                 let all = this.git.status.as_ref().map(|s| s.diffs());
                 let id = this.git.id();
+                let decided = match &asked {
+                    DiffTarget::Conflicts(path) => this.git.decided.get(path).cloned(),
+                    _ => None,
+                };
                 view.update(cx, |v, cx| {
                     // It may show something else by now.
                     if v.target == asked && v.repo == id {
@@ -176,6 +177,9 @@ impl Workspace {
                         });
                         cx.notify();
                         v.show(content, cx);
+                        if let Some(old) = decided {
+                            v.follow_merge(&old, cx);
+                        }
                     }
                 });
             },
@@ -288,27 +292,54 @@ impl Workspace {
                 );
             }
             DiffEvent::Resolve { path, text, done } => {
-                let (path, text, done) = (path.clone(), text.clone(), *done);
-                let view = view.clone();
-                self.git_job(
-                    move |r| -> Result<(), String> {
-                        r.write_file(&path, &text).map_err(|e| e.to_string())?;
-                        if done {
-                            r.mark_resolved(&[&path]).map_err(|e| e.to_string())?;
-                        }
-                        Ok(())
-                    },
-                    move |this, result, _, cx| {
-                        match result {
-                            Ok(()) if done => this.say("Conflicts resolved".into(), cx),
-                            Ok(()) => this.say("Saved. Some conflicts are left.".into(), cx),
-                            Err(e) => this.warn(format!("Not saved: {e}"), cx),
-                        }
-                        this.load_diff(&view, cx);
-                        this.refresh_status(cx);
-                    },
-                    cx,
-                );
+                let (file, text, done) = (path.clone(), text.clone(), *done);
+                if done {
+                    self.resolve(view, path, move |r| r.resolve(&file, &text), cx);
+                } else {
+                    let said = format!("Saved {path}. Some of its conflicts are left.");
+                    self.git_op(said, move |r| r.write_file(&file, &text), cx);
+                }
+            }
+            DiffEvent::Decided => {
+                if let Some(m) = view.read(cx).merge().filter(|m| m.is_touched()) {
+                    self.git.decided.insert(m.path.clone(), m.clone());
+                } else if let DiffTarget::Conflicts(path) = &view.read(cx).target {
+                    self.git.decided.remove(path);
+                }
+            }
+            DiffEvent::Take(path, side) => {
+                let (file, side) = (path.clone(), *side);
+                self.resolve(view, path, move |r| r.take(&file, side), cx);
+            }
+            DiffEvent::MarkResolved(path) => {
+                let file = path.clone();
+                self.resolve(view, path, move |r| r.mark_resolved(&[&file]), cx);
+            }
+            DiffEvent::Unresolve(path) => self.unresolve(path.clone(), cx),
+            DiffEvent::Edit(n, text) => {
+                let DiffTarget::Conflicts(path) = view.read(cx).target.clone() else {
+                    return;
+                };
+                if let Some(editor) = self.scratch_editor(&path, text, cx) {
+                    view.update(cx, |v, cx| v.begin_edit(*n, editor, window, cx));
+                }
+            }
+            DiffEvent::Help(path) => self.ask_to_resolve(vec![path.clone()], window, cx),
+            DiffEvent::Whole { path, stage } => {
+                // Where to go once this one is not there any more.
+                let from = view.read(cx).target.clone();
+                let status = self.git.status.as_ref();
+                let next = status.and_then(|s| s.next_diff(&from, true));
+                let (file, stage) = (path.clone(), *stage);
+                let op = move |r: &Repo| match stage {
+                    true => r.stage(&[&file]),
+                    false => r.unstage(&[&file]),
+                };
+                self.git_op(String::new(), op, cx);
+                let same = |t: &DiffTarget| matches!(t, DiffTarget::File { staged, .. } if *staged != stage);
+                if let Some(next) = next.filter(same) {
+                    self.open_diff(next, window, cx);
+                }
             }
             DiffEvent::Comment { about, label, at } => {
                 // Whoever wrote it knows best.

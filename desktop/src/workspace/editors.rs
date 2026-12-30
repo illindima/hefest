@@ -104,9 +104,6 @@ impl Workspace {
             return;
         }
         let id = DocId(self.next_doc);
-        let (worker, theme) = (self.worker.clone(), self.theme);
-        let vim = self.config.keymap.mode == KeymapMode::Vim;
-        let auto_close = self.config.editor.auto_close;
         let mut doc = match files::open(id, path) {
             Ok(doc) => doc,
             Err(e) => {
@@ -118,9 +115,26 @@ impl Workspace {
         self.next_doc += 1;
         self.bring_back(&mut doc, cx);
         let inline = self.config.editor.blame;
-        let editor = cx.new(|cx| EditorView::new(doc, worker, vim, auto_close, theme, cx));
+        let editor = self.editor_of(doc, cx);
         editor.update(cx, |e, _| e.inline = inline);
         self.add_editor(editor, pane, window, cx);
+    }
+
+    pub fn next_doc(&mut self) -> u64 {
+        self.next_doc += 1;
+        self.next_doc - 1
+    }
+
+    /// In no tab yet.
+    pub fn editor_of(
+        &self,
+        doc: hefest_editor::Document,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorView> {
+        let (worker, theme) = (self.worker.clone(), self.theme);
+        let vim = self.config.keymap.mode == KeymapMode::Vim;
+        let auto_close = self.config.editor.auto_close;
+        cx.new(|cx| EditorView::new(doc, worker, vim, auto_close, theme, cx))
     }
 
     /// Searches in the file in front, wherever the keyboard is.

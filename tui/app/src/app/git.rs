@@ -18,11 +18,12 @@ use std::time::{Duration, Instant};
 
 use hefest_core::model::assist::Part;
 use hefest_core::model::git::{
-    Blame, BlameLine, Branch, Change, Commit, CommitInfo, Side, Stash, Status, Worktree,
+    Blame, BlameLine, Branch, Change, Commit, CommitInfo, LineCounts, Side, Stash, Status, Worktree,
 };
 use hefest_core::{DiffTarget, GitSummary, PaneId, PaneKind};
+use hefest_editor::merge::InMerge;
 use hefest_editor::review::ReviewFile;
-use hefest_git::{Due, Looks, Next, Repo, Version, Writer};
+use hefest_git::{Counts, Due, Looks, Next, Repo, Version, Went, Writer};
 use hefest_tui_state::{Action, GitCommand, PaneCommand, PromptKind, StatusLevel};
 use hefest_tui_view::{DiffContent, GitInfo, GitRequest, LineMarks, PaneMsg, RepoTab};
 use tokio::sync::mpsc::UnboundedSender;
@@ -42,7 +43,11 @@ type Refs = (Vec<Branch>, Vec<Stash>, Vec<Worktree>);
 pub enum GitReply {
     Repo(Option<Arc<Repo>>),
     /// With the time it took.
-    Status(Result<Status, String>, Duration),
+    MergeMessage {
+        pane: PaneId,
+        message: String,
+    },
+    Status(Result<Status, String>, Duration, Option<Counts>),
     /// It has rested since the last look.
     Rested,
     /// An operation finished: `ok` is shown as a status message.
@@ -164,6 +169,8 @@ pub struct GitService {
     worker: Option<Worker>,
     status: Option<Arc<Status>>,
     looks: Looks,
+    counts: Arc<Counts>,
+    lines: Arc<LineCounts>,
     /// A network operation is running, and its latest progress line.
     network: bool,
     busy: Option<String>,
@@ -265,8 +272,16 @@ pub fn summary(status: &Status) -> GitSummary {
         branch: status.head.label(),
         ahead: status.ahead,
         behind: status.behind,
-        changes: status.entries.iter().filter(|e| !e.conflict).count(),
-        conflicts: status.entries.iter().filter(|e| e.conflict).count(),
+        changes: status
+            .entries
+            .iter()
+            .filter(|e| e.conflict.is_none())
+            .count(),
+        conflicts: status
+            .entries
+            .iter()
+            .filter(|e| e.conflict.is_some())
+            .count(),
         operation: status.operation.map(|o| o.label().to_string()),
         busy: None,
     }
@@ -416,6 +431,7 @@ impl App {
                 ahead: s.ahead,
                 behind: s.behind,
                 status: g.status.clone(),
+                lines: g.lines.clone(),
             })
         };
         let tabs = self.git.iter().filter(|_| several).filter_map(tab);
@@ -424,6 +440,7 @@ impl App {
             repos: Arc::new(tabs.collect()),
             workdir: self.git.repo.as_ref()?.workdir().to_path_buf(),
             status: self.git.status.clone()?,
+            lines: self.git.lines.clone(),
         })
     }
 
@@ -560,11 +577,19 @@ impl App {
                     send(&tx, id, GitReply::Rested);
                 });
             }
-            Next::Look(due) => self.on_worker(move |repo| {
-                let start = Instant::now();
-                let status = repo.look(&due).map_err(err);
-                GitReply::Status(status, start.elapsed())
-            }),
+            Next::Look(due) => {
+                // Only where they are shown: they take longer than all the rest.
+                let shown = !self.git_panes(PaneKind::Git).is_empty();
+                let counts = shown.then(|| self.git.counts.clone());
+                self.on_worker(move |repo| {
+                    let start = Instant::now();
+                    let status = repo.look(&due).map_err(err);
+                    let took = start.elapsed();
+                    let counts = status.as_ref().ok().zip(counts);
+                    let counts = counts.map(|(s, c)| c.follow(repo, s));
+                    GitReply::Status(status, took, counts)
+                });
+            }
         }
     }
 
@@ -622,7 +647,11 @@ impl App {
                 self.git.looks.woke();
                 self.look_at_git();
             }
-            GitReply::Status(result, took) => {
+            GitReply::Status(result, took, counts) => {
+                if let Some(counts) = counts {
+                    self.git.lines = Arc::new(counts.all());
+                    self.git.counts = Arc::new(counts);
+                }
                 self.git.looks.done(took, Instant::now());
                 match result {
                     Ok(status) => {
@@ -707,6 +736,10 @@ impl App {
                 Ok(None) => self.set_status("Nothing to amend: no commits yet", StatusLevel::Info),
                 Err(e) => self.set_status(e, StatusLevel::Error),
             },
+            GitReply::MergeMessage { pane, message } => {
+                let amend = false;
+                self.send_to(pane, PaneMsg::GitCompose { amend, message });
+            }
             GitReply::ToDescribe {
                 writer,
                 cancel,
@@ -1103,6 +1136,50 @@ impl App {
                     result: r.head_message().map_err(err),
                 });
             }
+            GitRequest::LoadMergeMessage => self.on_worker(move |r| GitReply::MergeMessage {
+                pane,
+                message: r.prepared_message().unwrap_or_default(),
+            }),
+            GitRequest::Take { path, side } => {
+                let file = path.clone();
+                self.resolve(pane, path, move |r| r.take(&file, side));
+            }
+            GitRequest::MarkResolved(path) => {
+                let file = path.clone();
+                self.resolve(pane, path, move |r| r.mark_resolved(&[&file]));
+            }
+            GitRequest::Unresolve(path) => {
+                self.git_op(move |r| {
+                    r.unresolve(&path)
+                        .map(|()| Some(format!("{path} is in conflict again")))
+                });
+                self.show_diff(pane, DiffTarget::Conflicts(String::new()), true);
+            }
+            GitRequest::GoOn { skip } => {
+                let op = self.git.status.as_ref().and_then(|s| s.operation);
+                let Some(op) = op.filter(|o| o.has_steps()) else {
+                    return;
+                };
+                self.git_op(move |r| {
+                    let went = match skip {
+                        true => r.leave_out(op),
+                        false => r.go_on(op),
+                    };
+                    Ok(Some(match went? {
+                        Went::Done => format!("The {} is finished", op.name()),
+                        Went::On => "The next commit has conflicts, too".into(),
+                    }))
+                });
+            }
+            GitRequest::GiveUp => {
+                let Some(op) = self.git.status.as_ref().and_then(|s| s.operation) else {
+                    return;
+                };
+                self.git_op(move |r| {
+                    r.give_up(op)
+                        .map(|()| Some(format!("The {} is stopped", op.name())))
+                });
+            }
             GitRequest::Switch { name, remote } => {
                 self.git_op(move |r| {
                     r.switch(&name, remote)
@@ -1144,20 +1221,17 @@ impl App {
                 });
             }
             GitRequest::Resolve { path, text, done } => {
-                self.on_worker(move |r| {
-                    let result = r.write_file(&path, &text).map_err(err).and_then(|()| {
-                        if done {
-                            r.mark_resolved(&[path.as_str()])
-                                .map(|()| Some(format!("Resolved {path}")))
-                                .map_err(err)
-                        } else {
-                            Ok(Some(format!("Saved {path}; conflicts remain")))
-                        }
+                let file = path.clone();
+                if done {
+                    self.resolve(pane, path, move |r| r.resolve(&file, &text));
+                } else {
+                    self.git_op(move |r| {
+                        r.write_file(&file, &text)
+                            .map(|()| Some(format!("Saved {file}; conflicts remain")))
                     });
-                    GitReply::Done { result }
-                });
-                // Show the written file again.
-                self.show_diff(pane, DiffTarget::Conflicts(String::new()), true);
+                    // Show the written file again.
+                    self.show_diff(pane, DiffTarget::Conflicts(String::new()), true);
+                }
             }
             GitRequest::NextDiff { forward } => {
                 let next = self.git.diff_targets.get(&pane).and_then(|from| {
@@ -1246,17 +1320,37 @@ impl App {
                     Err(e) => DiffContent::Error(e.to_string()),
                 },
                 DiffTarget::Tree(_) => DiffContent::Error(String::new()),
-                DiffTarget::Conflicts(path) => match r.read(&path, Version::Worktree) {
-                    Ok(Some(bytes)) => DiffContent::Conflicts {
-                        text: String::from_utf8_lossy(&bytes).into_owned(),
-                        path,
-                    },
-                    Ok(None) => DiffContent::Error(format!("{path} is not there")),
+                DiffTarget::Conflicts(path) => match r.in_conflict(&path) {
+                    Ok(Some(file)) => DiffContent::Conflicts(InMerge::new(file)),
+                    Ok(None) => DiffContent::Resolved(path),
                     Err(e) => DiffContent::Error(format!("{path}: {e}")),
                 },
             };
             GitReply::Diff { pane, content }
         });
+    }
+
+    /// Resolves a file, and goes on to the next one in conflict where it was shown.
+    fn resolve(
+        &mut self,
+        pane: PaneId,
+        path: String,
+        op: impl FnOnce(&Repo) -> hefest_git::Result<()> + Send + 'static,
+    ) {
+        let from = DiffTarget::Conflicts(path.clone());
+        let status = self.git.status.as_ref();
+        let next = status.and_then(|s| s.next_diff(&from, true));
+        let next = next.filter(|t| matches!(t, DiffTarget::Conflicts(_)) && *t != from);
+        // One is asked first, and what was decided has to be there after that.
+        let trusted = self.git.repo.as_ref().is_some_and(|r| r.cli().trusted());
+        self.git_op(move |r| op(r).map(|()| Some(format!("Resolved {path}"))));
+        if !trusted || self.git.diff_targets.get(&pane) != Some(&from) {
+            return;
+        }
+        match next {
+            Some(next) => self.show_diff(pane, next, false),
+            None => self.show_diff(pane, from, true),
+        }
     }
 
     /// File diffs follow the status (staging a hunk changes both sides).
@@ -1266,7 +1360,8 @@ impl App {
             .diff_targets
             .iter()
             .filter(|(id, t)| {
-                matches!(t, DiffTarget::File { .. }) && self.state.panes.contains_key(id)
+                matches!(t, DiffTarget::File { .. } | DiffTarget::Conflicts(_))
+                    && self.state.panes.contains_key(id)
             })
             .map(|(id, _)| *id)
             .collect();

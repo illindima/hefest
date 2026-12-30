@@ -35,6 +35,11 @@ pub fn icon_button(id: impl Into<ElementId>, name: &'static str, t: Theme) -> St
     bare_button(id, t).child(icon(name, t.dim))
 }
 
+/// One of several in a row of a list; `name` is that of a small icon.
+pub fn row_button(id: impl Into<ElementId>, name: &'static str, t: Theme) -> Stateful<Div> {
+    icon_button(id, name, t).size(px(t.size.row_button))
+}
+
 /// A button on top of a pane or a panel, as large as those in the title bar.
 pub fn tool_button(id: impl Into<ElementId>, name: &'static str, t: Theme) -> Stateful<Div> {
     bare_button(id, t).child(icon(big(name), t.dim))

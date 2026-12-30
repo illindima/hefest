@@ -27,10 +27,10 @@ impl Default for DesktopConfig {
             layout: AppLayout::Solo,
             zoom: 100,
             editor_zoom: 100,
-            text_size: 14,
-            explorer_size: 14,
-            editor_size: 16,
-            terminal_size: 16,
+            text_size: 13,
+            explorer_size: 13,
+            editor_size: Self::CODE,
+            terminal_size: Self::CODE,
             code_font: "Menlo".into(),
         }
     }
@@ -118,6 +118,37 @@ impl AppLayout {
 impl DesktopConfig {
     pub const ZOOM: std::ops::RangeInclusive<u16> = 70..=200;
     pub const EDITOR_ZOOM: std::ops::RangeInclusive<u16> = 50..=400;
+    /// Code and terminals as in Visual Studio Code, which has other sizes for macOS.
+    const CODE: u16 = if cfg!(target_os = "macos") { 12 } else { 14 };
+
+    /// Takes back every size and zoom that was set.
+    pub fn reset_sizes(&mut self) {
+        let new = Self::default();
+        (self.zoom, self.editor_zoom) = (new.zoom, new.editor_zoom);
+        (self.text_size, self.explorer_size) = (new.text_size, new.explorer_size);
+        (self.editor_size, self.terminal_size) = (new.editor_size, new.terminal_size);
+    }
+
+    /// `config.yaml` with that done. What it does not mention needs no mention.
+    pub fn with_default_sizes(text: &str) -> Option<String> {
+        let new = Self::default();
+        let was = super::Config::from_yaml(text).ok()?.0.desktop;
+        let mut text = Self::with_zooms(text, new.zoom, new.editor_zoom)?;
+        type Field = fn(&mut DesktopConfig) -> &mut u16;
+        let sizes: [(&str, Field); 4] = [
+            ("text_size", |c| &mut c.text_size),
+            ("explorer_size", |c| &mut c.explorer_size),
+            ("editor_size", |c| &mut c.editor_size),
+            ("terminal_size", |c| &mut c.terminal_size),
+        ];
+        for (key, field) in sizes {
+            let to = *field(&mut new.clone());
+            if *field(&mut was.clone()) != to {
+                text = Self::with(&text, key, to, field)?;
+            }
+        }
+        Some(text)
+    }
 
     /// `text`, a `config.yaml`, with these zooms. Everything else in it stays as written,
     /// comments too. `None`: it is written in a way this cannot change.
@@ -203,6 +234,31 @@ mod tests {
             None
         );
         assert_eq!(DesktopConfig::with_zooms("ui: [", 90, 100), None);
+    }
+
+    #[test]
+    fn sizes_go_back_to_what_they_were_at_first() {
+        // As earlier versions wrote it into every new file.
+        let old = "app:\n  editor_zoom: 90\n  zoom: 100\n  text_size: 14        # menus\n  \
+                   explorer_size: 14\n  editor_size: 16      # code\n  terminal_size: 16\n  \
+                   layout: parallel\n";
+        let new = DesktopConfig::with_default_sizes(old).unwrap();
+        let read = Config::from_yaml(&new).unwrap().0.desktop;
+        let want = DesktopConfig {
+            layout: AppLayout::Parallel,
+            ..Default::default()
+        };
+        assert_eq!(read, want);
+        assert!(new.contains("# menus") && new.contains("# code"));
+        let mut set = Config::from_yaml(old).unwrap().0.desktop;
+        set.reset_sizes();
+        assert_eq!(set, want);
+        for same in ["", Config::template()] {
+            assert_eq!(
+                DesktopConfig::with_default_sizes(same).as_deref(),
+                Some(same)
+            );
+        }
     }
 
     #[test]

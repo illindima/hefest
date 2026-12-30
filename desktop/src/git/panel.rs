@@ -8,14 +8,17 @@ use gpui::{
     prelude::*, px, uniform_list,
 };
 use hefest_core::DiffTarget;
-use hefest_core::model::git::Change;
+use hefest_core::model::git::{Change, Operation, Taken};
 use hefest_git::Repo;
 
+use super::commit::first_resolve;
+use super::merge::goes_on;
 use super::*;
 use crate::base::input::field;
 use crate::base::sizes::{EDGE, INSET, ROUND};
 use crate::base::ui::{
-    button, empty, icon, icon_button, panel_head, section_head, tip, tool_button,
+    bare_button, button, empty, icon, icon_button, icon_label, lines_changed, panel_head,
+    row_button, section_head, tip, tool_button,
 };
 use crate::panes::Item;
 use crate::workspace::Workspace;
@@ -37,6 +40,9 @@ impl Workspace {
     fn change_menu(&self, part: Part, path: &str) -> Vec<Choice> {
         let [moved, gone, opened] = std::array::from_fn(|_| path.to_string());
         let mut menu = Vec::new();
+        if part == Part::Conflicts {
+            return self.conflict_menu(path);
+        }
         if part == Part::Staged {
             menu.push(Choice::new("minus", "Unstage", move |w, _, cx| {
                 let path = moved.clone();
@@ -47,6 +53,15 @@ impl Workspace {
                 let path = moved.clone();
                 w.git_op(String::new(), move |r| r.stage(&[&path]), cx);
             }));
+        }
+        let status = self.git.status.as_ref();
+        let merging = status.and_then(|s| s.merging.as_ref());
+        if merging.is_some_and(|m| m.is_resolved(path)) {
+            let path = path.to_string();
+            let back = move |w: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                w.unresolve(path.clone(), cx);
+            };
+            menu.push(Choice::new("undo", "Bring the conflicts back", back));
         }
         menu.push(Choice::new(
             "edit",
@@ -73,175 +88,270 @@ impl Workspace {
         menu
     }
 
+    fn conflict_menu(&self, path: &str) -> Vec<Choice> {
+        let (Some(repo), Some(status)) = (&self.git.repo, &self.git.status) else {
+            return Vec::new();
+        };
+        let (Some(names), Some(clash)) = (&status.merging, status.clash(path)) else {
+            return Vec::new();
+        };
+        let [shown, asked] = std::array::from_fn(|_| path.to_string());
+        let mut menu = vec![Choice::new("branch", "Resolve…", move |w, window, cx| {
+            w.open_diff(DiffTarget::Conflicts(shown.clone()), window, cx);
+        })];
+        for (side, image) in [(Taken::Ours, "left"), (Taken::Theirs, "right")] {
+            let label = match clash.has(side) {
+                true => format!("Take it from {}", names.name(side)),
+                false => format!("Delete it, as {} did", names.name(side)),
+            };
+            let path = path.to_string();
+            menu.push(Choice::new(image, label, move |w, _, cx| {
+                w.git.decided.remove(&path);
+                let path = path.clone();
+                w.git_op(String::new(), move |r| r.take(&path, side), cx);
+            }));
+        }
+        menu.push(Choice::new(
+            "agent",
+            "Ask an agent",
+            move |w, window, cx| {
+                w.ask_to_resolve(vec![asked.clone()], window, cx);
+            },
+        ));
+        let abs = repo.abs(path);
+        let file = abs.clone();
+        let open = Choice::new("edit", "Open the file", move |w, window, cx| {
+            w.open_file(&file, window, cx);
+        });
+        menu.push(open.apart());
+        menu.extend(self.path_menu(&abs));
+        menu
+    }
+
     /// `id`: the repository it is of.
     fn change_row(&self, i: usize, row: &Row, id: u64, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let line = div()
             .id(i)
-            .group("change")
             .flex()
             .items_center()
             .gap_1p5()
             .h(px(t.size.row))
             .w_full()
             .rounded_md();
-        // Buttons that show under the pointer.
-        let quiet =
-            |d: gpui::Stateful<gpui::Div>| d.invisible().group_hover("change", |d| d.visible());
-        let line = match row {
-            Row::Head(part, n) => {
-                let part = *part;
-                let name = match part {
-                    Part::Conflicts => "Conflicts",
-                    Part::Staged => "Staged",
-                    Part::Changes => "Changes",
-                };
-                line.pl(px(INSET))
-                    .pr_1()
+        let line =
+            match row {
+                Row::Gap => {
+                    let line = div().w_full().h(px(1.)).bg(t.line);
+                    return div()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .h(px(t.size.row))
+                        .px(px(EDGE))
+                        .child(line)
+                        .into_any_element();
+                }
+                Row::NoneStaged => line
+                    .pl(px(INSET))
                     .text_size(px(t.size.small))
                     .text_color(t.dim)
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("{name} {n}")),
-                    )
-                    .when(part == Part::Staged, |d| {
-                        d.child(
-                            quiet(icon_button("all", "minus", t))
-                                .tooltip(tip("Unstage all", "", t))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.at_repo(id, |this| this.stage_all(false, cx));
-                                })),
-                        )
-                    })
-                    .when(part == Part::Changes, |d| {
-                        d.child(
-                            quiet(icon_button("none", "undo", t))
-                                .tooltip(tip("Discard all…", "", t))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let Some(g) = this.git_of(id) else { return };
-                                    let files = g.rows().into_iter();
-                                    let files = files.filter_map(|r| match r {
-                                        Row::File(Part::Changes, path, _) => Some(path),
-                                        _ => None,
-                                    });
-                                    let files = files.collect();
-                                    this.at_repo(id, |this| this.discard(files, window, cx));
-                                })),
-                        )
-                        .child(
-                            quiet(icon_button("all", "plus", t))
-                                .tooltip(tip("Stage all", "", t))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.at_repo(id, |this| this.stage_all(true, cx));
-                                })),
-                        )
-                    })
-            }
-            Row::File(part, path, change) => {
-                let part = *part;
-                let in_front = match self.current() {
-                    Some(Item::Diff(d)) if d.read(cx).repo != id => false,
-                    Some(Item::Diff(d)) => match &d.read(cx).target {
-                        DiffTarget::File { path: p, staged } => {
-                            p == path && *staged == (part == Part::Staged)
-                        }
-                        DiffTarget::Conflicts(p) => p == path && part == Part::Conflicts,
-                        DiffTarget::Commit(_) | DiffTarget::Tree(_) => false,
-                    },
-                    _ => false,
-                };
-                let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-                let color = if part == Part::Conflicts {
-                    t.removed
-                } else {
-                    t.change(change)
-                };
-                let [shown, menu, moved, gone] = std::array::from_fn(|_| path.clone());
-                let letter = if part == Part::Conflicts {
-                    '!'
-                } else {
-                    change.letter()
-                };
-                line.pl(px(INSET))
-                    .pr_1()
-                    .when(in_front, |d| d.bg(t.active))
-                    .hover(|d| d.bg(t.hover))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(12.))
-                            .text_size(px(t.size.small))
-                            .text_color(color)
-                            .child(letter.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(180.))
-                            .truncate()
-                            .when(*change == Change::Deleted, |d| d.line_through())
-                            .child(name.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
+                    .child("Nothing yet: + puts a file in"),
+                Row::Head(part, n) => {
+                    let part = *part;
+                    let name = match part {
+                        Part::Conflicts => "In conflict",
+                        Part::Staged => "Staged for the commit",
+                        Part::Changes => "Not staged",
+                    };
+                    // In words, and always there: what one looks for first.
+                    let all = |label: &'static str, stage: bool, cx: &mut Context<Self>| {
+                        bare_button("all", t)
+                            .w_auto()
+                            .h(px(t.size.row_button))
+                            .px_1p5()
                             .text_size(px(t.size.small))
                             .text_color(t.dim)
-                            .child(dir.to_string()),
-                    )
-                    .when(part == Part::Changes, |d| {
-                        d.child(
-                            quiet(icon_button("discard", "undo", t))
-                                .tooltip(tip("Discard…", "", t))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    let gone = vec![gone.clone()];
-                                    this.at_repo(id, |this| this.discard(gone, window, cx));
-                                })),
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.at_repo(id, |this| this.stage_all(stage, cx));
+                            }))
+                    };
+                    line.pl(px(INSET))
+                        .pr_1()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(name),
                         )
-                    })
-                    .when(part != Part::Conflicts, |d| {
-                        let staged = part == Part::Staged;
-                        let (image, what) = if staged {
-                            ("minus", "Unstage")
-                        } else {
-                            ("plus", "Stage")
-                        };
-                        d.child(
-                            quiet(icon_button("stage", image, t))
-                                .tooltip(tip(what, "", t))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    let path = moved.clone();
-                                    let op = move |r: &Repo| {
-                                        if staged {
-                                            r.unstage(&[&path])
-                                        } else {
-                                            r.stage(&[&path])
-                                        }
-                                    };
-                                    this.at_repo(id, |this| this.git_op(String::new(), op, cx));
-                                })),
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(t.size.small))
+                                .text_color(t.dim)
+                                .child(n.to_string()),
                         )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.at_repo(id, |this| this.open_change(part, &shown, window, cx));
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                            this.at_repo(id, |this| {
-                                let choices = this.change_menu(part, &menu);
-                                this.open_menu(e.position, choices, cx);
-                            });
-                        }),
-                    )
-            }
-        };
+                        .when(part == Part::Staged && *n > 0, |d| {
+                            d.child(all("Unstage all", false, cx))
+                        })
+                        .when(part == Part::Changes, |d| {
+                            d.child(
+                                row_button("none", "undo-small", t)
+                                    .tooltip(tip("Discard all…", "", t))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let Some(g) = this.git_of(id) else { return };
+                                        let files = g.rows().into_iter();
+                                        let files = files.filter_map(|r| match r {
+                                            Row::File(Part::Changes, path, _) => Some(path),
+                                            _ => None,
+                                        });
+                                        let files = files.collect();
+                                        this.at_repo(id, |this| this.discard(files, window, cx));
+                                    })),
+                            )
+                            .child(all("Stage all", true, cx))
+                        })
+                }
+                Row::File(part, path, change) => {
+                    let part = *part;
+                    let in_front = match self.current() {
+                        Some(Item::Diff(d)) if d.read(cx).repo != id => false,
+                        Some(Item::Diff(d)) => match &d.read(cx).target {
+                            DiffTarget::File { path: p, staged } => {
+                                p == path && *staged == (part == Part::Staged)
+                            }
+                            DiffTarget::Conflicts(p) => p == path && part == Part::Conflicts,
+                            DiffTarget::Commit(_) | DiffTarget::Tree(_) => false,
+                        },
+                        _ => false,
+                    };
+                    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+                    let color = if part == Part::Conflicts {
+                        t.removed
+                    } else {
+                        t.change(change)
+                    };
+                    let name = name.to_string();
+                    let [shown, menu, moved, gone] = std::array::from_fn(|_| path.clone());
+                    let git = self.git_of(id);
+                    let status = git.and_then(|g| g.status.as_ref());
+                    let merging = status.and_then(|s| s.merging.as_ref());
+                    let clash = merging.zip(status.and_then(|s| s.clash(path)));
+                    let resolved =
+                        part == Part::Staged && merging.is_some_and(|m| m.is_resolved(path));
+                    let lines = git.and_then(|g| g.counts.of(path, part == Part::Staged));
+                    let letter = if part == Part::Conflicts {
+                        '!'
+                    } else {
+                        change.letter()
+                    };
+                    line.pl(px(INSET))
+                        .pr_1()
+                        .when(in_front, |d| d.bg(t.active))
+                        .hover(|d| d.bg(t.hover))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(12.))
+                                .text_size(px(t.size.small))
+                                .text_color(color)
+                                .child(letter.to_string()),
+                        )
+                        .child(
+                            div()
+                                // Only as much as is left beside what is on the right.
+                                .flex_initial()
+                                .min_w_0()
+                                .truncate()
+                                .when(*change == Change::Deleted, |d| d.line_through())
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(t.size.small))
+                                .text_color(t.dim)
+                                .child(dir.to_string()),
+                        )
+                        .children(clash.map(|(m, c)| {
+                            div()
+                                .flex_none()
+                                .max_w(px(150.))
+                                .truncate()
+                                .pr_1()
+                                .text_size(px(t.size.small))
+                                .text_color(t.modified)
+                                .child(c.says(m))
+                        }))
+                        .when(resolved, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(t.size.small))
+                                    .text_color(t.added)
+                                    .child("resolved"),
+                            )
+                        })
+                        .children(lines.filter(|l| !resolved && *l != (0, 0)).map(
+                            |(added, removed)| lines_changed(added as usize, removed as usize, t),
+                        ))
+                        .when(part == Part::Changes, |d| {
+                            d.child(
+                                row_button("discard", "undo-small", t)
+                                    // Close to the one that stages: the two are a pair.
+                                    .mr(px(-4.))
+                                    .debug_selector(|| format!("discard-{name}"))
+                                    .tooltip(tip("Discard…", "", t))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        let gone = vec![gone.clone()];
+                                        this.at_repo(id, |this| this.discard(gone, window, cx));
+                                    })),
+                            )
+                        })
+                        .when(part != Part::Conflicts, |d| {
+                            let staged = part == Part::Staged;
+                            let (image, what) = if staged {
+                                ("minus-small", "Unstage")
+                            } else {
+                                ("plus-small", "Stage")
+                            };
+                            d.child(
+                                row_button("stage", image, t)
+                                    .debug_selector(|| format!("stage-{name}"))
+                                    .tooltip(tip(what, "", t))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let path = moved.clone();
+                                        let op = move |r: &Repo| {
+                                            if staged {
+                                                r.unstage(&[&path])
+                                            } else {
+                                                r.stage(&[&path])
+                                            }
+                                        };
+                                        this.at_repo(id, |this| this.git_op(String::new(), op, cx));
+                                    })),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.at_repo(id, |this| this.open_change(part, &shown, window, cx));
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                this.at_repo(id, |this| {
+                                    let choices = this.change_menu(part, &menu);
+                                    this.open_menu(e.position, choices, cx);
+                                });
+                            }),
+                        )
+                }
+            };
         div().w_full().px_2().child(line).into_any_element()
     }
 
@@ -295,8 +405,10 @@ impl Workspace {
         let clean = rows.is_empty();
         whole
             .child(panel_head("Changes", t).children(self.repo_buttons(id, cx)))
-            .children(operation(status, t))
-            .child(self.draw_message(id, g, window, cx).px(px(EDGE)).pb_3())
+            .children(self.merge_card(id, status, cx))
+            .when(goes_on(status).is_none(), |d| {
+                d.child(self.draw_message(id, g, window, cx).px(px(EDGE)).pb_3())
+            })
             .when(clean, |d| {
                 d.child(empty("Nothing has changed since the last commit.", t))
             })
@@ -348,16 +460,26 @@ impl Workspace {
         let t = self.theme;
         let status = g.status.as_ref();
         let clean = status.is_none_or(|s| s.entries.is_empty());
-        let staged = status.is_some_and(|s| s.staged().next().is_some());
+        let staged = status.map_or(0, |s| s.staged().count());
+        let conflicts = status.map_or(0, |s| s.conflicts().count());
+        let merges = status.is_some_and(|s| s.operation == Some(Operation::Merge));
+        let files = |n: usize| if n == 1 { "file" } else { "files" };
         let writing = g.writing.is_some();
         let label = match (g.committing, g.amend, staged) {
-            (true, ..) => "Committing…",
-            _ if writing => "An agent is writing…",
-            (_, true, _) => "Change the last commit",
-            (_, _, false) => "Commit all changes",
-            _ => "Commit staged",
+            (true, ..) => "Committing…".to_string(),
+            _ if conflicts > 0 => first_resolve(conflicts),
+            _ if writing => "An agent is writing…".into(),
+            (_, true, _) => "Change the last commit".into(),
+            _ if merges => "Finish the merge".into(),
+            (_, _, 0) => match status.map_or(0, |s| s.entries.len()) {
+                0 => "Commit".into(),
+                1 => "Commit the change".into(),
+                n => format!("Commit all {n} files"),
+            },
+            (_, _, n) => format!("Commit {n} staged {}", files(n)),
         };
-        let ready = !g.message.read(cx).text().trim().is_empty() && (g.amend || !clean);
+        let written = !g.message.read(cx).text().trim().is_empty();
+        let ready = written && conflicts == 0 && (g.amend || merges || !clean);
         div()
             .flex()
             .flex_col()
@@ -377,7 +499,7 @@ impl Workspace {
                                 this.at_repo(id, |this| this.commit(window, cx));
                             })),
                     )
-                    .when(g.amend || !clean, |d| {
+                    .when(conflicts == 0 && (g.amend || !clean), |d| {
                         let (image, what) = if writing {
                             ("close", "Stop writing")
                         } else {
@@ -407,6 +529,111 @@ impl Workspace {
             )
     }
 
+    /// What is being put together, how far that is, and what to do about it.
+    fn merge_card(&self, id: u64, status: &Status, cx: &mut Context<Self>) -> Option<Div> {
+        let t = self.theme;
+        let names = status.merging.as_ref()?;
+        let op = status.operation;
+        let steps = goes_on(status);
+        let (done, all) = status.resolved();
+        let left = all - done;
+        let color = if left > 0 { t.modified } else { t.added };
+        let busy = self.git_of(id).is_some_and(|g| g.committing);
+        let says = match (left, all) {
+            (_, 0) => "Nothing is in conflict".to_string(),
+            (0, _) => "Every conflict is resolved".into(),
+            (_, 1) => "1 file is in conflict".into(),
+            _ => format!("{done} of {all} files resolved"),
+        };
+        let step = names.step.map(|(n, of)| format!("Commit {n} of {of}"));
+        let act = |b: gpui::Stateful<Div>,
+                   what: fn(&mut Self, &mut Window, &mut Context<Self>),
+                   cx: &mut Context<Self>| {
+            b.on_click(cx.listener(move |this, _, window, cx| {
+                this.at_repo(id, |this| what(this, window, cx));
+            }))
+        };
+        let bar = div().h(px(4.)).w_full().rounded_full().bg(t.active).child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(color)
+                .w(gpui::relative(done as f32 / all.max(1) as f32)),
+        );
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .pt_1()
+            .when_some(steps.filter(|_| left == 0), |d, op| {
+                let label = match busy {
+                    true => "Going on…".to_string(),
+                    false => format!("Continue the {}", op.name()),
+                };
+                d.child(act(
+                    button("go-on", label, true, t).debug_selector(|| "go-on".into()),
+                    |this, _, cx| this.continue_operation(false, cx),
+                    cx,
+                ))
+            })
+            .when(left > 0, |d| {
+                let b = icon_label("ask", "agent", "Ask an agent", t).tooltip(tip(
+                    "Have an agent resolve what is left",
+                    "",
+                    t,
+                ));
+                d.child(act(b, |this, w, cx| this.ask_to_resolve_all(w, cx), cx))
+            })
+            .when(steps.is_some(), |d| {
+                let b = button("skip", "Skip this commit…", false, t).tooltip(tip(
+                    "Leave it out, and go on with the next",
+                    "",
+                    t,
+                ));
+                d.child(act(b, |this, w, cx| this.skip_commit(w, cx), cx))
+            })
+            .when_some(op, |d, op| {
+                let b = button("give-up", format!("Stop the {}…", op.name()), false, t)
+                    .debug_selector(|| "give-up".into())
+                    .tooltip(tip("Everything as it was before", "", t));
+                d.child(act(b, |this, w, cx| this.stop_operation(w, cx), cx))
+            });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_2()
+                .mx(px(EDGE - 4.))
+                .mb_3()
+                .p_3()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(color.opacity(0.35))
+                .bg(color.opacity(0.06))
+                .child(
+                    div().flex().gap_2().child(icon("branch", color)).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(names.title(op)),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .text_size(px(t.size.small))
+                        .text_color(t.dim)
+                        .child(div().flex_1().child(says))
+                        .children(step),
+                )
+                .when(all > 0, |d| d.child(bar))
+                .child(buttons),
+        )
+    }
+
     // ---- several repositories --------------------------------------------------------------
 
     fn draw_all_head(&self, cx: &mut Context<Self>) -> Div {
@@ -431,7 +658,8 @@ impl Workspace {
                 continue;
             }
             let rows = g.rows();
-            if g.amend || !rows.is_empty() {
+            let goes_on = g.status.as_ref().is_some_and(|s| s.operation.is_some());
+            if g.amend || goes_on || !rows.is_empty() {
                 out.push(Line::Message(id));
             }
             out.extend(
@@ -476,11 +704,12 @@ impl Workspace {
                 Line::Repo(_) => this.draw_repo_head(id, g, i == 0, cx).into_any_element(),
                 Line::Message(_) => {
                     let status = g.status.as_ref();
-                    let text = status.and_then(|s| operation(s, this.theme));
-                    let message = this.draw_message(id, g, window, cx);
+                    let steps = status.is_some_and(|s| goes_on(s).is_some());
+                    let card = status.and_then(|s| this.merge_card(id, s, cx));
+                    let message = (!steps).then(|| this.draw_message(id, g, window, cx));
                     div()
-                        .children(text)
-                        .child(message.px(px(EDGE)).pt_1().pb_2())
+                        .children(card)
+                        .children(message.map(|m| m.px(px(EDGE)).pt_1().pb_2()))
                         .into_any_element()
                 }
                 Line::Row(_, n, row) => this.change_row(*n, row, id, cx),
@@ -597,13 +826,4 @@ impl Default for GitList {
             shape: Default::default(),
         }
     }
-}
-
-fn operation(status: &Status, t: Theme) -> Option<Div> {
-    let op = status.operation?;
-    let text = format!(
-        "You are {}. Resolve the conflicts, then finish in a terminal or commit.",
-        op.label()
-    );
-    Some(empty(text, t).text_color(t.modified))
 }

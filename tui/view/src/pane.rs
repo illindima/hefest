@@ -12,10 +12,11 @@ use hefest_core::model::assist::{More, Part, Suggestion};
 use hefest_core::model::files::FileIndex;
 use hefest_core::model::find::{Hit, SearchQuery, SearchStats};
 use hefest_core::model::git::{BlameLine, Branch, Stash, Worktree};
-use hefest_core::model::git::{Commit, PickedLine, Side, Status};
+use hefest_core::model::git::{Commit, LineCounts, PickedLine, Side, Status, Taken};
 use hefest_core::{Key, Mouse, PaneId, PaneKind};
 use hefest_diff::Mark;
 use hefest_editor::complete::{Accepted, Ask};
+use hefest_editor::merge::InMerge;
 use hefest_editor::review::ReviewFile;
 use hefest_editor::{Clipboard, DocId, Document, MemoryClipboard};
 use hefest_tui_state::{Action, AppState, PaneCommand};
@@ -98,6 +99,23 @@ pub enum GitRequest {
     StopWriting,
     /// The `HEAD` message, for amending (answered with [`PaneMsg::GitCompose`]).
     LoadHeadMessage,
+    /// The message git has for a merge (answered the same way).
+    LoadMergeMessage,
+    /// Resolves a file by one side of it.
+    Take {
+        path: String,
+        side: Taken,
+    },
+    /// The file as it is has no conflicts any more.
+    MarkResolved(String),
+    /// Brings its conflicts back.
+    Unresolve(String),
+    /// The next commit of a rebase, a cherry-pick or a revert; `skip`: without this one.
+    GoOn {
+        skip: bool,
+    },
+    /// Everything as it was before the merge or the rebase.
+    GiveUp,
     Switch {
         name: String,
         remote: bool,
@@ -154,6 +172,7 @@ pub struct RepoTab {
     pub behind: u32,
     /// Nothing until it was read.
     pub status: Option<Arc<Status>>,
+    pub lines: Arc<LineCounts>,
 }
 
 /// A repository's status and where its work tree is (to open files by absolute path).
@@ -165,6 +184,7 @@ pub struct GitInfo {
     pub repos: Arc<Vec<RepoTab>>,
     pub workdir: PathBuf,
     pub status: Arc<Status>,
+    pub lines: Arc<LineCounts>,
 }
 
 impl GitInfo {
@@ -191,10 +211,9 @@ pub enum DiffContent {
         title: String,
         files: Vec<ReviewFile>,
     },
-    Conflicts {
-        path: String,
-        text: String,
-    },
+    Conflicts(InMerge),
+    /// Its conflicts are resolved.
+    Resolved(String),
     Error(String),
 }
 

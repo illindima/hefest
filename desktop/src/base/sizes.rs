@@ -26,6 +26,9 @@ pub const RAIL_GAP_LEAST: f32 = 4.;
 pub const CARD: f32 = 320.;
 pub const CARD_MOST: f32 = 460.;
 
+/// How high a line of code is for its letters.
+pub const CODE_LINE: f32 = if MAC { 1.5 } else { 1.35 };
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sizes {
     pub text: f32,
@@ -48,6 +51,8 @@ pub struct Sizes {
     pub control: f32,
     /// Buttons in panels and panes.
     pub button: f32,
+    /// A button within a row of a list, a fifth smaller.
+    pub row_button: f32,
     /// The strip on top of a panel or a pane.
     pub head: f32,
     /// The title bar's height.
@@ -85,9 +90,8 @@ impl Sizes {
             *DesktopConfig::EDITOR_ZOOM.start(),
             *DesktopConfig::EDITOR_ZOOM.end(),
         );
-        let code = (size(c.editor_size) * f32::from(editor) / 100.)
-            .round()
-            .max(6.);
+        let written = size(c.editor_size);
+        let code = (written * f32::from(editor) / 100.).round().max(6.);
         let small = (text - 1.).max(8.);
         let control = even(text * 2.15).max(28.);
         // One size of button everywhere, with room for the big icons.
@@ -97,15 +101,16 @@ impl Sizes {
             title: text + 2.,
             small,
             files,
-            files_row: even(files * 1.85).max(22.),
+            files_row: even(files * 1.7).max(22.),
             code,
-            code_row: (code * 1.54).round(),
-            quote: code.clamp(text, text + 2.),
+            code_row: (code * CODE_LINE).round(),
+            quote: written.clamp(text, text + 2.),
             terminal: size(c.terminal_size),
             row: control,
             tall_row: even((text + small) * 1.62 + 8.),
             control,
             button,
+            row_button: even(button * 0.8),
             head: control + 10.,
             bar: button + 18.,
             rail: button + 26.,
@@ -174,14 +179,20 @@ mod tests {
             assert_eq!(s.code, s.terminal);
         }
         // The editor's zoom is for code alone.
+        let twelve = DesktopConfig {
+            editor_size: 12,
+            terminal_size: 12,
+            ..Default::default()
+        };
         let (plain, large) = (
-            Sizes::default(),
+            Sizes::of(&twelve),
             Sizes::of(&DesktopConfig {
                 editor_zoom: 150,
-                ..Default::default()
+                ..twelve
             }),
         );
-        assert_eq!((plain.code, large.code, large.code_row), (16., 24., 37.));
+        assert_eq!((plain.code, large.code), (12., 18.));
+        assert_eq!(large.code_row, (18. * CODE_LINE).round());
         let same = Sizes {
             code: plain.code,
             code_row: plain.code_row,

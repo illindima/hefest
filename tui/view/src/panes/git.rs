@@ -5,13 +5,17 @@
 //! twice), `c` commit (`shift+c` amends), `f` fetch, `p` pull, `shift+p` push, `b` branches,
 //! `l` history, `enter` shows the diff, `o` opens the file. `tab` cycles the views.
 //!
+//! In a merge or a rebase the first row says what is put together and how far that is: `enter`
+//! goes on, `x` leaves a commit out, `shift+x` stops it all. On a file in conflict `1` and `2`
+//! take one side of it, and `shift+u` brings the conflicts of a resolved one back.
+//!
 //! Several repositories are in one list, each below its name. What a key does, and the message,
 //! are of the one the selected row is in; `[` and `]` jump from one to the next.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use hefest_core::model::git::{Branch, Change, Entry, Stash, Status, Worktree};
+use hefest_core::model::git::{Branch, Change, Entry, Operation, Stash, Status, Taken, Worktree};
 use hefest_core::{DiffTarget, Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind};
 use hefest_tui_state::{Action, GitCommand, PromptKind};
 use ratatui::buffer::Buffer;
@@ -48,9 +52,9 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
-            Section::Conflicts => "Conflicts",
+            Section::Conflicts => "In conflict",
             Section::Staged => "Staged",
-            Section::Changes => "Changes",
+            Section::Changes => "Not staged",
             Section::Untracked => "Untracked",
         }
     }
@@ -64,6 +68,8 @@ impl Section {
 enum Row {
     /// One of several repositories; its changes are below.
     Repo(u64),
+    /// A merge or a rebase that is not finished.
+    Merging,
     Header(Section, usize),
     File(Section, String),
     Note(&'static str),
@@ -204,6 +210,9 @@ impl GitPane {
     /// The changes of a repository, section by section.
     fn changed(&self, s: &Status) -> Vec<Row> {
         let mut rows = Vec::new();
+        if s.merging.is_some() {
+            rows.push(Row::Merging);
+        }
         for section in Section::ALL {
             let entries = entries(s, section);
             if entries.is_empty() {
@@ -234,7 +243,7 @@ impl GitPane {
             }
             View::Changes => {
                 if let Some(s) = self.status() {
-                    if s.is_clean() {
+                    if s.is_clean() && s.merging.is_none() {
                         rows.push(Row::Note("No changes. The work tree matches HEAD."));
                     }
                     rows.extend(self.changed(s));
@@ -288,6 +297,7 @@ impl GitPane {
             self.rows.get(i),
             Some(
                 Row::Repo(_)
+                    | Row::Merging
                     | Row::Header(..)
                     | Row::File(..)
                     | Row::Branch(_)
@@ -478,6 +488,11 @@ impl GitPane {
 
     fn changes_key(&mut self, key: Key) -> PaneOutcome {
         let row = self.rows.get(self.selected).cloned();
+        if row == Some(Row::Merging)
+            && let Some(done) = self.merging_key(key.code)
+        {
+            return done;
+        }
         match (key.code, row) {
             (KeyCode::Enter, Some(Row::Repo(id))) => {
                 if !self.folded.remove(&id) {
@@ -499,11 +514,37 @@ impl GitPane {
                 }),
                 None => PaneOutcome::Consumed,
             },
+            (KeyCode::Char(c @ ('1' | '2')), Some(Row::File(Section::Conflicts, path))) => {
+                let side = if c == '1' { Taken::Ours } else { Taken::Theirs };
+                let Some(question) = self.status().and_then(|s| {
+                    let (m, clash) = (s.merging.as_ref()?, s.clash(&path)?);
+                    Some(match clash.has(side) {
+                        true => format!("Take {path} from {}?", m.name(side)),
+                        false => format!("Delete {path}, as {} did?", m.name(side)),
+                    })
+                }) else {
+                    return PaneOutcome::Consumed;
+                };
+                self.confirm(
+                    key.code,
+                    format!("{question} Press {c} again"),
+                    GitRequest::Take { path, side },
+                )
+            }
+            (KeyCode::Char('U'), Some(Row::File(Section::Staged, path)))
+                if self.is_resolved(self.status(), &path) =>
+            {
+                self.confirm(
+                    KeyCode::Char('U'),
+                    format!("Bring the conflicts of {path} back? Press shift+u again"),
+                    GitRequest::Unresolve(path),
+                )
+            }
             // Stage: a file, or a whole section from its header.
             (KeyCode::Char('s'), Some(Row::File(Section::Conflicts, path))) => self.confirm(
                 KeyCode::Char('s'),
                 format!("Mark {path} resolved (stage it as it is)? Press s again"),
-                GitRequest::Stage(vec![path]),
+                GitRequest::MarkResolved(path),
             ),
             (
                 KeyCode::Char('s') | KeyCode::Char(' '),
@@ -557,8 +598,12 @@ impl GitPane {
                     .take()
                     .filter(|c| !c.amend)
                     .unwrap_or_default();
+                let empty = draft.text.is_empty();
                 self.composer = Some(draft);
                 self.composing = true;
+                if empty && self.operation() == Some(Operation::Merge) {
+                    return PaneOutcome::Request(Request::Git(GitRequest::LoadMergeMessage));
+                }
                 PaneOutcome::Consumed
             }
             (KeyCode::Char('w'), _) => self.write_message(),
@@ -567,6 +612,45 @@ impl GitPane {
             }
             _ => PaneOutcome::Ignored,
         }
+    }
+
+    fn operation(&self) -> Option<Operation> {
+        self.status()?.operation
+    }
+
+    fn is_resolved(&self, status: Option<&Arc<Status>>, path: &str) -> bool {
+        let merging = status.and_then(|s| s.merging.as_ref());
+        merging.is_some_and(|m| m.is_resolved(path))
+    }
+
+    /// Goes on with what is being put together, or stops it.
+    fn merging_key(&mut self, code: KeyCode) -> Option<PaneOutcome> {
+        let status = self.status()?.clone();
+        let op = status.operation;
+        let steps = op.is_some_and(Operation::has_steps);
+        let open = status.conflicts().next().map(|e| e.path.clone());
+        Some(match code {
+            // First what is in the way.
+            KeyCode::Enter if open.is_some() => {
+                self.open_diff(Section::Conflicts, &open.unwrap_or_default())
+            }
+            KeyCode::Enter if steps => self.git(GitRequest::GoOn { skip: false }),
+            KeyCode::Enter if op == Some(Operation::Merge) => self.changes_key(Key::char('c')),
+            KeyCode::Char('x') if steps => self.confirm(
+                code,
+                "Leave this commit out? Press x again".into(),
+                GitRequest::GoOn { skip: true },
+            ),
+            KeyCode::Char('X') => {
+                let name = op?.name();
+                self.confirm(
+                    code,
+                    format!("Stop the {name}, and lose what is resolved? Press shift+x again"),
+                    GitRequest::GiveUp,
+                )
+            }
+            _ => return None,
+        })
     }
 
     fn branches_key(&mut self, key: Key) -> PaneOutcome {
@@ -712,8 +796,21 @@ impl GitPane {
                 level: hefest_tui_state::StatusLevel::Warn,
             });
         }
-        let staged = self.status().is_some_and(|s| s.staged().next().is_some());
-        if !staged && !c.amend {
+        let status = self.status();
+        let conflicts = status.map_or(0, |s| s.conflicts().count());
+        if conflicts > 0 {
+            return PaneOutcome::Action(Action::SetStatus {
+                text: match conflicts {
+                    1 => "Resolve the conflict first".into(),
+                    n => format!("Resolve {n} conflicts first"),
+                },
+                level: hefest_tui_state::StatusLevel::Warn,
+            });
+        }
+        // A merge is what git has put together, also if that changes nothing.
+        let merges = status.is_some_and(|s| s.operation == Some(Operation::Merge));
+        let staged = status.is_some_and(|s| s.staged().next().is_some());
+        if !staged && !c.amend && !merges {
             return PaneOutcome::Action(Action::SetStatus {
                 text: "Nothing staged: s stages a file, a stages everything".into(),
                 level: hefest_tui_state::StatusLevel::Warn,
@@ -841,7 +938,8 @@ impl GitPane {
         if s.upstream.is_none() && matches!(s.head, hefest_core::model::git::Head::Branch(_)) {
             spans.push(Span::styled(" (not published)", t.dimmed()));
         }
-        if let Some(op) = s.operation {
+        // With names it has a row of its own.
+        if let Some(op) = s.operation.filter(|_| s.merging.is_none()) {
             spans.push(Span::styled(
                 format!("  {}", op.label()),
                 Style::new().fg(t.warn),
@@ -851,7 +949,22 @@ impl GitPane {
     }
 
     fn hints(&self) -> &'static str {
+        let steps = self.operation().is_some_and(Operation::has_steps);
+        let conflicts = self
+            .status()
+            .is_some_and(|s| s.conflicts().next().is_some());
         match (self.view(), self.rows.get(self.selected)) {
+            (View::Changes, Some(Row::Merging)) => match (conflicts, steps) {
+                (true, true) => "enter resolve · x leave this commit out · shift+x stop it",
+                (true, false) => "enter resolve · shift+x stop it",
+                (false, true) => "enter go on · x leave this commit out · shift+x stop it",
+                (false, false) => "enter finish · shift+x stop it",
+            },
+            (View::Changes, Some(Row::File(Section::Staged, path)))
+                if self.is_resolved(self.status(), path) =>
+            {
+                "shift+u bring the conflicts back · enter diff · o open · c commit · tab views"
+            }
             (View::Changes, Some(Row::Repo(_))) => {
                 "enter fold · a stage all · c commit · w write the message · f fetch · p pull · shift+p push · b branches · [ ] next repository"
             }
@@ -862,7 +975,7 @@ impl GitPane {
                 "u unstage · enter diff · o open · c commit · w write the message · shift+p push · tab views"
             }
             (View::Changes, Some(Row::File(Section::Conflicts, _))) => {
-                "enter resolve · o open · s mark resolved · tab views"
+                "enter resolve · 1 2 take a side · s mark resolved · o open · tab views"
             }
             (View::Changes, _) => {
                 "s stage · d discard · enter diff · a stage all · c commit · w write the message · f fetch · p pull · shift+p push · l history · tab views"
@@ -883,9 +996,9 @@ impl GitPane {
     ) {
         let t = ctx.theme;
         let g = ctx.glyphs;
-        let status = match self.repos().iter().find(|r| r.id == of) {
-            Some(r) => r.status.as_ref(),
-            None => self.status(),
+        let (status, lines) = match self.repos().iter().find(|r| r.id == of) {
+            Some(r) => (r.status.as_ref(), Some(&r.lines)),
+            None => (self.status(), self.info.as_ref().map(|i| &i.lines)),
         };
         let base = if selected && ctx.focused && !self.composing {
             Style::new().bg(t.selection_bg).fg(t.fg)
@@ -916,6 +1029,28 @@ impl GitPane {
                     ));
                 }
                 Line::from(spans)
+            }
+            Row::Merging => {
+                let Some((s, m)) = status.and_then(|s| Some((s, s.merging.as_ref()?))) else {
+                    return;
+                };
+                let (done, all) = s.resolved();
+                let color = if done < all { t.warn } else { t.added };
+                let mut spans = vec![Span::styled(
+                    format!("{}{}", g.branch, m.title(s.operation)),
+                    base.fg(color).add_modifier(Modifier::BOLD),
+                )];
+                if let Some((n, of)) = m.step {
+                    spans.push(Span::styled(
+                        format!("  commit {n} of {of}"),
+                        base.fg(t.dim),
+                    ));
+                }
+                let end = match all {
+                    0 => Line::default(),
+                    _ => Line::styled(format!("{done} of {all}"), base.fg(t.dim)),
+                };
+                return ended(spans, end, 20, r, buf);
             }
             Row::Header(section, n) => {
                 let arrow = if self.collapsed[section.index()] {
@@ -954,6 +1089,7 @@ impl GitPane {
                     Some((d, n)) => (format!("{d}/"), n.to_string()),
                     None => (String::new(), path.clone()),
                 };
+                let named = 4 + Span::raw(name.as_str()).width();
                 let mut spans = vec![
                     Span::styled(
                         format!("  {letter} "),
@@ -965,7 +1101,24 @@ impl GitPane {
                 if let Some(Change::Renamed { from }) = &change {
                     spans.push(Span::styled(format!(" ← {from}"), base.fg(t.dim)));
                 }
-                Line::from(spans)
+                // On the right: what happened to it, or how much.
+                let staged = *section == Section::Staged;
+                let merging = status.and_then(|s| s.merging.as_ref());
+                let clash = merging.zip(status.and_then(|s| s.clash(path)));
+                let count = lines.and_then(|l| l.get(&(path.clone(), staged)));
+                let end = if let (Section::Conflicts, Some((m, c))) = (section, clash) {
+                    vec![Span::styled(c.says(m), base.fg(t.warn))]
+                } else if staged && self.is_resolved(status, path) {
+                    vec![Span::styled("resolved", base.fg(t.added))]
+                } else {
+                    let (added, removed) = count.copied().unwrap_or_default();
+                    let sign = |n: u32, s: &str, color| {
+                        (n > 0).then(|| Span::styled(format!("{s}{n}"), base.fg(color)))
+                    };
+                    let both = [sign(added, "+", t.added), sign(removed, " -", t.removed)];
+                    both.into_iter().flatten().collect()
+                };
+                return ended(spans, Line::from(end), named, r, buf);
             }
             Row::Note(text) => Line::styled(format!(" {text}"), t.dimmed()),
             Row::Group(text) => Line::styled(
@@ -1028,6 +1181,18 @@ impl GitPane {
         };
         line.render(r, buf);
     }
+}
+
+/// A row with something at its right end, which goes where it would leave less than `keep`.
+fn ended(spans: Vec<Span<'static>>, end: Line<'_>, keep: usize, r: Rect, buf: &mut Buffer) {
+    let (wide, all) = (end.width(), usize::from(r.width));
+    let mut left = r;
+    if wide > 0 && keep.max(10) + wide + 2 <= all {
+        let wide = wide as u16;
+        end.render(Rect::new(r.right() - wide - 1, r.y, wide, 1), buf);
+        left.width -= wide + 2;
+    }
+    Line::from(spans).render(left, buf);
 }
 
 fn entries(s: &Status, section: Section) -> Vec<&Entry> {
@@ -1381,8 +1546,10 @@ mod tests {
                 ahead: 1,
                 behind: 0,
                 operation: None,
+                merging: None,
                 entries,
             }),
+            lines: Arc::default(),
         }))
     }
 
@@ -1391,7 +1558,7 @@ mod tests {
             path: path.into(),
             staged,
             unstaged,
-            conflict: false,
+            conflict: None,
         }
     }
 
@@ -1445,6 +1612,62 @@ mod tests {
             key(&mut p, "s"),
             PaneOutcome::Request(Request::Git(GitRequest::Stage(vec!["new.txt".into()])))
         );
+    }
+
+    #[test]
+    fn a_merge_is_resolved_finished_or_stopped_from_the_list() {
+        use hefest_core::model::git::{Clash, Merging};
+        let merge = |entries: Vec<Entry>, op| {
+            let PaneMsg::GitStatus(Some(mut info)) = status(entries) else {
+                unreachable!()
+            };
+            let s = Arc::make_mut(&mut info.status);
+            s.operation = Some(op);
+            s.merging = Some(Merging {
+                ours: "main".into(),
+                theirs: "guests".into(),
+                resolved: vec!["done.rs".into()],
+                ..Merging::default()
+            });
+            PaneMsg::GitStatus(Some(info))
+        };
+        let git = |r| PaneOutcome::Request(Request::Git(r));
+        let done = || e("done.rs", Some(Change::Modified), None);
+        let open = Entry {
+            conflict: Some(Clash::BothChanged),
+            ..e("open.rs", None, None)
+        };
+        let mut p = GitPane::new();
+        p.on_message(merge(vec![open, done()], Operation::Merge));
+        assert_eq!(p.rows[0], Row::Merging);
+        let first = DiffTarget::Conflicts("open.rs".into());
+        let shown = PaneOutcome::Action(Action::OpenDiff(first));
+        assert_eq!(key(&mut p, "enter"), shown);
+        // One side of a file is taken after a second press only.
+        key(&mut p, "j j");
+        assert_eq!(key(&mut p, "2"), PaneOutcome::Consumed);
+        let take = GitRequest::Take {
+            path: "open.rs".into(),
+            side: Taken::Theirs,
+        };
+        assert_eq!(key(&mut p, "2"), git(take));
+        key(&mut p, "j j");
+        key(&mut p, "shift+u");
+        let back = GitRequest::Unresolve("done.rs".into());
+        assert_eq!(key(&mut p, "shift+u"), git(back));
+
+        // Nothing is left: enter finishes it, with the message git has.
+        p.on_message(merge(vec![done()], Operation::Merge));
+        key(&mut p, "g");
+        assert_eq!(key(&mut p, "enter"), git(GitRequest::LoadMergeMessage));
+        key(&mut p, "esc");
+        key(&mut p, "shift+x");
+        assert_eq!(key(&mut p, "shift+x"), git(GitRequest::GiveUp));
+        // A rebase goes on, and has no message.
+        p.on_message(merge(vec![done()], Operation::Rebase));
+        assert_eq!(key(&mut p, "enter"), git(GitRequest::GoOn { skip: false }));
+        key(&mut p, "x");
+        assert_eq!(key(&mut p, "x"), git(GitRequest::GoOn { skip: true }));
     }
 
     #[test]
@@ -1536,6 +1759,7 @@ mod tests {
             ahead: 0,
             behind: 0,
             status: None,
+            lines: Arc::default(),
         };
         let tabs = Arc::new(vec![tab(3, "web", 1), tab(5, "api", 0)]);
         let show = |id: u64| {
@@ -1594,6 +1818,7 @@ mod tests {
             ahead: 0,
             behind: 0,
             status: Some(info(change(path)).status),
+            lines: Arc::default(),
         };
         let tabs = Arc::new(vec![tab(3, "web", "a.ts"), tab(5, "api", "b.rs")]);
         let show = |id: u64, path: &str| {

@@ -37,6 +37,8 @@ const READS: &[&[&str]] = &[
     &["remote"],
     &["stash", "list"],
     &["worktree", "list"],
+    // From the index alone.
+    &["ls-files", "--resolve-undo"],
 ];
 
 /// Settings that would have a look at the repository run a program.
@@ -71,7 +73,7 @@ impl Cli {
         self.refused.swap(false, Ordering::Relaxed)
     }
 
-    fn allowed(&self, args: &[OsString]) -> Result<(), GitError> {
+    pub(crate) fn allowed(&self, args: &[OsString]) -> Result<(), GitError> {
         let reads = |r: &&[&str]| args.len() >= r.len() && r.iter().zip(args).all(|(r, a)| a == r);
         if self.trusted || READS.iter().any(reads) {
             return Ok(());

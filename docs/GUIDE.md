@@ -71,7 +71,9 @@ up to 0.3.0 have no app yet.
 
 In the app, `cmd` (on Windows `ctrl`) with the mouse wheel, or with `+` and `-`, makes everything
 larger or smaller together: files, code, terminals and agents. `cmd+0` puts it back. It is kept in
-`config.yaml` (`app.zoom`; `app.editor_zoom` is for code alone, on top of it). In a terminal, the text size belongs to
+`config.yaml` (`app.zoom`; `app.editor_zoom` is for code alone, on top of it). Text is as large as in Visual
+Studio Code: 13 points in panels, and 12 in code and terminals on macOS (14 on Windows). `app.text_size`,
+`explorer_size`, `editor_size` and `terminal_size` change that; **View: Default text sizes** takes it back. In a terminal, the text size belongs to
 the terminal.
 
 **Something does not work?** "Report a problem…" in the palette and the app's menu, or `hefest report`. It
@@ -800,8 +802,11 @@ git on `PATH`; your credential helper and SSH agent work as usual.
 
 ![A review in the terminal version: the old file beside the new one](images/tui-review.png)
 
-- **Source Control** (`ctrl+g`): changes grouped as Conflicts, Staged, Changes and
-  Untracked. `s` stages (on a section title: the whole section), `u` unstages, `space`
+- **Changes** (`ctrl+g`): what is in conflict, what is staged for the commit, and what is not,
+  each file with the lines it adds and removes. In the app `+` stages a file and `−` takes it out
+  again, "Stage all" and "Unstage all" do it for a section, and the commit button says what goes
+  in: "Commit 2 staged files", or "Commit all 4 files" while nothing is staged. In the terminal
+  version `s` stages (on a section title: the whole section), `u` unstages, `space`
   toggles, `d` discards (press twice), `a` stages everything, `enter` shows the diff, `o`
   opens the file. `c` opens the commit message box (`ctrl+s` commits, `esc` leaves it),
   `shift+c` amends. `f` fetch, `p` pull, `shift+p` push, `l` history, `tab` switches to
@@ -823,9 +828,18 @@ git on `PATH`; your credential helper and SSH agent work as usual.
   unstage or discard the selection, or the hunk under the cursor. `enter` on a line opens
   the file there. `←` / `→` move long lines, both sides together, as do a trackpad, `shift` with
   the wheel and, in the app, the bar at the bottom. `diff:` in `config.yaml` sets how a diff looks at first.
-- **Conflicts** (`enter` on a conflicted file): for each conflict `o` ours, `t` theirs, `b`
-  both, `shift+b` both with theirs first; `w` writes the file and stages it once every
-  conflict is decided.
+- **Conflicts** (a click or `enter` on a file in conflict): both sides stand beside each other
+  under their branches' names, with what each changed marked. For each conflict take one side
+  (`1`, `2`), both (`3`, or `shift+b` the other way round), or write it yourself: `e` in the app
+  opens an editor below, `enter` in the terminal version the file. What you chose stands in its
+  place; `u` takes the last choice back and `i` shows the lines as they were before both sides
+  changed them. `w` marks the file resolved and goes on to the next one; until then nothing is
+  written, and what you decided is kept while you look at other files. A file that one side
+  deleted is kept or deleted. The conflicts of a resolved file can be brought back until you commit.
+- **A merge or a rebase that stopped**: the top of Changes says what is put together and how many
+  files are resolved. From there you finish it, go on with the next commit, leave a commit out, or
+  stop it all, and everything is as it was before. In the app "Ask an agent" types the request into
+  an agent's prompt; you read it and send it.
 - **History** (`ctrl+shift+g`): `enter` shows a commit, `a` all branches, `y` copies the
   hash.
 - **Editor**: changed lines are marked in the gutter. Beside the cursor's line stands who last

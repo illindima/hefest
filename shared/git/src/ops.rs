@@ -78,8 +78,15 @@ impl Repo {
         self.pathspec_cmd(&["add", "-A"], paths)
     }
 
+    /// Files in conflict stay out of it: staging one says that it is resolved.
     pub fn stage_all(&self) -> Result<()> {
-        self.cli().run(["add", "-A"]).map(drop)
+        let status = self.status()?;
+        if status.conflicts().next().is_none() {
+            return self.cli().run(["add", "-A"]).map(drop);
+        }
+        let changed = status.unstaged().chain(status.untracked());
+        let changed: Vec<&str> = changed.map(|e| e.path.as_str()).collect();
+        self.stage(&changed)
     }
 
     pub fn unstage(&self, paths: &[&str]) -> Result<()> {
@@ -91,6 +98,12 @@ impl Repo {
     }
 
     pub fn unstage_all(&self) -> Result<()> {
+        let status = self.status()?;
+        // A reset would end the merge.
+        if status.merging.is_some() {
+            let staged: Vec<&str> = status.staged().map(|e| e.path.as_str()).collect();
+            return self.unstage(&staged);
+        }
         if self.has_head() {
             self.cli().run(["reset", "-q"]).map(drop)
         } else {

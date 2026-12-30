@@ -472,6 +472,15 @@ impl Workspace {
                     for e in others {
                         e.update(cx, |_, cx| cx.notify());
                     }
+                } else {
+                    // A piece of a file that is resolved by hand.
+                    let mut pieces = self.items().filter_map(|i| match i {
+                        Item::Diff(d) => d.read(cx).editing().cloned(),
+                        _ => None,
+                    });
+                    if let Some(e) = pieces.find(|e| e.read(cx).doc().id == p.doc) {
+                        e.update(cx, |e, cx| e.parsed(p, cx));
+                    }
                 }
             }
             Msg::Fs(batch) => self.on_fs(batch, cx),

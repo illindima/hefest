@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::{Due, GitError, Repo, Result};
-use hefest_core::model::git::{Change, Entry, Head, Operation, Status};
+use hefest_core::model::git::{Change, Clash, Entry, Head, Operation, Status};
 
 /// After this long everything is looked at again, whatever was heard of.
 const TRUSTED_FOR: Duration = Duration::from_secs(120);
@@ -90,7 +90,7 @@ impl Repo {
             if paths.iter().any(|p| below(&e.path, p)) {
                 e.unstaged = None;
             }
-            if e.staged.is_some() || e.unstaged.is_some() || e.conflict {
+            if e.staged.is_some() || e.unstaged.is_some() || e.conflict.is_some() {
                 entries.insert(e.path.clone(), e);
             }
         }
@@ -120,6 +120,7 @@ impl Repo {
         {
             (status.upstream, status.ahead, status.behind) = self.tracking(b);
         }
+        status.merging = self.merging(&status);
         Ok(status)
     }
 
@@ -150,6 +151,7 @@ impl Repo {
         )?;
         let mut status = parse_porcelain_v2(&String::from_utf8_lossy(&out));
         status.operation = self.operation();
+        status.merging = self.merging(&status);
         Ok(status)
     }
 
@@ -209,14 +211,17 @@ impl Repo {
             Head::Branch(b) => self.tracking(b),
             _ => (None, 0, 0),
         };
-        Ok(Status {
+        let mut status = Status {
             head,
             upstream,
             ahead,
             behind,
             operation: self.operation(),
+            merging: None,
             entries: entries.into_values().collect(),
-        })
+        };
+        status.merging = self.merging(&status);
+        Ok(status)
     }
 
     /// Upstream name and ahead/behind counts of a local branch (one git call).
@@ -271,13 +276,33 @@ fn in_folder(entries: &mut BTreeMap<String, Entry>, item: &gix::status::index_wo
         Summary::TypeChange => e.unstaged = Some(Change::TypeChange),
         Summary::Renamed | Summary::Copied => e.unstaged = Some(Change::Untracked),
         Summary::IntentToAdd => e.unstaged = Some(Change::Added),
-        Summary::Conflict => e.conflict = true,
+        Summary::Conflict => e.conflict = Some(clash(item)),
+    }
+}
+
+fn clash(item: &gix::status::index_worktree::Item) -> Clash {
+    use gix::status::plumbing::index_as_worktree::{Conflict, EntryStatus};
+    let gix::status::index_worktree::Item::Modification {
+        status: EntryStatus::Conflict { summary, .. },
+        ..
+    } = item
+    else {
+        return Clash::BothChanged;
+    };
+    match summary {
+        Conflict::BothDeleted => Clash::BothDeleted,
+        Conflict::AddedByUs => Clash::OnlyOurs,
+        Conflict::AddedByThem => Clash::OnlyTheirs,
+        Conflict::DeletedByUs => Clash::OursDeleted,
+        Conflict::DeletedByThem => Clash::TheirsDeleted,
+        Conflict::BothAdded => Clash::BothAdded,
+        Conflict::BothModified => Clash::BothChanged,
     }
 }
 
 /// A path in conflict also shows up as staged; it is just a conflict.
 fn settle(entries: &mut BTreeMap<String, Entry>) {
-    for e in entries.values_mut().filter(|e| e.conflict) {
+    for e in entries.values_mut().filter(|e| e.conflict.is_some()) {
         e.staged = None;
         e.unstaged = None;
     }
@@ -288,7 +313,7 @@ fn upsert(entries: &mut BTreeMap<String, Entry>, path: String) -> &mut Entry {
         path,
         staged: None,
         unstaged: None,
-        conflict: false,
+        conflict: None,
     })
 }
 
@@ -315,6 +340,7 @@ pub fn parse_porcelain_v2(out: &str) -> Status {
         ahead: 0,
         behind: 0,
         operation: None,
+        merging: None,
         entries: Vec::new(),
     };
     let mut oid = String::new();
@@ -358,7 +384,7 @@ pub fn parse_porcelain_v2(out: &str) -> Status {
                     path: rec.splitn(9, ' ').nth(8).unwrap_or("").to_string(),
                     staged: change(xy[0]),
                     unstaged: change(xy[1]),
-                    conflict: false,
+                    conflict: None,
                 });
             }
             Some(b'2') if fields.len() >= 10 => {
@@ -374,7 +400,7 @@ pub fn parse_porcelain_v2(out: &str) -> Status {
                     path,
                     staged,
                     unstaged: change(xy[1]),
-                    conflict: false,
+                    conflict: None,
                 });
             }
             Some(b'u') => {
@@ -383,14 +409,22 @@ pub fn parse_porcelain_v2(out: &str) -> Status {
                     path,
                     staged: None,
                     unstaged: None,
-                    conflict: true,
+                    conflict: Some(match fields[1] {
+                        "DD" => Clash::BothDeleted,
+                        "AU" => Clash::OnlyOurs,
+                        "UA" => Clash::OnlyTheirs,
+                        "DU" => Clash::OursDeleted,
+                        "UD" => Clash::TheirsDeleted,
+                        "AA" => Clash::BothAdded,
+                        _ => Clash::BothChanged,
+                    }),
                 });
             }
             Some(b'?') => status.entries.push(Entry {
                 path: rec[2..].to_string(),
                 staged: None,
                 unstaged: Some(Change::Untracked),
-                conflict: false,
+                conflict: None,
             }),
             _ => {}
         }
@@ -433,7 +467,7 @@ u UU N... 100644 100644 100644 100644 a b c conflicted.rs\0\
                 from: "old.rs".into()
             })
         );
-        assert!(get("conflicted.rs").conflict);
+        assert_eq!(get("conflicted.rs").conflict, Some(Clash::BothChanged));
         assert_eq!(get("untracked.txt").unstaged, Some(Change::Untracked));
         assert_eq!(s.staged().count(), 2);
         assert_eq!(s.unstaged().count(), 1);

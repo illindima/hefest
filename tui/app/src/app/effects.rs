@@ -47,6 +47,10 @@ impl App {
                         if info.is_some() || self.git.repo.is_none() {
                             self.send_to(id, PaneMsg::GitStatus(info));
                         }
+                        // Lines are only counted where they are shown.
+                        if kind == PaneKind::Git {
+                            self.git_unsure();
+                        }
                     }
                 }
                 Effect::DropPane(id) | Effect::LeavePane(id) => {

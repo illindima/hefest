@@ -410,6 +410,7 @@ impl Render for Workspace {
             ZoomIn => |this, w, cx| this.zoom_by(Some(true), w, cx);
             ZoomOut => |this, w, cx| this.zoom_by(Some(false), w, cx);
             ZoomReset => |this, w, cx| this.zoom_by(None, w, cx);
+            DefaultSizes => |this, w, cx| this.default_sizes(w, cx);
             EditorZoomIn => |this, w, cx| this.zoom_editor(Some(true), w, cx);
             EditorZoomOut => |this, w, cx| this.zoom_editor(Some(false), w, cx);
             AwakeOff => |this, _w, cx| this.set_awake(AwakeWhen::Off, cx);

@@ -70,9 +70,13 @@ impl DiffView {
         };
         let at = picked.or_else(|| seen.clone().find(is_code));
         let held = at.and_then(|r| Some((self.spot(r)?, self.screen_of(r))));
+        let merge = self.held_in_merge();
         change(self);
         self.picked = None;
         self.lay_out();
+        if let Some(held) = merge {
+            return self.hold_in_merge(held);
+        }
         if let Some((spot, screen)) = held
             && let Some(row) = self.row_of(spot)
         {
@@ -116,36 +120,15 @@ impl DiffView {
             }
         }
         self.said = said;
-        self.texts.clear();
-        let mut n = 0;
-        for s in &self.segments {
-            match s {
-                Segment::Text(t) => {
-                    for l in t.lines() {
-                        rows.push(Row::Text(self.texts.len()));
-                        self.texts.push(l.to_string());
-                    }
-                }
-                Segment::Conflict(c) => {
-                    rows.push(Row::Choose(n));
-                    let base = c.base.as_deref().unwrap_or("");
-                    for (side, text) in [(0, c.ours.as_str()), (1, base), (2, &c.theirs)] {
-                        for l in text.lines() {
-                            rows.push(Row::Part(n, side, self.texts.len()));
-                            self.texts.push(l.to_string());
-                        }
-                    }
-                    n += 1;
-                }
-            }
-        }
+        rows.extend(self.merge_rows());
         self.rows = rows;
         let lines = || self.files.iter().flat_map(|f| &f.review.lines);
         let number = lines().filter_map(|l| l.new.max(l.old)).max().unwrap_or(1);
         self.numbers = (number.to_string().len().max(3) as f32 + 1.6) * self.char();
-        let texts = lines().map(|l| &l.text).chain(&self.texts);
-        let longest = texts.map(|t| hefest_editor::graphemes::widest([t.as_str()].into_iter(), 4));
-        self.longest = longest.max().unwrap_or(0).min(LONG) as f32 * self.char();
+        let texts = lines().map(|l| l.text.as_str());
+        let longest = texts.map(|t| hefest_editor::graphemes::widest([t].into_iter(), 4));
+        let longest = longest.max().unwrap_or(0).max(self.widest_in_merge());
+        self.longest = longest.min(LONG) as f32 * self.char();
         self.scroll_across(self.left);
         self.mark_changes();
     }
@@ -194,7 +177,10 @@ impl DiffView {
                     Some(LineKind::Removed) => t.removed,
                     _ => continue,
                 },
-                Row::Choose(_) | Row::Part(..) => t.modified,
+                Row::Merge(row, _) => match self.mark_of(row) {
+                    Some(color) => color,
+                    None => continue,
+                },
                 _ => continue,
             };
             match marks.last_mut() {
@@ -325,7 +311,7 @@ impl DiffView {
     pub fn is_stop(&self, row: usize) -> bool {
         matches!(
             self.rows.get(row),
-            Some(Row::Code(_, ReviewRow::Hunk(_)) | Row::Choose(_))
+            Some(Row::Code(_, ReviewRow::Hunk(_)) | Row::Merge(MergeRow::Head(_), false))
         )
     }
 
@@ -425,16 +411,24 @@ impl DiffView {
         if m.platform || m.control {
             return;
         }
+        // What is typed into the editor below is none of this.
+        if self.is_editing() {
+            return;
+        }
+        if self.merge_key(&e.keystroke.key, m.shift, cx) {
+            return cx.stop_propagation();
+        }
         let staged = matches!(self.target, DiffTarget::File { staged: true, .. });
-        let conflicts = !self.choices.is_empty();
+        let conflicts = self.merge().is_some();
         match e.keystroke.key.as_str() {
+            "s" | "u" if m.shift && (e.keystroke.key == "u") == staged => self.whole(cx),
             "n" => self.step(!m.shift, cx),
             "]" => self.step_file(true, cx),
             "[" => self.step_file(false, cx),
             "v" if !conflicts => self.choose_split(!self.split, cx),
             "f" if !conflicts => self.choose_whole(!self.style.whole_file, cx),
             "e" if !conflicts => self.more(cx),
-            "c" => self.comment(None, cx),
+            "c" if !conflicts => self.comment(None, cx),
             "enter" | "o" => {
                 if let Some((_, row)) = self.picked {
                     match self.rows.get(row) {
@@ -478,13 +472,11 @@ impl DiffView {
         cx.stop_propagation();
     }
 
-    pub fn save(&mut self, cx: &mut Context<Self>) {
-        if let DiffTarget::Conflicts(path) = &self.target {
-            cx.emit(DiffEvent::Resolve {
-                path: path.clone(),
-                text: hefest_diff::resolve(&self.segments, &self.choices),
-                done: self.choices.iter().all(|c| *c != Resolution::Unresolved),
-            });
+    /// Stages all of the file, or takes all of it out again.
+    pub fn whole(&mut self, cx: &mut Context<Self>) {
+        if let DiffTarget::File { path, staged } = &self.target {
+            let (path, stage) = (path.clone(), !staged);
+            cx.emit(DiffEvent::Whole { path, stage });
         }
     }
 }
