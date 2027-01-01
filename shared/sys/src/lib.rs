@@ -7,6 +7,7 @@ pub mod caps;
 pub mod files;
 pub mod input;
 pub mod local;
+pub mod offers;
 pub mod outside;
 pub mod paths;
 pub mod process;

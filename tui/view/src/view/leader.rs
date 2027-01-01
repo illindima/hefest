@@ -36,6 +36,10 @@ pub(super) fn leader_entries(
         if seen.contains(&cmd.id) || cmd.id == "agent.there" {
             continue;
         }
+        // Only while the box they belong to is there.
+        if cmd.id.starts_with("offer.") && state.offers.is_empty() {
+            continue;
+        }
         seen.push(cmd.id);
         let id = cmd.id;
         let g = leader_group(id);
@@ -127,6 +131,7 @@ pub(super) fn short_label(cmd: &hefest_tui_state::Command) -> String {
         "file.find" => "open file",
         "palette.open" => "all commands",
         "help.open" => "all shortcuts",
+        "offer.install" => "install it",
         "terminal.copy_mode" => "scrollback / copy",
         "terminal.send_prefix" => "send ctrl+] itself",
         "pane.close" => "close pane",

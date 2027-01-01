@@ -6,4 +6,7 @@ servers:
     run:
       - command: haskell-language-server-wrapper
         args: [--lsp]
-        install: ghcup install hls
+        install:
+          - ghcup install hls
+          - brew install haskell-language-server
+        how: https://www.haskell.org/ghcup

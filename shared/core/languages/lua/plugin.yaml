@@ -5,4 +5,7 @@ servers:
   - languages: [lua]
     run:
       - command: lua-language-server
-        install: install lua-language-server
+        install:
+          - brew install lua-language-server
+          - scoop install lua-language-server
+        how: https://luals.github.io

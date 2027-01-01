@@ -15,8 +15,9 @@ mod panes;
 mod status;
 mod tabs;
 
+use hefest_tui_state::OfferAnswer;
 use leader::{render_leader, render_move_box};
-use overlays::{render_choose, render_palette, render_prompt};
+use overlays::{render_choose, render_offer, render_palette, render_prompt};
 use panes::render_panes;
 use status::render_status_bar;
 use tabs::{render_large_tabs, render_tab_bar};
@@ -33,6 +34,8 @@ pub struct FrameLayout {
     pub palette: Option<(Rect, Rect, usize)>,
     /// The list to choose from: like the palette.
     pub choose: Option<(Rect, Rect, usize)>,
+    /// The box that offers to install something, and its buttons.
+    pub offer: Option<(Rect, Vec<(OfferAnswer, Rect)>)>,
     /// The close button in each pane's title bar.
     pub close_buttons: Vec<(PaneId, Rect)>,
 }
@@ -143,6 +146,10 @@ pub fn render_with(
     if let Some(status_area) = status_area {
         render_status_bar(frame.buffer_mut(), status_area, state, panes, theme, glyphs);
     }
+    // Under whatever is asked for, and never where a chord's keys are listed.
+    if state.mode == hefest_tui_state::Mode::Normal && state.pending.is_empty() {
+        layout.offer = render_offer(frame.buffer_mut(), body, state, theme, glyphs);
+    }
     if let Some(palette) = state.palette() {
         layout.palette = render_palette(frame, body, palette, state, theme, glyphs);
     } else if let hefest_tui_state::Mode::Prompt(prompt) = &state.mode {
@@ -164,7 +171,9 @@ pub fn render_with(
             frame.set_cursor_position(pos);
         }
     } else {
-        if let Some(pos) = panes.get(state.focused()).and_then(|p| p.cursor()) {
+        let under = |pos| layout.offer.as_ref().is_some_and(|(r, _)| r.contains(pos));
+        let cursor = panes.get(state.focused()).and_then(|p| p.cursor());
+        if let Some(pos) = cursor.filter(|pos| !under(*pos)) {
             frame.set_cursor_position(pos);
         }
         if state.mode == hefest_tui_state::Mode::MovePane {

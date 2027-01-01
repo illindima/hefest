@@ -34,6 +34,7 @@ pub(crate) mod git;
 mod input;
 pub(crate) mod lsp;
 pub(crate) mod nav;
+mod offer;
 mod preview;
 mod run;
 pub(crate) mod session;
@@ -109,6 +110,7 @@ pub struct App {
     clipboard: SharedClipboard,
     /// Where the recent-workspaces list is kept (none in tests).
     recent_file: Option<PathBuf>,
+    offers_file: Option<PathBuf>,
     /// Where the answers about folders are kept (none in tests).
     trust_file: Option<PathBuf>,
     /// Whether the open folders may run programs of their own.
@@ -195,6 +197,7 @@ impl App {
             tree_files: HashMap::new(),
             clipboard,
             recent_file: None,
+            offers_file: None,
             trust_file: None,
             trusts: Trusts::default(),
             #[cfg(test)]
@@ -474,6 +477,11 @@ impl App {
     /// Keeps source that only a language server has, such as .NET's own, in this folder.
     pub fn set_sources_dir(&mut self, dir: PathBuf) {
         self.lsp.sources = Some(dir);
+    }
+
+    /// Keeps what the user does not want to be offered again in this file.
+    pub fn set_offers_file(&mut self, file: PathBuf) {
+        self.offers_file = Some(file);
     }
 
     /// Keeps the build settings Hefest gets for projects in this folder.

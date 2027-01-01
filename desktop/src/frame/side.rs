@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, MouseButton, MouseDownEvent, SharedString, Window, div,
     prelude::*, px, uniform_list,
 };
+use hefest_core::config::FilesShown;
 use hefest_core::model::files::Places;
 use hefest_fs::FsBatch;
 use hefest_fs::ops::{self, Done};
@@ -107,6 +108,7 @@ impl Workspace {
             |this, result, window, cx| match result {
                 Ok(done) => {
                     this.on_fs(FsBatch::Changes(done.changes), cx);
+                    this.look_beside(cx);
                     if let Some((from, to)) = &done.moved {
                         this.follow(from, to, cx);
                     }
@@ -318,6 +320,32 @@ impl Workspace {
         menu
     }
 
+    /// What the explorer shows beside the project's own files.
+    fn shown_menu(&self) -> Vec<Choice> {
+        let all = [
+            (
+                FilesShown::Hidden,
+                "Hidden files and folders",
+                "Names that begin with a dot, such as .github and .venv",
+            ),
+            (
+                FilesShown::Ignored,
+                "Files and folders git ignores",
+                "Such as node_modules. Search leaves them out",
+            ),
+        ];
+        let one = |(what, title, about): (FilesShown, &str, &str)| {
+            let mut choice = Choice::new("eye", title, move |w, _, cx| w.switch_shown(what, cx));
+            choice.detail = about.into();
+            choice.on = Some(self.config.files.get(what));
+            if what == FilesShown::Hidden {
+                choice.hint = keys("⇧⌘.");
+            }
+            choice
+        };
+        all.map(one).into()
+    }
+
     // ---- drawing -----------------------------------------------------------------------
 
     fn file_row(&self, row: &Row, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
@@ -327,6 +355,7 @@ impl Workspace {
             Some(c) => t.change(c),
             // Its repository is in the panel of changes.
             None if row.place => t.text,
+            None if row.ignored => t.dim,
             None if row.folder.is_some() && self.has_changes(&row.path) => t.modified,
             None => t.text,
         };
@@ -405,6 +434,20 @@ impl Workspace {
                             .tooltip(tip("New file or folder", "⌘N", t))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_file("", window, cx);
+                            })),
+                    )
+                    .child(
+                        tool_button("shown", "eye", t)
+                            .debug_selector(|| "files-shown".into())
+                            .when(self.menu.is_none(), |d| {
+                                d.tooltip(tip("Hidden and ignored files and folders", "", t))
+                            })
+                            .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
+                                let menu = this.shown_menu();
+                                let size = this.theme.size;
+                                let below = px(size.bar + size.head - 4.);
+                                let at = gpui::point(e.position().x, below);
+                                this.open_menu(at, menu, cx);
                             })),
                     )
                     .child(

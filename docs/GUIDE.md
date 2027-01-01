@@ -182,6 +182,20 @@ folder), `r` move or rename, `c` copy (a name ending in `/`, or an existing fold
 name), `d` / `delete` delete (asks first, `y` confirms). Paths are relative to the workspace,
 missing folders are made, and nothing is overwritten. Editors follow a moved file; files with
 unsaved changes cannot be moved or deleted. The palette has *New file or folder…* too.
+`.` shows or hides files and folders that begin with a dot, `i` what else git ignores.
+
+**Hidden and ignored files:** in the app, the eye above the files has both switches, and `⇧⌘.`
+(`ctrl+shift+.` on Windows) is for the hidden ones. Everything that begins with a dot is hidden,
+folders too, whether git ignores it or not. Hidden ones are shown until you say otherwise, what
+else git ignores is not. Git's own `.git` folder never is. Search and *Open a file* leave out what
+git ignores either way.
+The choice is kept in `config.yaml`:
+
+```yaml
+files:
+  hidden: true      # .github, .venv, .gitignore
+  ignored: false    # node_modules, target
+```
 
 **While typing,** brackets and quotes close themselves: typing the closing one steps over it,
 `backspace` removes an empty pair, `enter` inside `{}` opens an indented block, and an opening
@@ -312,7 +326,12 @@ editor:
   format_on_save: true
 ```
 
-The first file of a language without its server says how to install it, once. A server
+When a language's server is missing, a box at the bottom right says so, with the command that
+installs it. **Install** runs that command in a terminal you can watch, and the server starts by
+itself once it is there. Nothing is installed before that. Closed, the box comes back the next
+time you open Hefest; after **Don't ask again** it does not. In a terminal, `ctrl+]` `I` installs
+and `ctrl+]` `q` closes. Where no installer for it is found, the button copies the command or opens
+the page that tells how. A server
 starts with the first file it checks and runs in the folder you opened.
 
 ## Trusting a folder
@@ -402,7 +421,7 @@ write one.
 
 ## Adding a language server
 
-1. **Install the server** so that its program is on your `PATH`:
+1. **Install the server**, with the box that offers it or by hand, so that its program is on your `PATH`:
 
    | Language | Install | Program |
    |---|---|---|
@@ -454,9 +473,8 @@ The server must speak the Language Server Protocol over stdin/stdout (most do, s
 need an argument such as `--stdio`). `lsp.enabled: false` turns all checking off and
 `lsp.inline_messages: false` keeps the underlines but hides the messages at line ends.
 
-**When nothing shows up:** the status bar says so when a server is missing ("No
-language server for rust: rust-analyzer not found…") or stops ("rust-analyzer: the
-server stopped: …", with the server's own reason). A server that runs but reports
+**When nothing shows up:** a box says so when a server is missing, and the status bar
+when it stops ("rust-analyzer: the server stopped: …", with the server's own reason). A server that runs but reports
 nothing usually needs its project file: `Cargo.toml`, `tsconfig.json` or `package.json`,
 `pyproject.toml`, `go.mod`. Open the folder that holds it.
 

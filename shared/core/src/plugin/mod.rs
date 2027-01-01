@@ -87,8 +87,18 @@ pub struct Run {
     pub when: Vec<Condition>,
     /// None may hold.
     pub unless: Vec<Condition>,
-    /// How to install it, for the hint.
-    pub install: String,
+    /// Commands that install it for the user, each a line for a shell. The first whose program
+    /// is there is offered.
+    #[serde(deserialize_with = "one_or_many")]
+    pub install: Vec<String>,
+    /// Commands that add it to the project instead, run in the folder `when` of the server found.
+    /// The first that fits. `{major:package}` becomes the major version of a package it uses.
+    pub add: Vec<Step>,
+    /// How to get it where none of these can run.
+    pub how: String,
+    /// The program is there without the server, and says one of these when it starts.
+    #[serde(deserialize_with = "one_or_many")]
+    pub absent: Vec<String>,
     /// It reports problems only to clients that say they will ask for them.
     pub ask: bool,
     /// It only reads the project's files and never runs any of its code, so it may also start
@@ -201,6 +211,12 @@ impl Plugin {
                 plugin.texts.insert(name.to_string(), found);
             }
         }
+        for r in plugin.servers.iter().flat_map(|s| &s.run) {
+            let mut lines = r.install.iter().chain(r.add.iter().map(|s| &s.run));
+            if lines.any(|l| l.trim().is_empty() || l.contains(['\n', '\r'])) {
+                return fail("servers: install and add need one line to run".into());
+            }
+        }
         for n in plugin.servers.iter().flat_map(|s| &s.needs) {
             n.check().map_err(ConfigError::new)?;
         }
@@ -242,6 +258,10 @@ impl Plugin {
         };
         let servers = self.servers.iter().flat_map(|s| &s.run);
         let mut out: Vec<String> = servers.map(server).collect();
+        for r in self.servers.iter().flat_map(|s| &s.run) {
+            out.extend(r.install.iter().cloned());
+            out.extend(r.add.iter().map(|s| s.run.clone()));
+        }
         let needs = self.servers.iter().flat_map(|s| &s.needs);
         out.extend(needs.flat_map(Need::commands));
         out.extend(self.agents.values().map(|a| line(&a.command, &a.args)));
@@ -547,6 +567,8 @@ mod tests {
             "name: a\nservers: [{languages: [go], needs: [{files: [x], holds: '(', ready: [x], missing: m}]}]",
             "name: a\nservers: [{languages: [go], needs: [{files: [x], ready: [../x], missing: m}]}]",
             "name: a\nservers: [{languages: [go], needs: [{files: [x], ready: [x], missing: m, install: [{run: \"a\\nb\"}]}]}]",
+            "name: a\nservers: [{languages: [go], run: [{command: x, install: \"a\\nb\"}]}]",
+            "name: a\nservers: [{languages: [go], run: [{command: x, install: [a, \"b\\u202e\"]}]}]",
             "name: a\nprojects: [{files: ['*.x'], flags: {f: [{own: '('}]}}]",
         ] {
             assert!(Plugin::from_yaml(bad, &none).is_err(), "{bad}");

@@ -135,25 +135,7 @@ impl Workspace {
                     .when(toast.bad, |d| {
                         d.child(icon("warning", t.modified).mt(px(1.)))
                     })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap_2()
-                            .child(toast.text.clone())
-                            .children(toast.offer.clone().map(|task| {
-                                let label = format!("Run “{}”", task.command);
-                                button(("toast-run", id), label, false, t).on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.toasts.retain(|t| t.id != id);
-                                        this.run_task(task.clone(), window, cx);
-                                    },
-                                ))
-                            })),
-                    )
+                    .child(div().min_w_0().child(toast.text.clone()))
                     .child(icon("close-small", t.dim).mt(px(2.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toasts.retain(|t| t.id != id);
@@ -429,6 +411,8 @@ impl Render for Workspace {
                 }
             };
             ShowFiles => |this, w, cx| this.show_section(Section::Files, w, cx);
+            ShowHidden => |this, _w, cx| this.switch_shown(FilesShown::Hidden, cx);
+            ShowIgnored => |this, _w, cx| this.switch_shown(FilesShown::Ignored, cx);
             ShowSearch => |this, w, cx| this.show_results(w, cx);
             FindInFiles => |this, w, cx| this.open_find(w, cx);
             SearchInTab => |this, w, cx| this.open_search_tab(w, cx);
@@ -568,6 +552,7 @@ impl Render for Workspace {
         }))
         .child(self.draw_frame(window, cx))
         .child(self.draw_toasts(cx))
+        .children(self.draw_offer(window, cx))
         .children(self.picker.as_ref().map(|(picker, ..)| {
             div()
                 .absolute()

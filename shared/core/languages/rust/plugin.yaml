@@ -5,4 +5,8 @@ servers:
   - languages: [rust]
     run:
       - command: rust-analyzer
-        install: rustup component add rust-analyzer
+        install:
+          - rustup component add rust-analyzer
+          - brew install rust-analyzer
+        # What rustup puts there in its place.
+        absent: ["Unknown binary", "is not installed for the toolchain"]

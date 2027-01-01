@@ -119,6 +119,8 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("ctrl+] f", "file.find"),
     ("ctrl+] v", "file.preview"),
     ("ctrl+] p", "palette.open"),
+    ("ctrl+] I", "offer.install"),
+    ("ctrl+] q", "offer.close"),
     ("ctrl+] ?", "help.open"),
     ("ctrl+] [", "terminal.copy_mode"),
     ("ctrl+] ctrl+]", "terminal.send_prefix"),

@@ -33,6 +33,18 @@ pub fn which(program: &str) -> Option<PathBuf> {
     which_on(&path, program)
 }
 
+/// The same for a tool: also where `go install`, `dotnet tool`, `uv`, `pipx` and `cargo` put what
+/// they install, which is not always on `PATH`.
+pub fn which_tool(program: &str) -> Option<PathBuf> {
+    which(program).or_else(|| {
+        let home = crate::paths::OsDirs::detect().home?;
+        let dirs = ["go/bin", ".dotnet/tools", ".local/bin", ".cargo/bin"];
+        let plain = Path::new(program).components().count() == 1;
+        let mut dirs = dirs.iter().map(|d| home.join(d)).filter(|_| plain);
+        dirs.find_map(|d| which_in(&d, program))
+    })
+}
+
 /// An entry that is empty or relative means the folder Hefest was started in, which may be
 /// anyone's: such entries do not count.
 fn which_on(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {

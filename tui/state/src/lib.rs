@@ -13,7 +13,9 @@ pub mod prompt;
 pub mod state;
 pub mod update;
 
-pub use action::{Action, Effect, GitCommand, KeepAwake, PaneCommand, TicketCommand, TreeCommand};
+pub use action::{
+    Action, Effect, GitCommand, KeepAwake, OfferAnswer, PaneCommand, TicketCommand, TreeCommand,
+};
 pub use choose::{Choice, Choose};
 pub use command::{COMMANDS, Command};
 pub use keymap::Keymap;

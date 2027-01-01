@@ -5,4 +5,6 @@ servers:
   - languages: [kotlin]
     run:
       - command: kotlin-language-server
-        install: install kotlin-language-server
+        install:
+          - brew install kotlin-language-server
+        how: https://github.com/fwcd/kotlin-language-server

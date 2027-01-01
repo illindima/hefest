@@ -7,11 +7,16 @@ servers:
       - command: pyright-langserver
         args: [--stdio]
         from: either
-        install: npm i -g pyright
+        install:
+          - npm i -g pyright
+          - brew install pyright
       - command: basedpyright-langserver
         args: [--stdio]
         from: either
-        install: pip install basedpyright
+        install:
+          - uv tool install basedpyright
+          - pipx install basedpyright
+          - pip install basedpyright
       - command: ty
         args: [server]
         from: either

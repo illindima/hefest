@@ -122,7 +122,7 @@ impl Workspace {
         .detach();
     }
 
-    fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
         let open: Vec<Item> = self.items().cloned().collect();
         self.started.terminals.retain(|(_, view)| {
             open.contains(&Item::Terminal(view.clone())) && !view.read(cx).ended()

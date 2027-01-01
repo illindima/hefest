@@ -14,12 +14,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use hefest_core::config::LspConfig;
-use hefest_core::plugin::{Condition, From as Place, Near, Plugin, Plugins, Run, Server};
+use hefest_core::plugin::{Condition, From as Place, Near, Plugin, Plugins, Run, Server, Step};
 use hefest_sys::paths::OsDirs;
 use hefest_sys::shells::which_in;
 use serde_json::Value;
 
 use crate::make::Making;
+use crate::missing::{Missing, Way, runner};
 use crate::needs::{self, Unready};
 
 /// A server to run.
@@ -38,6 +39,8 @@ pub struct Launch {
     /// It starts in the opened folder. One in a folder that is not trusted starts outside: a
     /// program of its own may be looked for where it starts.
     pub inside: bool,
+    /// What is missing if it only says that it is not there.
+    stub: Option<(Vec<String>, Missing)>,
 }
 
 /// How a server is asked to fix a file.
@@ -57,14 +60,6 @@ impl From<&str> for Fix {
             Fix::Action(how.to_string())
         }
     }
-}
-
-/// A server that is not installed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Missing {
-    /// What goes unchecked; told once.
-    pub what: String,
-    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -102,6 +97,22 @@ pub(crate) fn top(root: &Path, home: Option<&Path>) -> PathBuf {
 }
 
 impl Launch {
+    /// It was started in `root`, stopped and said `why`: what is missing, if that was only
+    /// something in its place.
+    pub fn absent(&self, language: &str, root: &Path, why: &str) -> Option<Missing> {
+        let (signs, missing) = self.stub.as_ref()?;
+        if !signs.iter().any(|s| why.contains(s.as_str())) {
+            return None;
+        }
+        let mut missing = missing.clone();
+        missing.what = language.to_string();
+        // What is there depends on the folder: a project may name its own version of Rust.
+        if let Some(way) = missing.way.as_mut().filter(|_| self.inside) {
+            way.folder = root.to_path_buf();
+        }
+        Some(missing)
+    }
+
     pub fn new(name: &str, program: PathBuf, args: Vec<String>) -> Self {
         Launch {
             id: format!("{} {}", program.display(), args.join(" ")),
@@ -109,6 +120,7 @@ impl Launch {
             ask: false,
             settings: Value::Null,
             inside: true,
+            stub: None,
             program,
             args,
         }
@@ -150,6 +162,81 @@ impl Finder<'_> {
         let mut dirs = self.dirs();
         dirs.find_map(|d| which_in(&d.join("node_modules").join(".bin"), program))
             .or_else(|| self.in_environment(program))
+    }
+
+    /// How to get one of these: a command that can run here, else one that could.
+    fn way(&self, runs: &[&Run], server: &Server) -> Option<Way> {
+        let runs_here = |line: &str| (self.path)(runner(line)).is_some();
+        let way = |run: String, folder: PathBuf| Way {
+            needs: (!runs_here(&run)).then(|| runner(&run).to_string()),
+            run,
+            folder,
+        };
+        let there = |s: &&Step| {
+            let wanted = s.has.as_ref();
+            wanted.is_none_or(|n| nearest(self.dirs(), n).is_some())
+        };
+        if let Some(step) = runs.iter().flat_map(|r| &r.add).find(there) {
+            let wanted = server.when.iter().flat_map(|c| &c.has);
+            let has = |d: &&Path| wanted.clone().any(|n| d.join(n).exists());
+            let folder = self.dirs().find(has).unwrap_or(&self.top);
+            return Some(way(with_major(&step.run, self.file), folder.to_path_buf()));
+        }
+        // Not in the project: its own settings could say where packages come from.
+        let home = OsDirs::detect().home?;
+        // Before there was `how`, it was said here, as in "install clangd (LLVM)".
+        let all = || {
+            let all = runs.iter().flat_map(|r| &r.install);
+            all.filter(|l| runner(l) != "install")
+        };
+        let how = runs.iter().any(|r| !r.how.is_empty());
+        let line = all().find(|l| runs_here(l));
+        let line = line.or_else(|| all().next().filter(|_| !how))?;
+        Some(way(line.clone(), home))
+    }
+
+    /// Of a tool, `title` says what it is missed for.
+    fn missing(&self, what: &str, title: &str, runs: &[&Run], server: &Server) -> Missing {
+        let way = self.way(runs, server);
+        let program = runs.first().map_or("", |r| &r.command);
+        // What the user reads is what will run: `pyright` may come by another way.
+        let of = |r: &&&Run| way.as_ref().is_some_and(|w| r.install.contains(&w.run));
+        let program = runs.iter().find(of).map_or(program, |r| &r.command);
+        let old = || runs.iter().flat_map(|r| &r.install).next();
+        let how = runs.iter().map(|r| &r.how).find(|h| !h.is_empty());
+        let page = how.cloned().unwrap_or_default();
+        let how = way.as_ref().map(|w| &w.run).or(how).or_else(old);
+        let how = how.map_or(String::new(), |h| format!(" To install it: {h}"));
+        let title = with_major(title, self.file);
+        let text = match title.is_empty() {
+            true => format!("{what} files are not checked: no {program}.{how}"),
+            false if how.is_empty() => title.clone(),
+            false => format!("{title}: no {program}.{how}"),
+        };
+        let bins = [
+            "node_modules/.bin",
+            ".venv/bin",
+            ".venv/Scripts",
+            "venv/bin",
+            "venv/Scripts",
+        ];
+        let places = self.dirs().flat_map(|d| bins.iter().map(|b| d.join(b)));
+        let places = runs
+            .iter()
+            .any(|r| r.from != Place::Path)
+            .then(|| places.collect());
+        // Adding something to a project runs code of it.
+        let adds = runs.iter().any(|r| !r.add.is_empty());
+        Missing {
+            what: what.to_string(),
+            text,
+            title,
+            program: program.to_string(),
+            places: places.unwrap_or_default(),
+            stub: None,
+            how: page,
+            way: way.filter(|_| self.trusted || !adds),
+        }
     }
 
     fn holds(&self, c: &Condition, program: Option<&Path>) -> bool {
@@ -301,7 +388,13 @@ impl Finder<'_> {
         } else {
             &server.name
         };
+        let stub = (!run.absent.is_empty()).then(|| {
+            let mut missing = self.missing("", "", &[run], server);
+            missing.stub = Some(program.clone());
+            (run.absent.clone(), missing)
+        });
         Some(Launch {
+            stub,
             id: id.join(" "),
             name: name.clone(),
             program,
@@ -426,7 +519,7 @@ pub fn plan(
                 plan.servers.push(server);
             }
             None if find.held.get() => plan.held = true,
-            None => plan.missing.push(unchecked(key, &run)),
+            None => plan.missing.push(find.missing(key, "", &[&run], &none)),
         }
     } else if !config.off(key) {
         let own: Vec<_> = own.into_iter().filter(|(_, s)| find.applies(s)).collect();
@@ -439,10 +532,11 @@ pub fn plan(
         } else if find.held.get() {
             plan.held = true;
         } else if !replaced {
-            let mut runs = own.iter().flat_map(|(_, s)| &s.run);
-            let hint = runs.clone().find(|r| !r.install.is_empty());
-            if let Some(run) = hint.or(runs.next()) {
-                plan.missing.push(unchecked(key, run));
+            let runs: Vec<&Run> = own.iter().flat_map(|(_, s)| &s.run).collect();
+            if !runs.is_empty() {
+                let none = Server::default();
+                let server = own.first().map_or(&none, |(_, s)| *s);
+                plan.missing.push(find.missing(key, "", &runs, server));
             }
         }
     }
@@ -461,14 +555,15 @@ pub fn plan(
                 plan.servers.push(found);
             }
             (None, _) if find.held.get() => plan.held = true,
-            (None, Some(run)) => plan.missing.push(Missing {
-                what: id.to_string(),
-                text: format!("{id} is not used: no {}.", run.command),
-            }),
-            (None, None) if !server.missing.is_empty() => plan.missing.push(Missing {
-                what: id.to_string(),
-                text: with_major(&server.missing, file),
-            }),
+            (None, Some(run)) => {
+                let title = format!("{id} is not used: no {}.", run.command);
+                plan.missing.push(find.missing(id, &title, &[&run], server));
+            }
+            (None, None) if !server.missing.is_empty() => {
+                let runs: Vec<&Run> = server.run.iter().collect();
+                plan.missing
+                    .push(find.missing(id, &server.missing, &runs, server));
+            }
             (None, None) => {}
         }
     }
@@ -502,19 +597,6 @@ fn with_major(text: &str, file: &Path) -> String {
     });
     let known = known.map_or("latest".into(), |v| v.to_string());
     format!("{before}{known}{after}")
-}
-
-/// A language without its server.
-fn unchecked(language: &str, run: &Run) -> Missing {
-    let how = if run.install.is_empty() {
-        String::new()
-    } else {
-        format!(" To install it: {}", run.install)
-    };
-    Missing {
-        what: language.to_string(),
-        text: format!("{language} files are not checked: no {}.{how}", run.command),
-    }
 }
 
 #[cfg(test)]
@@ -782,6 +864,168 @@ mod tests {
             "{}",
             said()
         );
+    }
+
+    /// Finds these programs on `PATH`, and no others.
+    fn only<'a>(all: &'a [&str]) -> impl Fn(&str) -> Option<PathBuf> + 'a {
+        |p| all.contains(&p).then(|| PathBuf::from("/bin").join(p))
+    }
+
+    #[test]
+    fn what_is_missing_is_offered_by_an_installer_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let offer = |key: &str, file: &str, there: &[&str]| {
+            let found = plan(
+                &LspConfig::default(),
+                key,
+                &dir.path().join(file),
+                &only(there),
+            );
+            found.missing[0].offer(key)
+        };
+        let first = offer("python", "a.py", &["npm", "brew", "uv"]).unwrap();
+        assert_eq!(first.command, "npm i -g pyright");
+        assert_eq!(first.what, ["server python"]);
+        assert!(first.text.contains("pyright-langserver"), "{}", first.text);
+        // Not in the project: what is in it could say where packages come from.
+        let task = first.task.unwrap();
+        assert_eq!(
+            (task.command, task.folder),
+            (first.command, OsDirs::detect().home)
+        );
+        assert_eq!(
+            offer("python", "a.py", &["brew", "uv"]).unwrap().command,
+            "brew install pyright"
+        );
+        let other = offer("python", "a.py", &["pipx"]).unwrap();
+        assert_eq!(other.command, "pipx install basedpyright");
+        assert!(
+            other.text.contains("basedpyright-langserver"),
+            "{}",
+            other.text
+        );
+        // With none of them, it is said what it takes, and nothing can run.
+        let none = offer("python", "a.py", &[]).unwrap();
+        assert_eq!(
+            (none.command.as_str(), none.task),
+            ("npm i -g pyright", None)
+        );
+        assert!(none.text.contains("needs npm"), "{}", none.text);
+        // `sudo` is always there; what it runs may not be.
+        let c = offer("c", "a.c", &["sudo"]).unwrap();
+        assert_eq!((c.command.as_str(), c.task), ("", None));
+        assert!(c.page.is_some_and(|p| p.contains("clangd.llvm.org")));
+        let c = offer("c", "a.c", &["sudo", "apt"]).unwrap();
+        assert_eq!(c.command, "sudo apt install clangd");
+        // Where no command does it, it says where to get it.
+        let swift = plan(
+            &LspConfig::default(),
+            "swift",
+            Path::new("/w/a.swift"),
+            &only(&["brew"]),
+        );
+        let page = swift.missing[0].offer("Swift").unwrap();
+        assert_eq!(page.page.as_deref(), Some("https://www.swift.org/install"));
+        assert!(page.text.contains("It is a part of Xcode"), "{}", page.text);
+        assert!(
+            swift.missing[0].text.contains("swift.org"),
+            "{}",
+            swift.missing[0].text
+        );
+    }
+
+    #[test]
+    fn words_in_place_of_a_command_are_never_run() {
+        let plugin = "name: old\nservers:\n  - languages: [sql]\n    run: [{command: sqls, install: install sqls (Go)}]\n";
+        let (plugin, _) = Plugin::from_yaml(plugin, &|_| None).unwrap();
+        let plugins = Plugins::new(vec![plugin], &Default::default());
+        let file = Path::new("/w/a.sql");
+        let there = only(&["install", "npm"]);
+        let config = LspConfig::default();
+        let found = super::plan(
+            &config,
+            &plugins,
+            "sql",
+            file,
+            &there,
+            open(base(file), true),
+        );
+        assert_eq!(found.missing[0].offer("SQL"), None);
+        assert!(
+            found.missing[0]
+                .text
+                .ends_with("To install it: install sqls (Go)")
+        );
+    }
+
+    #[test]
+    fn a_projects_tool_is_added_to_it_once_it_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(
+            root,
+            &["web/angular.json", "web/src/app/a.html", "pnpm-lock.yaml"],
+        );
+        let file = root.join("web/src/app/a.html");
+        let there = only(&["npm", "pnpm"]);
+        let config = LspConfig::default();
+        let angular = |trusted: bool| {
+            let folder = open(root, trusted);
+            let found = super::plan(&config, &Plugins::default(), "html", &file, &there, folder);
+            let mut all = found.missing.into_iter();
+            all.find(|m| m.what == "angular").unwrap()
+        };
+        assert_eq!(
+            angular(false).offer("HTML"),
+            None,
+            "it would run code of the project"
+        );
+        let missing = angular(true);
+        let offer = missing.offer("HTML").unwrap();
+        assert_eq!(offer.title(), "Angular templates are not checked");
+        assert_eq!(offer.command, "pnpm add -D @angular/language-server@latest");
+        assert_eq!(offer.task.unwrap().folder, Some(root.join("web")));
+        assert!(!missing.is_there(&there));
+        touch(root, &["web/node_modules/.bin/ngserver"]);
+        assert!(missing.is_there(&there));
+    }
+
+    /// What rustup has in place of a part that is not installed.
+    #[cfg(unix)]
+    #[test]
+    fn something_in_its_place_is_not_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(root, &["bin/rust-analyzer", "a.rs"]);
+        let program = root.join("bin/rust-analyzer");
+        let write = |code: u8| {
+            // By another process: see `write_program` in hefest-git's tests.
+            let text = format!("#!/bin/sh\ntest \"$1\" = --version && exit {code}\n");
+            let mut sh = std::process::Command::new("/bin/sh");
+            sh.args(["-c", r#"printf %s "$1" > "$0""#])
+                .arg(&program)
+                .arg(text);
+            assert!(sh.status().unwrap().success());
+        };
+        write(1);
+        let there = |p: &str| match p {
+            "rust-analyzer" => Some(program.clone()),
+            "rustup" => Some(PathBuf::from("/bin/rustup")),
+            _ => None,
+        };
+        let found = plan(&LspConfig::default(), "rust", &root.join("a.rs"), &there);
+        let server = &found.servers[0];
+        assert_eq!(server.absent("rust", root, "it crashed"), None);
+        let why = "the server stopped: error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.";
+        let missing = server.absent("rust", root, why).unwrap();
+        let offer = missing.offer("Rust").unwrap();
+        assert_eq!(offer.command, "rustup component add rust-analyzer");
+        assert_eq!(offer.what, ["server rust"]);
+        // For the version of Rust this project uses.
+        assert_eq!(offer.task.unwrap().folder.as_deref(), Some(root));
+        assert!(!missing.is_there(&there));
+        write(0);
+        assert!(missing.is_there(&there));
     }
 
     #[test]

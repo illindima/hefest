@@ -14,6 +14,14 @@ use hefest_core::model::task::{Task, What};
 use hefest_core::model::ticket::{Move, TicketAt};
 use hefest_core::{DiffTarget, GitSummary};
 
+/// What to do about something that is missing (`AppState::offers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferAnswer {
+    Install,
+    NotNow,
+    Never,
+}
+
 /// Whether the programs a folder's setup names are started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupAnswer {
@@ -136,6 +144,7 @@ pub enum Action {
     GotoOtherSide,
     /// Ends the language servers and starts them again.
     RestartServers,
+    AnswerOffer(OfferAnswer),
     /// Format the focused file, or make the linter's fixes in it.
     RewriteFile {
         fix: bool,
@@ -220,6 +229,8 @@ pub enum Action {
     KeepAwake(KeepAwake),
     /// Shows everything in these colors from now on.
     SetTheme(hefest_core::config::ThemeName),
+    /// Shows hidden files, or those git ignores, in the file tree; or no longer.
+    SwitchFilesShown(hefest_core::config::FilesShown),
     /// Shows the brain pane.
     OpenBrain,
     /// Makes a brain for the open folder (`.hefest/brain/`) and tells Claude Code about it.
@@ -336,6 +347,8 @@ pub enum Effect {
     KeepAwake,
     /// So has `ui.theme`: draw with it, and keep it.
     Theme,
+    /// And what the file tree shows.
+    FilesShown(hefest_core::config::FilesShown),
     /// Read the folder's setup and apply it.
     OpenSetup,
     AnswerSetup(SetupAnswer),
@@ -349,6 +362,7 @@ pub enum Effect {
     PeekDefinition,
     GotoOtherSide,
     RestartServers,
+    AnswerOffer(OfferAnswer),
     /// Format the focused file, or make the linter's fixes in it.
     RewriteFile {
         fix: bool,

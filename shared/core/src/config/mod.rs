@@ -32,6 +32,7 @@ pub struct Config {
     #[serde(rename = "app", alias = "mac")]
     pub desktop: DesktopConfig,
     pub keymap: KeymapConfig,
+    pub files: FilesConfig,
     pub editor: EditorConfig,
     pub diff: DiffConfig,
     pub terminal: TerminalConfig,
@@ -310,6 +311,77 @@ impl Default for UiConfig {
     }
 }
 
+/// What the file explorer shows. Search leaves out what git ignores, whatever this says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesConfig {
+    /// Files and folders whose names begin with a dot, ignored by git or not.
+    pub hidden: bool,
+    /// What else git ignores, such as `node_modules`.
+    pub ignored: bool,
+}
+
+impl Default for FilesConfig {
+    fn default() -> Self {
+        Self {
+            hidden: true,
+            ignored: false,
+        }
+    }
+}
+
+/// One of the two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesShown {
+    Hidden,
+    Ignored,
+}
+
+impl FilesShown {
+    /// Its name in `config.yaml`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Ignored => "ignored",
+        }
+    }
+}
+
+impl FilesConfig {
+    /// Whether folders have to be read for it: the list of files has nothing git ignores, and
+    /// no empty folders.
+    pub fn looks(self) -> bool {
+        self.hidden || self.ignored
+    }
+
+    pub fn get(self, what: FilesShown) -> bool {
+        match what {
+            FilesShown::Hidden => self.hidden,
+            FilesShown::Ignored => self.ignored,
+        }
+    }
+
+    /// Shows it if it was not shown, or hides it. Whether it is shown now.
+    pub fn switch(&mut self, what: FilesShown) -> bool {
+        let field = match what {
+            FilesShown::Hidden => &mut self.hidden,
+            FilesShown::Ignored => &mut self.ignored,
+        };
+        *field = !*field;
+        *field
+    }
+
+    /// `text`, a `config.yaml`, with that. Everything else in it stays as written. `None`: it is
+    /// written in a way this cannot change.
+    pub fn with(self, text: &str, what: FilesShown) -> Option<String> {
+        let value = self.get(what).to_string();
+        edit::set(text, &["files"], what.key(), &value, |c| match what {
+            FilesShown::Hidden => c.files.hidden = self.hidden,
+            FilesShown::Ignored => c.files.ignored = self.ignored,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabBar {
@@ -424,6 +496,10 @@ keymap:
   #   "ctrl+k": palette.open        # key sequence: command id
   #   "ctrl+] v": pane.split_right
   #   "ctrl+p": ""                  # an empty id unbinds
+
+files:                 # what the file explorer shows
+  hidden: true         # files and folders that begin with a dot, such as .github and .venv
+  ignored: false       # what else git ignores, such as node_modules; search never looks there
 
 editor:
   auto_close: true     # typing ( [ { or a quote adds the closing one

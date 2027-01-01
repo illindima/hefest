@@ -5,4 +5,6 @@ servers:
   - languages: [go]
     run:
       - command: gopls
-        install: go install golang.org/x/tools/gopls@latest
+        install:
+          - go install golang.org/x/tools/gopls@latest
+          - brew install gopls

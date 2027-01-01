@@ -16,7 +16,9 @@ servers:
         from: either
         unless:
           - {has: node_modules/typescript/lib, without: tsserver.js}
-        install: npm i -g typescript-language-server
+        install:
+          - npm i -g typescript-language-server
+          - brew install typescript-language-server
       # Without TypeScript in the project: the one on PATH, if it is 7.
       - command: tsc
         args: [--lsp, --stdio]

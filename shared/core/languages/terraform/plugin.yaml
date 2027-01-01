@@ -6,4 +6,7 @@ servers:
     run:
       - command: terraform-ls
         args: [serve]
-        install: install terraform-ls
+        install:
+          - brew install terraform-ls
+          - scoop install terraform-ls
+        how: https://github.com/hashicorp/terraform-ls

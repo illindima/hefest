@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use hefest_core::config::KeymapMode;
+use hefest_core::config::{FilesConfig, KeymapMode};
 use hefest_core::model::assist::{More, Part, Suggestion};
-use hefest_core::model::files::FileIndex;
+use hefest_core::model::files::{Beside, FileIndex};
 use hefest_core::model::find::{Hit, SearchQuery, SearchStats};
 use hefest_core::model::git::{BlameLine, Branch, Stash, Worktree};
 use hefest_core::model::git::{Commit, LineCounts, PickedLine, Side, Status, Taken};
@@ -48,6 +48,8 @@ pub enum Request {
     SaveAndClose(DocId),
     /// Run a project search; results arrive as [`PaneMsg::SearchHits`].
     Search(SearchQuery),
+    /// What is in these folders, ignored or not (`PaneMsg::Beside`).
+    LookBeside(Vec<String>),
     CancelSearch,
     Git(GitRequest),
     /// Put text on the clipboard.
@@ -282,6 +284,9 @@ pub enum PaneMsg {
     Diagnostics(Arc<Vec<hefest_core::model::diagnostic::Diagnostic>>),
     /// The workspace file index changed.
     Index(Arc<FileIndex>),
+    /// File tree: what it shows beside the project's own files, and what that is.
+    Shown(FilesConfig),
+    Beside(Beside),
     /// File tree: this file came to the front, or was opened once more.
     Front(PathBuf),
     /// A search started; later messages carry this generation.

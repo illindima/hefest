@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hefest_core::model::offer::Offer;
 use hefest_core::model::task::Task;
 use hefest_core::plugin::{Need, Plugins, named};
 use hefest_sys::files::{SMALL, read_text};
@@ -26,6 +27,9 @@ pub struct Unready {
     signs: Vec<String>,
     /// What to tell, once something is left out.
     pub text: String,
+    /// The same in two parts.
+    title: String,
+    why: String,
     pub install: Option<Install>,
 }
 
@@ -64,18 +68,31 @@ impl Unready {
         let how = install
             .as_ref()
             .map_or(String::new(), |i| format!(". To set it up: {}", i.run));
+        let title = format!("{some} in {} are hidden", name.to_string_lossy());
         Unready {
-            text: format!(
-                "{some} in {} are hidden: {}{how}",
-                name.to_string_lossy(),
-                need.missing
-            ),
+            text: format!("{title}: {}{how}", need.missing),
+            title,
+            why: need.missing.clone(),
             folder: found.folder.clone(),
             server: server.to_string(),
             codes: need.codes.clone(),
             signs: need.signs.clone(),
             install,
         }
+    }
+
+    /// What to offer, if a command sets it up.
+    pub fn offer(&self) -> Option<Offer> {
+        let install = self.install.as_ref()?;
+        Some(Offer {
+            what: vec![self.what()],
+            languages: Vec::new(),
+            title: self.title.clone(),
+            text: format!("{}.", crate::missing::capital(&self.why)),
+            command: install.run.clone(),
+            task: Some(install.task()),
+            page: None,
+        })
     }
 
     /// Told once for each folder and server.
@@ -312,6 +329,8 @@ mod tests {
             codes: all(codes),
             signs: all(signs),
             text: String::new(),
+            title: String::new(),
+            why: String::new(),
             install: None,
         }
     }

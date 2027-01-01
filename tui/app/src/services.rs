@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use hefest_core::PaneId;
-use hefest_core::model::files::{FileIndex, Places};
+use hefest_core::model::files::{Beside, FileIndex, Places};
 use hefest_core::model::find::{Hit, SearchStats};
 use hefest_editor::document::hash_bytes;
 use hefest_editor::syntax::Parsed;
@@ -43,8 +43,11 @@ pub enum AppMsg {
     },
     /// Build settings for a server, or that there are none.
     Made(hefest_lsp::make::Made),
-    /// What the projects of the open files have now, and in which run of the servers.
-    LspLooked(u64, Vec<(PathBuf, u64)>),
+    /// What the projects of the open files have now, in which run of the servers, and which
+    /// servers were installed since.
+    LspLooked(u64, Vec<(PathBuf, u64)>, Vec<String>),
+    /// What is in the folders a file tree asked about.
+    Beside(PaneId, Beside),
     /// The request with this token has had its time.
     LspLate(u64),
     /// What of the folder's projects can be run, tested or built.

@@ -220,6 +220,32 @@ fn zoomed_with_pending_chord_and_tabs() {
 }
 
 #[test]
+fn something_missing_is_offered_at_the_bottom_right() {
+    use hefest_core::model::offer::Offer;
+    let mut h = Harness::new(Glyphs::unicode());
+    let offer = |what: &str, language: &str, command: &str| Offer {
+        what: vec![what.into()],
+        languages: vec![language.into()],
+        text: format!("The language server, {what}, is not installed."),
+        command: command.into(),
+        task: Some(hefest_core::model::task::Task {
+            what: None,
+            slot: String::new(),
+            title: String::new(),
+            detail: String::new(),
+            command: command.into(),
+            folder: None,
+        }),
+        ..Offer::default()
+    };
+    let lua = "brew install lua-language-server";
+    h.state.offers.add(offer("lua-language-server", "Lua", lua));
+    let php = "npm i -g intelephense";
+    h.state.offers.add(offer("intelephense", "PHP", php));
+    insta::assert_snapshot!(h.draw(90, 22));
+}
+
+#[test]
 fn leader_box_groups_keys_in_a_narrow_window() {
     let mut h = Harness::new(Glyphs::unicode());
     h.keys("ctrl+]");

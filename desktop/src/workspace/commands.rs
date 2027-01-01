@@ -98,6 +98,10 @@ pub fn all() -> Vec<Command> {
             "An empty window for another project.";
         "files" "File: Show files" ShowFiles
             "The folder's files in the side panel.";
+        "eye" "File: Show or hide hidden files and folders" ShowHidden
+            "Those whose names begin with a dot, such as .github and .venv, in the file explorer.";
+        "eye" "File: Show or hide what git ignores" ShowIgnored
+            "Such as node_modules, in the file explorer. Search leaves them out as before.";
         "search" "Search: Everywhere…" SearchEverywhere
             "Files, commands and text in one field. Pressing shift twice does the same.";
         "search" "Search: Find in files…" FindInFiles
@@ -322,7 +326,7 @@ impl Workspace {
         let set_up = self.installs().into_iter().map(|task| {
             let (title, help) = (task.title.clone(), task.detail.clone());
             Choice::new("terminal", title, move |w, window, cx| {
-                w.run_task(task.clone(), window, cx);
+                w.install(task.clone(), window, cx);
             })
             .help(help)
         });

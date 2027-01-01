@@ -5,13 +5,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use hefest_core::config::FilesShown;
 use hefest_core::model::find::SearchQuery;
+use hefest_core::model::offer::Offers;
 use hefest_core::{PaneId, PaneKind};
 use hefest_editor::DocId;
 use hefest_tui_state::{Action, Effect, StatusLevel};
 use hefest_tui_view::{Finder, PaneMsg, PaneOutcome};
 
 use crate::services::{self, AppMsg};
+use hefest_sys::files::change_settings;
 
 use super::lsp::Then;
 use super::{App, MAX_SEARCH_HITS, load_layout, save_layout, status};
@@ -38,6 +41,9 @@ impl App {
                     if kind == PaneKind::Tickets {
                         self.show_tickets();
                         self.look_at_tickets();
+                    }
+                    if kind == PaneKind::FileTree {
+                        self.send_to(id, PaneMsg::Shown(self.state.config.files));
                     }
                     if self.indexed && matches!(kind, PaneKind::FileTree | PaneKind::Search) {
                         self.send_to(id, PaneMsg::Index(self.index.clone()));
@@ -83,8 +89,11 @@ impl App {
                 Effect::GotoOtherSide => self.goto_other_side(),
                 Effect::RestartServers => {
                     self.lsp.reset();
+                    self.state.offers = Offers::default();
                     self.set_status("The language servers start again", StatusLevel::Info);
                 }
+                Effect::FilesShown(what) => self.keep_files_shown(what),
+                Effect::AnswerOffer(answer) => self.answer_offer(answer),
                 Effect::RewriteFile { fix } => self.rewrite_file(fix),
                 Effect::Task(what) => self.find_tasks(what),
                 Effect::StartTask(task) => self.start_task(task),
@@ -223,6 +232,36 @@ impl App {
             .collect();
         for id in ids {
             self.send_to(id, PaneMsg::Index(self.index.clone()));
+        }
+    }
+
+    /// The setting has changed: the trees follow, and it is kept.
+    fn keep_files_shown(&mut self, what: FilesShown) {
+        let files = self.state.config.files;
+        let all = self.state.panes.iter();
+        let trees = all.filter(|(_, k)| **k == PaneKind::FileTree);
+        for id in trees.map(|(id, _)| *id).collect::<Vec<_>>() {
+            self.send_to(id, PaneMsg::Shown(files));
+        }
+        let name = match what {
+            FilesShown::Hidden => "Hidden files and folders",
+            FilesShown::Ignored => "Files and folders git ignores",
+        };
+        let now = if files.get(what) {
+            "shown"
+        } else {
+            "not shown"
+        };
+        let said = format!("{name} are {now} in the file tree");
+        let by_hand = format!("set files.{} in config.yaml by hand", what.key());
+        let kept = self.config_file.as_ref();
+        let kept = kept.map(|f| change_settings(f, |text| files.with(text, what), &by_hand));
+        match kept {
+            Some(Err(e)) => {
+                let said = format!("{said}. Only until Hefest ends: {e}");
+                self.set_status(said, StatusLevel::Warn);
+            }
+            _ => self.set_status(said, StatusLevel::Info),
         }
     }
 

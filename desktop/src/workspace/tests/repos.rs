@@ -581,3 +581,61 @@ fn files_that_change_are_seen_by_git(cx: &mut TestAppContext) {
     view.update(cx, |w, cx| w.on_fs(batch, cx));
     seen(&[], cx);
 }
+
+#[gpui::test]
+fn the_explorer_shows_hidden_and_ignored_files_when_asked(cx: &mut TestAppContext) {
+    let (view, file) = edited("shown", cx);
+    let cx = &mut window(cx);
+    let dir = file.parent().unwrap().to_path_buf();
+    for f in [
+        "src/a.rs",
+        ".github/ci.yml",
+        "dist/js/a.js",
+        "dist/b.js",
+        ".venv/bin/python",
+    ] {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), "").unwrap();
+    }
+    view.update(cx, |w, cx| {
+        w.be_in(&dir);
+        for f in ["a.txt", "src/a.rs", ".github/ci.yml"] {
+            w.index.insert(f.into());
+        }
+        w.relist(cx);
+    });
+    let rows = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        view.read_with(cx, |w, _| {
+            let all = w.rows.iter();
+            all.map(|r| format!("{}{}", if r.ignored { "-" } else { "" }, r.path))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(rows(cx), [".github", "-.venv", "src", "a.txt"]);
+    cx.simulate_keystrokes("cmd-shift-.");
+    assert_eq!(rows(cx), ["src", "a.txt"]);
+    view.update(cx, |w, cx| w.switch_shown(FilesShown::Ignored, cx));
+    assert_eq!(rows(cx), ["-dist", "src", "a.txt"]);
+    // A folder is read once it is unfolded.
+    view.update(cx, |w, cx| {
+        w.open_folders.insert("dist".into());
+        w.relist(cx);
+    });
+    assert_eq!(
+        rows(cx),
+        ["-dist", "-dist/js", "-dist/b.js", "src", "a.txt"]
+    );
+    assert!(
+        !view.read_with(cx, |w, _| w.index.knows("dist")),
+        "search leaves it out"
+    );
+    press("files-shown", cx);
+    assert!(view.read_with(cx, |w, _| w.menu.is_some()));
+    view.update(cx, |w, cx| {
+        w.menu = None;
+        w.switch_shown(FilesShown::Ignored, cx);
+        w.switch_shown(FilesShown::Hidden, cx);
+    });
+    assert_eq!(rows(cx), [".github", "-.venv", "src", "a.txt"]);
+}

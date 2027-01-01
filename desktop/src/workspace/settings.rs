@@ -272,7 +272,11 @@ impl Workspace {
                 config.desktop.zoom = self.config.desktop.zoom;
                 config.desktop.editor_zoom = self.config.desktop.editor_zoom;
             }
+            let files = self.config.files;
             let layout = std::mem::replace(&mut self.config, config).desktop.layout;
+            if files != self.config.files {
+                self.relist(cx);
+            }
             if layout != self.config.desktop.layout {
                 self.layout_changed(window, cx);
             }

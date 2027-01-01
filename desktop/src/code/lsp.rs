@@ -13,11 +13,15 @@ use futures::channel::oneshot;
 use gpui::{Context, Entity, Task, Window};
 use hefest_core::config::lsp::{language_id, language_key};
 use hefest_core::model::diagnostic::{Diagnostic, Severity, counts};
+use hefest_core::model::offer::Offers;
 use hefest_core::model::task;
 use hefest_editor::complete::{Accepted, Ask};
 use hefest_editor::document::Indent;
 use hefest_lsp::client::OnEvent;
 use hefest_lsp::make::{Made, Makers, Making};
+#[cfg(test)]
+use hefest_lsp::missing::Finds;
+use hefest_lsp::missing::{Installs, Missing};
 use hefest_lsp::needs::{self, Unready, Watch};
 use hefest_lsp::position::unit_col;
 use hefest_lsp::servers::{self, Fix, Folder, Launch};
@@ -105,6 +109,9 @@ pub struct Lsp {
     skipped: HashSet<String>,
     /// The projects of which was said that they are not set up.
     told: HashSet<String>,
+    /// What a command could put right, for the user to say so.
+    pub offers: Offers,
+    pub installs: Installs,
     open: HashMap<PathBuf, Open>,
     problems: HashMap<PathBuf, Arc<Vec<Diagnostic>>>,
     asked: HashMap<u64, Asked>,
@@ -122,6 +129,9 @@ pub struct Lsp {
     /// Tests start servers with this instead.
     #[cfg(test)]
     pub fake: Option<hefest_lsp::fake::Server>,
+    /// What programs there are in a test.
+    #[cfg(test)]
+    pub there: Option<Finds>,
     /// What they said: a test's window cannot be woken from another thread.
     #[cfg(test)]
     pub heard: Arc<std::sync::Mutex<Vec<(u64, String, Event)>>>,
@@ -144,6 +154,8 @@ impl Lsp {
     fn reset(&mut self) {
         self.servers.clear();
         self.skipped.clear();
+        self.installs.look_again();
+        self.offers.look_again();
         self.open.clear();
         self.problems.clear();
         self.asked.clear();
@@ -164,11 +176,16 @@ impl Lsp {
         Client::spawn(server, root, on_event)
     }
 
-    fn which(&self, program: &str) -> Option<PathBuf> {
+    /// Finds a program.
+    fn finds(&self) -> hefest_lsp::missing::Finds {
         #[cfg(test)]
-        return self.fake.is_some().then(|| PathBuf::from(program));
+        {
+            let fake = self.fake.is_some();
+            let all = move |program: &str| fake.then(|| PathBuf::from(program));
+            self.there.clone().unwrap_or_else(|| Arc::new(all))
+        }
         #[cfg(not(test))]
-        hefest_sys::shells::which(program)
+        Arc::new(hefest_sys::shells::which_tool)
     }
 }
 
@@ -211,14 +228,21 @@ impl Workspace {
                 continue;
             }
             let key = language_key(lang.name());
-            let which = |program: &str| self.lsp.which(program);
+            let which = self.lsp.finds();
             let made = self.paths.as_ref().map(|p| p.state_dir.join("made"));
             let folder = Folder {
                 root: &root,
                 trusted: self.trusts.yes(&root),
                 made: made.as_deref(),
             };
-            let plan = servers::plan(&self.config.lsp, &self.plugins, &key, &path, &which, folder);
+            let plan = servers::plan(
+                &self.config.lsp,
+                &self.plugins,
+                &key,
+                &path,
+                &*which,
+                folder,
+            );
             let plan = match self.root.as_ref() == Some(&root) {
                 true => plan,
                 false => plan.for_folder(&root),
@@ -227,8 +251,8 @@ impl Workspace {
                 self.lsp.held.insert(root.clone());
             }
             for m in plan.missing {
-                if self.lsp.skipped.insert(m.what) {
-                    self.say(m.text, cx);
+                if self.lsp.skipped.insert(m.what.clone()) {
+                    self.tell_missing(m, lang.name(), cx);
                 }
             }
             if let Some(said) = plan.making.and_then(|m| self.want_settings(&m, &path)) {
@@ -238,7 +262,7 @@ impl Workspace {
             let text = text.to_string();
             let mut ids = Vec::new();
             for server in plan.servers {
-                if self.start_server(&server, &root, cx)
+                if self.start_server(&server, &root, lang.name(), cx)
                     && let Some((_, client)) = self.lsp.servers.get(&server.id)
                 {
                     client.open(&path, language_id(&key), sent, &text);
@@ -296,7 +320,8 @@ impl Workspace {
     /// Looks every now and then whether the projects are set up now.
     fn look_soon(&mut self, cx: &mut Context<Self>) {
         let files = self.lsp.watch.files();
-        if self.lsp.looking || (files.is_empty() && !self.lsp.makers.any()) {
+        let waits = self.lsp.installs.waits() || self.lsp.makers.any();
+        if self.lsp.looking || (files.is_empty() && !waits) {
             return;
         }
         self.lsp.looking = true;
@@ -306,11 +331,17 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 let (plugins, run) = (this.plugins.clone(), this.lsp.run);
                 let files = this.lsp.watch.files();
+                let finds = this.lsp.finds();
+                let there = this.lsp.installs.look(finds);
                 this.job(
-                    move || needs::look_at_all(&plugins, files),
-                    move |this, looks, _, cx| {
+                    move || (needs::look_at_all(&plugins, files), there()),
+                    move |this, (looks, there), _, cx| {
                         this.lsp.looking = false;
                         this.lsp.makers.look();
+                        if let Some(said) = this.lsp.installs.there(&there) {
+                            this.say(said, cx);
+                            this.start_lsp_again(cx);
+                        }
                         // What was looked at may be another folder's by now.
                         if this.lsp.run == run && this.lsp.watch.changed(looks) {
                             this.start_lsp_again(cx);
@@ -328,7 +359,9 @@ impl Workspace {
     pub fn installs(&self) -> Vec<task::Task> {
         let open = self.lsp.open.values();
         let all = open.filter_map(|o| Some(o.unready.as_ref()?.install.as_ref()?.task()));
-        let all: BTreeMap<String, task::Task> = all.map(|t| (t.slot.clone(), t)).collect();
+        let all = all.chain(self.lsp.installs.tasks());
+        let all = all.map(|t| (t.slot.clone(), t));
+        let all: BTreeMap<String, task::Task> = all.collect();
         all.into_values().collect()
     }
 
@@ -336,6 +369,8 @@ impl Workspace {
     pub fn restart_lsp(&mut self, cx: &mut Context<Self>) {
         self.lsp.makers = Makers::default();
         self.lsp.told.clear();
+        self.lsp.offers = Offers::default();
+        self.lsp.installs = Installs::default();
         self.start_lsp_again(cx);
     }
 
@@ -369,7 +404,13 @@ impl Workspace {
     }
 
     /// Whether the server runs, now if not before.
-    fn start_server(&mut self, server: &Launch, root: &Path, cx: &mut Context<Self>) -> bool {
+    fn start_server(
+        &mut self,
+        server: &Launch,
+        root: &Path,
+        language: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.lsp.servers.contains_key(&server.id) {
             return true;
         }
@@ -387,6 +428,7 @@ impl Workspace {
                 }
                 let known = (server.name.clone(), client);
                 self.lsp.servers.insert(server.id.clone(), known);
+                self.lsp.installs.started(server, root, language);
                 true
             }
             Err(e) => {
@@ -441,7 +483,10 @@ impl Workspace {
                 let Some((name, _)) = self.lsp.servers.remove(&server) else {
                     return;
                 };
-                self.warn(format!("{name} stopped: {why}"), cx);
+                match self.lsp.installs.stopped(&server, &why) {
+                    Some((missing, language)) => self.tell_missing(missing, &language, cx),
+                    None => self.warn(format!("{name} stopped: {why}"), cx),
+                }
                 let mut files = Vec::new();
                 for (path, open) in &mut self.lsp.open {
                     if open.problems.remove(&server).is_some() {
@@ -464,13 +509,28 @@ impl Workspace {
 
     /// Says once for a project why not all is shown.
     fn tell_unready(&mut self, unready: &Unready, cx: &mut Context<Self>) {
-        if self.lsp.makers.busy(&unready.folder) || !self.lsp.told.insert(unready.what()) {
+        if self.lsp.makers.busy(&unready.folder) {
             return;
         }
-        match &unready.install {
-            Some(install) => self.offer(unready.text.clone(), install.task(), cx),
-            None => self.warn(unready.text.clone(), cx),
+        match unready.offer() {
+            Some(offer) => self.offer(offer, cx),
+            None if self.lsp.told.insert(unready.what()) => self.warn(unready.text.clone(), cx),
+            None => {}
         }
+    }
+
+    fn tell_missing(&mut self, missing: Missing, language: &str, cx: &mut Context<Self>) {
+        let text = missing.text.clone();
+        match self.lsp.installs.missing(missing, language) {
+            Some(offer) => self.offer(offer, cx),
+            None => self.say(text, cx),
+        }
+    }
+
+    /// From now on they are looked for every now and then: installing takes as long as it takes.
+    pub fn await_installs(&mut self, cx: &mut Context<Self>) {
+        self.lsp.installs.wait();
+        self.look_soon(cx);
     }
 
     /// Gives a file's editors what all its servers found.

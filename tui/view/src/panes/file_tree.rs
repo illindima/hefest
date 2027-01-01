@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hefest_core::model::files::FileIndex;
+use hefest_core::config::{FilesConfig, FilesShown};
+use hefest_core::model::files::{Beside, FileIndex};
 use hefest_core::{Key, KeyCode, Mouse, MouseButton, MouseKind, PaneKind};
 use hefest_tui_state::{Action, PromptKind};
 use ratatui::buffer::Buffer;
@@ -13,7 +14,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
-use crate::pane::{Pane, PaneMsg, PaneOutcome, RenderCtx};
+use crate::pane::{Pane, PaneMsg, PaneOutcome, RenderCtx, Request};
 
 #[derive(Debug, Default)]
 struct DirNode {
@@ -22,7 +23,7 @@ struct DirNode {
 }
 
 impl DirNode {
-    fn build(files: &[String]) -> Self {
+    fn build(files: &[&str]) -> Self {
         let mut root = DirNode::default();
         for f in files {
             let mut node = &mut root;
@@ -30,7 +31,8 @@ impl DirNode {
             while let Some(part) = parts.next() {
                 if parts.peek().is_some() {
                     node = node.dirs.entry(part.to_string()).or_default();
-                } else {
+                } else if !part.is_empty() {
+                    // Of a folder whose files are not known, only its name is there.
                     node.files.push(part.to_string());
                 }
             }
@@ -46,6 +48,8 @@ struct Row {
     rel: String,
     is_dir: bool,
     expanded: bool,
+    /// Git ignores it.
+    ignored: bool,
 }
 
 #[derive(Debug, Default)]
@@ -64,6 +68,11 @@ pub struct FileTreePane {
     reveal: bool,
     /// The file to go to; it may not be listed yet.
     wanted: Option<PathBuf>,
+    shown: FilesConfig,
+    /// What is in the unfolded folders, if what git ignores is shown.
+    beside: Beside,
+    /// Other folders are unfolded since that was asked.
+    due: bool,
 }
 
 impl FileTreePane {
@@ -75,6 +84,12 @@ impl FileTreePane {
         let keep = self.rows.get(self.selected).map(|r| r.rel.clone());
         let mut rows = Vec::new();
         flatten(&self.root, "", 0, &self.expanded, &mut rows);
+        if let Some(index) = self.index.as_ref().filter(|_| self.shown.looks()) {
+            for row in &mut rows {
+                let place = index.places().many() && row.depth == 0;
+                row.ignored = !place && !index.knows(&row.rel);
+            }
+        }
         self.rows = rows;
         if let Some(keep) = keep
             && let Some(i) = self.rows.iter().position(|r| r.rel == keep)
@@ -91,7 +106,6 @@ impl FileTreePane {
         {
             return;
         }
-        self.root = DirNode::build(index.files());
         let places = index.places();
         let before = self.index.as_ref().map(|i| i.places());
         if before != Some(places) {
@@ -106,14 +120,34 @@ impl FileTreePane {
                 self.expanded.extend(names);
             }
         }
+        self.built_version = index.version();
+        self.index = Some(index);
+        self.rebuild();
+        self.go_to_wanted();
+    }
+
+    fn rebuild(&mut self) {
+        let Some(index) = &self.index else {
+            return;
+        };
+        self.root = DirNode::build(&index.shown(&self.beside, self.shown));
         // One without files is there too.
+        let places = index.places();
         for place in places.all().iter().filter(|_| places.many()) {
             self.root.dirs.entry(place.name.clone()).or_default();
         }
-        self.built_version = index.version();
-        self.index = Some(index);
+        self.due = true;
         self.rebuild_rows();
-        self.go_to_wanted();
+    }
+
+    /// `outcome`, or a question about the folders that are unfolded now.
+    fn ask(&mut self, outcome: PaneOutcome) -> PaneOutcome {
+        let free = outcome == PaneOutcome::Consumed && self.index.is_some();
+        if !free || !std::mem::take(&mut self.due) || !self.shown.looks() {
+            return outcome;
+        }
+        let folders = self.expanded.iter().cloned().collect();
+        PaneOutcome::Request(Request::LookBeside(folders))
     }
 
     /// Opens the folders the wanted file is in, and selects it.
@@ -127,6 +161,7 @@ impl FileTreePane {
         self.wanted = None;
         let folders = rel.match_indices('/').map(|(i, _)| rel[..i].to_string());
         self.expanded.extend(folders);
+        self.due = true;
         self.rebuild_rows();
         if let Some(i) = self.rows.iter().position(|r| r.rel == rel) {
             self.selected = i;
@@ -138,6 +173,7 @@ impl FileTreePane {
         if !self.expanded.remove(&row.rel) {
             self.expanded.insert(row.rel.clone());
         }
+        self.due = true;
         self.rebuild_rows();
     }
 
@@ -223,6 +259,7 @@ fn flatten(
             rel: rel.clone(),
             is_dir: true,
             expanded: open,
+            ignored: false,
         });
         if open {
             flatten(child, &rel, depth + 1, expanded, out);
@@ -240,6 +277,7 @@ fn flatten(
             rel,
             is_dir: false,
             expanded: false,
+            ignored: false,
         });
     }
 }
@@ -306,6 +344,10 @@ impl Pane for FileTreePane {
             } else {
                 ("  ", base)
             };
+            let name_style = match row.ignored {
+                true => name_style.fg(t.dim),
+                false => name_style,
+            };
             Line::from(vec![
                 Span::styled(indent, base),
                 Span::styled(icon, base.fg(t.dim)),
@@ -327,7 +369,8 @@ impl Pane for FileTreePane {
                 if i < self.rows.len() {
                     // One click opens a file or toggles a folder.
                     self.selected = i;
-                    return self.activate();
+                    let outcome = self.activate();
+                    return self.ask(outcome);
                 }
             }
             _ => return PaneOutcome::Ignored,
@@ -349,7 +392,17 @@ impl Pane for FileTreePane {
             KeyCode::PageUp => self.selected = self.selected.saturating_sub(page),
             KeyCode::Home | KeyCode::Char('g') => self.selected = 0,
             KeyCode::End | KeyCode::Char('G') => self.selected = last,
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l' | 'o') => return self.activate(),
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l' | 'o') => {
+                let outcome = self.activate();
+                return self.ask(outcome);
+            }
+            KeyCode::Char(c @ ('.' | 'i')) => {
+                let what = match c {
+                    '.' => FilesShown::Hidden,
+                    _ => FilesShown::Ignored,
+                };
+                return PaneOutcome::Action(Action::SwitchFilesShown(what));
+            }
             KeyCode::Char(' ') => {
                 if self.rows.get(self.selected).is_some_and(|r| r.is_dir) {
                     self.toggle(self.selected);
@@ -362,19 +415,35 @@ impl Pane for FileTreePane {
             KeyCode::Delete => return self.file_op('d'),
             _ => return PaneOutcome::Ignored,
         }
-        PaneOutcome::Consumed
+        self.ask(PaneOutcome::Consumed)
     }
 
     fn on_message(&mut self, msg: PaneMsg) -> PaneOutcome {
         match msg {
             PaneMsg::Index(index) => {
                 self.set_index(index);
+                self.ask(PaneOutcome::Consumed)
+            }
+            PaneMsg::Shown(shown) => {
+                if self.shown != shown {
+                    self.shown = shown;
+                    self.beside.clear();
+                    self.rebuild();
+                }
+                self.ask(PaneOutcome::Consumed)
+            }
+            PaneMsg::Beside(beside) => {
+                if self.shown.looks() && self.beside != beside {
+                    self.beside = beside;
+                    self.rebuild();
+                    self.due = false;
+                }
                 PaneOutcome::Consumed
             }
             PaneMsg::Front(path) => {
                 self.wanted = Some(path);
                 self.go_to_wanted();
-                PaneOutcome::Consumed
+                self.ask(PaneOutcome::Consumed)
             }
             _ => PaneOutcome::Ignored,
         }
@@ -403,12 +472,55 @@ mod tests {
     }
 
     #[test]
+    fn hidden_and_ignored_files_show_when_asked() {
+        let mut idx = FileIndex::empty(PathBuf::from("/w"));
+        for f in ["src/main.rs", ".github/ci.yml", "Cargo.toml"] {
+            idx.insert(f.to_string());
+        }
+        let mut p = FileTreePane::new();
+        let folders = |all: &[&str]| all.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let look = |f: &[&str]| PaneOutcome::Request(Request::LookBeside(folders(f)));
+        assert_eq!(p.on_message(PaneMsg::Index(Arc::new(idx))), look(&[]));
+        assert_eq!(names(&p), [".github", "src", "Cargo.toml"]);
+        // Hidden folders are there though git ignores them.
+        let root = (String::new(), folders(&[".venv/", "src/", "target/"]));
+        p.on_message(PaneMsg::Beside(Beside::from([root])));
+        assert_eq!(names(&p), [".github", ".venv", "src", "Cargo.toml"]);
+        assert!(p.rows[1].ignored && !p.rows[0].ignored);
+        let out = p.handle_key(Key::plain(KeyCode::Char('.')));
+        let asked = Action::SwitchFilesShown(FilesShown::Hidden);
+        assert_eq!(out, PaneOutcome::Action(asked));
+        let shown = FilesConfig {
+            hidden: false,
+            ignored: true,
+        };
+        assert_eq!(p.on_message(PaneMsg::Shown(shown)), look(&[]));
+        let root = (String::new(), folders(&["src/", "target/", "Cargo.toml"]));
+        p.on_message(PaneMsg::Beside(Beside::from([root.clone()])));
+        assert_eq!(names(&p), ["src", "target", "Cargo.toml"]);
+        assert!(p.rows[1].ignored && !p.rows[0].ignored);
+        // Unfolded, it is read.
+        p.handle_key(Key::plain(KeyCode::Down));
+        assert_eq!(p.handle_key(Key::plain(KeyCode::Enter)), look(&["target"]));
+        let inside = (
+            "target".to_string(),
+            folders(&["target/debug/", "target/a"]),
+        );
+        p.on_message(PaneMsg::Beside(Beside::from([root, inside])));
+        assert_eq!(names(&p), ["src", "target", "  debug", "  a", "Cargo.toml"]);
+        assert_eq!(
+            p.handle_key(Key::plain(KeyCode::Down)),
+            PaneOutcome::Consumed
+        );
+    }
+
+    #[test]
     fn dirs_first_then_expand_and_open() {
         let mut p = tree();
         assert_eq!(names(&p), vec!["src", "Cargo.toml", "README.md"]);
         assert_eq!(
             p.handle_key(Key::plain(KeyCode::Enter)),
-            PaneOutcome::Consumed
+            PaneOutcome::Request(Request::LookBeside(vec!["src".into()]))
         );
         assert_eq!(
             names(&p),

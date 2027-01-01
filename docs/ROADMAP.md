@@ -517,6 +517,11 @@ Open: a full look at a repository as large as Linux still takes most of a second
 - [x] Nothing with conflict markers is committed: neither "commit all" nor "stage all" takes a file in conflict
 - [x] Text is as large as in Visual Studio Code by default, and "View: Default text sizes" goes back to that
 
+## 0.19.0: what is missing, one click away (2027-01-02) ✅
+- [x] A missing language server is offered in a box at the bottom right, with a button that installs it in a terminal; it starts
+  by itself once it is there. "Don't ask again" is kept
+- [x] The explorer shows or hides hidden files and folders, and what git ignores
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

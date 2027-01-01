@@ -5,4 +5,7 @@ servers:
   - languages: [zig]
     run:
       - command: zls
-        install: install zls
+        install:
+          - brew install zls
+          - scoop install zls
+        how: https://zigtools.org/zls/install

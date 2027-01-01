@@ -12,6 +12,7 @@ use hefest_core::config::Config;
 use hefest_core::model::agent::{AgentInfo, Background, Past};
 use hefest_core::model::key::Key;
 use hefest_core::model::layout::{LayoutSnapshot, Node, PaneId, PaneKind, TabSnapshot};
+use hefest_core::model::offer::Offers;
 use hefest_core::model::task::Task;
 use hefest_core::plugin::Plugins;
 
@@ -90,6 +91,8 @@ pub struct AppState {
     pub plugins: Plugins,
     /// What would set up the projects of the open files, for the palette.
     pub installs: Vec<Task>,
+    /// What is missing and a command installs: shown at the bottom right until it is answered.
+    pub offers: Offers,
     /// Branch and changes of the workspace repository, when there is one.
     pub git: Option<GitSummary>,
     /// Recently opened workspaces, newest first.
@@ -150,6 +153,7 @@ impl AppState {
             config,
             plugins: Plugins::default(),
             installs: Vec::new(),
+            offers: Offers::default(),
             git: None,
             recent: Vec::new(),
             shells: Vec::new(),

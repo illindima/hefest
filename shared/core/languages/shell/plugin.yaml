@@ -7,4 +7,6 @@ servers:
       - command: bash-language-server
         args: [start]
         from: either
-        install: npm i -g bash-language-server
+        install:
+          - npm i -g bash-language-server
+          - brew install bash-language-server

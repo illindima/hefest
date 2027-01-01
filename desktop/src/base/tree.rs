@@ -14,6 +14,8 @@ pub struct Row {
     pub folder: Option<bool>,
     /// One of the folders that are open together.
     pub place: bool,
+    /// Git ignores it.
+    pub ignored: bool,
 }
 
 impl Row {
@@ -24,7 +26,7 @@ impl Row {
 
 /// `files` must be sorted. Folders come first, then files, ignoring case. Folders that are open
 /// together are in the order they were added.
-pub fn rows(places: &Places, files: &[String], open: &HashSet<String>) -> Vec<Row> {
+pub fn rows(places: &Places, files: &[&str], open: &HashSet<String>) -> Vec<Row> {
     let mut out = Vec::new();
     if !places.many() {
         level(files, "", 0, open, &mut out);
@@ -37,6 +39,7 @@ pub fn rows(places: &Places, files: &[String], open: &HashSet<String>) -> Vec<Ro
             depth: 0,
             folder: Some(is_open),
             place: true,
+            ignored: false,
         });
         if is_open {
             let prefix = format!("{}/", place.name);
@@ -48,9 +51,9 @@ pub fn rows(places: &Places, files: &[String], open: &HashSet<String>) -> Vec<Ro
     out
 }
 
-fn level(files: &[String], prefix: &str, depth: usize, open: &HashSet<String>, out: &mut Vec<Row>) {
-    let mut folders: Vec<(&str, &[String])> = Vec::new();
-    let mut plain: Vec<&String> = Vec::new();
+fn level(files: &[&str], prefix: &str, depth: usize, open: &HashSet<String>, out: &mut Vec<Row>) {
+    let mut folders: Vec<(&str, &[&str])> = Vec::new();
+    let mut plain: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < files.len() {
         let rest = &files[i][prefix.len()..];
@@ -62,7 +65,8 @@ fn level(files: &[String], prefix: &str, depth: usize, open: &HashSet<String>, o
                 i += n;
             }
             None => {
-                plain.push(&files[i]);
+                // Of a folder whose files are not known, only its name is there.
+                plain.extend((!rest.is_empty()).then_some(files[i]));
                 i += 1;
             }
         }
@@ -77,16 +81,18 @@ fn level(files: &[String], prefix: &str, depth: usize, open: &HashSet<String>, o
             depth,
             folder: Some(is_open),
             place: false,
+            ignored: false,
         });
         if is_open {
             level(inside, folder, depth + 1, open, out);
         }
     }
     out.extend(plain.into_iter().map(|f| Row {
-        path: f.clone(),
+        path: f.to_string(),
         depth,
         folder: None,
         place: false,
+        ignored: false,
     }));
 }
 
@@ -125,6 +131,7 @@ mod tests {
         files.sort_unstable();
         let open = HashSet::from(["src".to_string()]);
         let alone = Places::one("/web".into());
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
         let shown: Vec<_> = rows(&alone, &files, &open)
             .into_iter()
             .map(|r| (r.path, r.depth, r.folder))
@@ -150,6 +157,7 @@ mod tests {
         let mut files = ["web/b", "api/src/a", "api/c", "web-old/x"].map(String::from);
         files.sort_unstable();
         let open = ["web", "api", "new"].map(String::from).into();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
         let shown = rows(&places, &files, &open);
         let shown: Vec<_> = shown.iter().map(|r| (&*r.path, r.depth, r.place)).collect();
         let want = [

@@ -246,6 +246,10 @@ const TREE_KEYS: &[(&str, &str)] = &[
         "Move or rename / copy (end with / to keep the name)",
     ),
     ("d / delete", "Delete (asks first; y confirms)"),
+    (
+        ". / i",
+        "Show or hide hidden files and folders / what git ignores",
+    ),
 ];
 
 /// Keys inside the git panes (handled by the panes, so not in the keymap).

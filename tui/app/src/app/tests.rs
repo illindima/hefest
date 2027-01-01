@@ -8,7 +8,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 #[cfg(unix)]
 use hefest_core::AgentStatus;
 use hefest_core::{Config, InputEvent, Mouse, MouseButton, MouseKind, PaneId, PaneKind};
-use hefest_tui_state::{Keymap, Mode, PaneCommand, PromptKind};
+use hefest_tui_state::{Keymap, Mode, OfferAnswer, PaneCommand, PromptKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -2306,4 +2306,91 @@ async fn an_agent_shows_things_and_begins_work() {
     settle(&mut a, Duration::from_millis(1500)).await;
     let mut all = a.state.agents.values();
     assert!(all.all(|a| a.status == AgentStatus::Idle));
+}
+
+#[tokio::test]
+async fn what_is_missing_is_offered_in_a_box_that_takes_no_keys() {
+    let (_dir, root) = workspace();
+    let data = tempfile::tempdir().unwrap();
+    for name in ["a.php", "b.lua", "c.css"] {
+        std::fs::write(root.join(name), "x\n").unwrap();
+    }
+    let fake = hefest_lsp::fake::Server::start(|_, _| Vec::new());
+    let seen = fake.clone();
+    let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let there = installed.clone();
+    let mut a = app(&root);
+    a.set_offers_file(hefest_sys::offers::file(data.path()));
+    a.lsp = lsp::Lsp::with_connect(Box::new(move |_, root, on_event| {
+        Ok(fake.connect(root, on_event))
+    }));
+    a.lsp.there = Some(Arc::new(move |program: &str| {
+        let here = program == "vscode-css-language-server"
+            && there.load(std::sync::atomic::Ordering::Relaxed);
+        (here || program == "brew").then(|| PathBuf::from("/bin").join(program))
+    }));
+    a.open_workspace(root.clone());
+    a.set_trust(&root, true);
+    pump(&mut a, "index", |a| a.indexed).await;
+    for (i, name) in ["a.php", "b.lua", "c.css"].into_iter().enumerate() {
+        a.dispatch(Action::OpenFile {
+            path: root.join(name),
+            line: None,
+        });
+        pump(&mut a, "an offer", |a| a.state.offers.len() == i + 1).await;
+    }
+    let shown = screen(&mut a);
+    assert!(shown.contains("PHP files are not checked"), "{shown}");
+    assert!(
+        shown.contains("npm i -g intelephense") && shown.contains("This needs"),
+        "{shown}"
+    );
+    assert!(shown.contains("2 more"), "{shown}");
+    // What is typed goes where it went before.
+    pump(&mut a, "load", |a| editor_text(a).is_some()).await;
+    type_keys(&mut a, "h i");
+    assert!(editor_text(&a).is_some_and(|t| t.contains("hi")));
+    assert_eq!(a.state.offers.len(), 3);
+    // Without npm, its command can only be copied; then it is waited for.
+    type_keys(&mut a, "ctrl+] I");
+    let copied = a.clipboard.0.borrow_mut().get().unwrap().text;
+    assert_eq!(copied, "npm i -g intelephense");
+    let press = |a: &mut App, label: &str| {
+        screen(a);
+        let (_, buttons) = a.layout.offer.clone().unwrap();
+        let which = match label {
+            "never" => OfferAnswer::Never,
+            _ => OfferAnswer::NotNow,
+        };
+        let (_, at) = buttons.into_iter().find(|b| b.0 == which).unwrap();
+        a.on_input(click(at.x + 1, at.y));
+    };
+    let title = |a: &App| a.state.offers.front().map(|o| o.title());
+    assert_eq!(title(&a).as_deref(), Some("Lua files are not checked"));
+    press(&mut a, "never");
+    assert_eq!(title(&a).as_deref(), Some("CSS files are not checked"));
+    press(&mut a, "close");
+    assert!(a.state.offers.is_empty() && seen.methods().is_empty());
+    screen(&mut a);
+    assert!(a.layout.offer.is_none());
+    installed.store(true, std::sync::atomic::Ordering::Relaxed);
+    pump(&mut a, "the server", |_| {
+        seen.methods().contains(&"initialize".to_string())
+    })
+    .await;
+    // Started anew, it is offered again, and what is not wanted is not.
+    installed.store(false, std::sync::atomic::Ordering::Relaxed);
+    a.dispatch(Action::RestartServers);
+    pump(&mut a, "again", |a| a.state.offers.len() == 1).await;
+    assert_eq!(title(&a).as_deref(), Some("CSS files are not checked"));
+    a.dispatch(Action::OpenFile {
+        path: root.join("b.lua"),
+        line: None,
+    });
+    pump(&mut a, "load", |a| {
+        a.state.paths.values().any(|p| p.ends_with("b.lua"))
+    })
+    .await;
+    settle(&mut a, Duration::from_millis(300)).await;
+    assert_eq!(a.state.offers.len(), 1);
 }

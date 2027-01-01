@@ -6,7 +6,10 @@ servers:
     run:
       - command: dart
         args: [language-server]
-        install: install the Dart SDK
+        install:
+          - brew install dart-sdk
+          - scoop install dart
+        how: "it is a part of the Dart SDK: https://dart.dev/get-dart"
     needs:
       - files: pubspec.yaml
         ready: .dart_tool/package_config.json

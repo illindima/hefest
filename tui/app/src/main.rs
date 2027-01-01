@@ -226,6 +226,7 @@ fn run(args: Args, started: Instant) -> anyhow::Result<()> {
         let mut app = App::new(state, theme, glyphs, paths.layout_file());
         app.set_config_file(config_path.clone());
         app.set_trust_file(hefest_sys::trust::file(&paths.data_dir));
+        app.set_offers_file(hefest_sys::offers::file(&paths.data_dir));
         app.set_workplaces_file(hefest_sys::workplaces::file(&paths.data_dir));
         app.set_repos_file(hefest_sys::repos::file(&paths.data_dir));
         app.set_tracker_dirs(&paths.config_dir, &paths.data_dir);

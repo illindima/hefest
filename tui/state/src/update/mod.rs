@@ -242,6 +242,7 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::PeekDefinition => fx.push(Effect::PeekDefinition),
         Action::GotoOtherSide => fx.push(Effect::GotoOtherSide),
         Action::RestartServers => fx.push(Effect::RestartServers),
+        Action::AnswerOffer(answer) => fx.push(Effect::AnswerOffer(answer)),
         Action::RewriteFile { fix } => fx.push(Effect::RewriteFile { fix }),
         Action::NewTerminal { shell } => {
             new_terminal(state, shell, &mut fx);
@@ -357,6 +358,10 @@ pub fn update(state: &mut AppState, action: Action) -> Vec<Effect> {
                 KeepAwake::Screen => awake.screen = !awake.screen,
             }
             fx.push(Effect::KeepAwake);
+        }
+        Action::SwitchFilesShown(what) => {
+            state.config.files.switch(what);
+            fx.push(Effect::FilesShown(what));
         }
         Action::SetTheme(name) => {
             state.config.ui.theme = name;

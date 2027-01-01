@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 
 #[gpui::test]
@@ -218,10 +220,12 @@ fn false_errors_are_hidden_until_the_project_is_set_up(cx: &mut TestAppContext) 
         w.problem_counts() == (1, 0)
     });
     view.read_with(cx, |w, _| {
-        let offered: Vec<_> = w.toasts.iter().filter_map(|t| t.offer.as_ref()).collect();
-        assert_eq!(offered.len(), 1);
-        assert_eq!(offered[0].command, "npm install");
-        assert_eq!(offered[0].folder.as_deref(), Some(&*dir.join("web")));
+        assert_eq!(w.lsp.offers.len(), 1);
+        let offered = w.lsp.offers.front().unwrap();
+        assert_eq!(offered.title(), "Some errors in web are hidden");
+        let task = offered.task.clone().unwrap();
+        assert_eq!(task.command, "npm install");
+        assert_eq!(task.folder.as_deref(), Some(&*dir.join("web")));
         assert_eq!(w.installs().len(), 1);
     });
     write("web/node_modules/react/package.json", "{}");
@@ -293,4 +297,103 @@ fn a_definition_neither_waits_for_a_slow_server_nor_opens_a_search(cx: &mut Test
         assert_eq!(place(w, cx).unwrap().0, 1);
         assert!(w.search.popup.is_none() && w.section != Section::Search);
     });
+}
+
+#[gpui::test]
+fn what_is_missing_is_offered_until_it_is_answered(cx: &mut TestAppContext) {
+    let (view, file) = edited("missing", cx);
+    let cx = &mut window(cx);
+    let dir = file.parent().unwrap().to_path_buf();
+    let data = dir.join("data");
+    let fake = hefest_lsp::fake::Server::start(|_, _| Vec::new());
+    let seen = fake.clone();
+    let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let there = installed.clone();
+    view.update_in(cx, |w, _, _| {
+        w.be_in(&dir);
+        w.paths = Some(hefest_sys::Paths {
+            config_dir: data.clone(),
+            data_dir: data.clone(),
+            state_dir: data.clone(),
+            brain_dir: data.clone(),
+        });
+        w.trusts.say(&dir, true).unwrap();
+        w.lsp.fake = Some(fake);
+        w.lsp.there = Some(Arc::new(move |program: &str| {
+            let known = match program {
+                "npm" => true,
+                "lua-language-server" => there.load(std::sync::atomic::Ordering::Relaxed),
+                _ => false,
+            };
+            known.then(|| PathBuf::from("/bin").join(program))
+        }));
+    });
+    let open = |name: &str, cx: &mut VisualTestContext| {
+        std::fs::write(dir.join(name), "x\n").unwrap();
+        view.update_in(cx, |w, window, cx| w.open_file(&dir.join(name), window, cx));
+        cx.run_until_parked();
+    };
+    let front = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |w, _| {
+            w.lsp
+                .offers
+                .front()
+                .map(|o| (o.title(), o.line().to_string()))
+        })
+    };
+    let some = |title: &str, line: &str| Some((title.to_string(), line.to_string()));
+    for name in ["a.css", "b.html", "c.php", "d.lua"] {
+        open(name, cx);
+    }
+    assert!(seen.methods().is_empty());
+    assert_eq!(
+        front(cx),
+        some(
+            "CSS and HTML files are not checked",
+            "npm i -g vscode-langservers-extracted"
+        )
+    );
+    // Neither time nor other messages take it away.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("offer-yes").is_some());
+    press("offer-close", cx);
+    assert_eq!(
+        front(cx),
+        some("PHP files are not checked", "npm i -g intelephense")
+    );
+    press("offer-never", cx);
+    // No installer for this one is here: it says where to get it.
+    assert_eq!(
+        front(cx),
+        some("Lua files are not checked", "https://luals.github.io")
+    );
+    press("offer-close", cx);
+    assert_eq!(front(cx), None);
+    assert!(cx.debug_bounds("offer").is_none());
+    // The commands still have them all.
+    assert_eq!(view.read_with(cx, |w, _| w.installs().len()), 2);
+
+    // Once it is there, it starts by itself.
+    view.update(cx, |w, cx| w.await_installs(cx));
+    installed.store(true, std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..400 {
+        cx.executor().advance_clock(hefest_lsp::needs::LOOK);
+        cx.run_until_parked();
+        if seen.methods().contains(&"initialize".to_string()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(seen.methods().contains(&"initialize".to_string()));
+    assert_eq!(front(cx), None, "what was answered is not asked again");
+
+    // Started anew, all is offered but what is not wanted.
+    view.update(cx, |w, cx| w.restart_lsp(cx));
+    cx.run_until_parked();
+    let all = view.update(cx, |w, _| {
+        let all = std::iter::from_fn(|| w.lsp.offers.answered());
+        all.map(|o| o.title()).collect::<Vec<_>>()
+    });
+    assert_eq!(all, ["CSS and HTML files are not checked"]);
 }

@@ -7,5 +7,7 @@ servers:
       - command: yaml-language-server
         args: [--stdio]
         from: either
-        install: npm i -g yaml-language-server
+        install:
+          - npm i -g yaml-language-server
+          - brew install yaml-language-server
         untrusted: true

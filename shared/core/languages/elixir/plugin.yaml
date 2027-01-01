@@ -5,6 +5,8 @@ servers:
   - languages: [elixir]
     run:
       - command: elixir-ls
-        install: install elixir-ls
+        install:
+          - brew install elixir-ls
+          - scoop install elixir-ls
+        how: https://github.com/elixir-lsp/elixir-ls
       - command: lexical
-        install: install lexical

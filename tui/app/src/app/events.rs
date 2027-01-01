@@ -29,6 +29,13 @@ impl App {
             PaneOutcome::Request(Request::Save(doc)) => self.save(doc, None),
             PaneOutcome::Request(Request::SaveAndClose(doc)) => self.save(doc, Some(pane)),
             PaneOutcome::Request(Request::Search(query)) => self.start_search(pane, query),
+            PaneOutcome::Request(Request::LookBeside(folders)) => {
+                let (places, tx) = (self.index.places().clone(), self.msg_tx.clone());
+                tokio::task::spawn_blocking(move || {
+                    let all = hefest_fs::beside(&places, folders);
+                    let _ = tx.send(AppMsg::Beside(pane, all));
+                });
+            }
             PaneOutcome::Request(Request::CancelSearch) => {
                 if let Some((_, cancel)) = self.searches.get(&pane) {
                     cancel.store(true, Ordering::Relaxed);
@@ -121,7 +128,8 @@ impl App {
             AppMsg::FileOp(result) => self.file_op_done(result),
             AppMsg::Lsp { run, server, event } => self.on_lsp(run, server, event),
             AppMsg::Made(made) => self.on_made(made),
-            AppMsg::LspLooked(run, looks) => self.on_looked(run, looks),
+            AppMsg::Beside(pane, all) => self.send_to(pane, PaneMsg::Beside(all)),
+            AppMsg::LspLooked(run, looks, there) => self.on_looked(run, looks, &there),
             AppMsg::LspLate(token) => self.lsp_late(token),
             AppMsg::Tasks(what, tasks) => self.on_tasks(what, tasks),
             AppMsg::TypeInto(pane, keys) => {

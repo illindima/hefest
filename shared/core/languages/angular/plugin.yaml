@@ -12,8 +12,14 @@ servers:
       - command: ngserver
         args: [--stdio, --tsProbeLocations, "{modules}", --ngProbeLocations, "{modules}"]
         from: either
+        add:
+          - {has: pnpm-lock.yaml, run: "pnpm add -D @angular/language-server@{major:@angular/core}"}
+          - {has: yarn.lock, run: "yarn add -D @angular/language-server@{major:@angular/core}"}
+          - {has: bun.lock, run: "bun add -d @angular/language-server@{major:@angular/core}"}
+          - {has: bun.lockb, run: "bun add -d @angular/language-server@{major:@angular/core}"}
+          - {run: "npm i -D @angular/language-server@{major:@angular/core}"}
     modules: ["@angular/core", "@angular/language-service", "@angular/language-server", typescript]
-    missing: "Angular template files are not checked: no ngserver. To install it: npm i -D @angular/language-server@{major:@angular/core}"
+    missing: Angular templates are not checked
     needs:
       - files: package.json
         holds: '"@angular/core"'

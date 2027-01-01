@@ -1,7 +1,10 @@
 //! The workspace's file list: every file under the root that is not ignored, as sorted
 //! `/`-separated relative paths. Scanning and watching the disk is `hefest-fs`'s job.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use crate::config::FilesConfig;
 
 /// A folder that is open, by itself or with others.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +188,9 @@ pub fn to_rel(root: &Path, path: &Path) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// All that is in some folders, by the folder. Names are as in the list; folders end in `/`.
+pub type Beside = BTreeMap<String, Vec<String>>;
+
 impl FileIndex {
     pub fn empty(root: PathBuf) -> Self {
         Self::of(Places::one(root))
@@ -245,6 +251,52 @@ impl FileIndex {
 
     pub fn contains(&self, rel: &str) -> bool {
         self.files.binary_search_by(|f| f.as_str().cmp(rel)).is_ok()
+    }
+
+    /// Whether it is a file of the list, or a folder with one in it.
+    pub fn knows(&self, rel: &str) -> bool {
+        let inside = |f: &String| {
+            let rest = f.strip_prefix(rel);
+            rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
+        };
+        // `src-old` lies between `src` and what is in it.
+        let folder = format!("{rel}/");
+        let from = self.files.partition_point(|f| **f < *folder);
+        self.contains(rel) || self.files.get(from).is_some_and(inside)
+    }
+
+    /// The outermost folder on the way to `rel` that is not in the list, or `rel` itself.
+    fn unlisted<'a>(&self, rel: &'a str) -> &'a str {
+        let rel = rel.trim_end_matches('/');
+        let ends = rel.match_indices('/').map(|(i, _)| &rel[..i]);
+        // A folder that is open beside others may be empty.
+        let place = |r: &str| self.places.many() && !r.contains('/');
+        ends.into_iter()
+            .find(|r| !place(r) && !self.knows(r))
+            .unwrap_or(rel)
+    }
+
+    /// What an explorer shows, sorted: the files of the list, and what else is in the folders
+    /// that were read. Hidden is what begins with a dot and all that is in it, whether git
+    /// ignores it or not. Folders of which nothing is listed end in `/`.
+    pub fn shown<'a>(&'a self, beside: &'a Beside, show: FilesConfig) -> Vec<&'a str> {
+        let mut out: Vec<&str> = self.files.iter().map(String::as_str).collect();
+        let more = beside.values().flatten().map(String::as_str);
+        let before = out.len();
+        let dotted = |rel: &str| rel.rsplit('/').next().is_some_and(|n| n.starts_with('.'));
+        out.extend(more.filter(|e| {
+            !self.knows(e.trim_end_matches('/')) && (show.ignored || dotted(self.unlisted(e)))
+        }));
+        if out.len() > before {
+            out.sort_unstable();
+        }
+        if !show.hidden {
+            out.retain(|f| {
+                let inner = self.places.split(f).map_or(*f, |(_, inner)| inner);
+                !inner.starts_with('.') && !inner.contains("/.")
+            });
+        }
+        out
     }
 
     pub fn insert(&mut self, rel: String) -> bool {
@@ -308,6 +360,68 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn an_explorer_shows_what_is_ignored_and_hides_what_has_a_dot() {
+        let files = [".github/ci.yml", "src-old/b.rs", "src/.env", "src/a.rs"];
+        let index = FileIndex::new(Places::one("/w".into()), files.map(String::from).into());
+        assert!(index.knows("src") && index.knows("src/a.rs") && index.knows(".github"));
+        assert!(!index.knows("sr") && !index.knows("src/a") && !index.knows("dist"));
+        let none = Beside::new();
+        let show = |hidden, ignored| FilesConfig { hidden, ignored };
+        assert_eq!(index.shown(&none, show(true, false)), files);
+        assert_eq!(
+            index.shown(&none, show(false, false)),
+            ["src-old/b.rs", "src/a.rs"]
+        );
+        let list = |all: &[&str]| all.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let beside = Beside::from([
+            (
+                String::new(),
+                list(&[".cache/", "dist/", "src/", "src-old/", ".github/"]),
+            ),
+            ("src".into(), list(&["src/a.rs", "src/a.o"])),
+        ]);
+        assert_eq!(
+            index.shown(&beside, show(false, true)),
+            ["dist/", "src-old/b.rs", "src/a.o", "src/a.rs"]
+        );
+        assert!(index.shown(&beside, show(true, true)).contains(&".cache/"));
+        // Hidden folders are there though git ignores them, or nothing is in them; with all
+        // that is inside. What is hidden in an ignored folder does not bring that folder.
+        let beside = Beside::from([
+            (String::new(), list(&[".venv/", ".new/", "dist/", "src/"])),
+            (".venv".into(), list(&[".venv/bin/", ".venv/x.cfg"])),
+            (".venv/bin".into(), list(&[".venv/bin/python"])),
+            ("dist".into(), list(&["dist/.map", "dist/a.js"])),
+            ("src".into(), list(&["src/a.rs", "src/a.o", "src/.cache/"])),
+        ]);
+        let all = index.shown(&beside, show(true, false));
+        let more: Vec<_> = all.into_iter().filter(|f| !files.contains(f)).collect();
+        let want = [
+            ".new/",
+            ".venv/",
+            ".venv/bin/",
+            ".venv/bin/python",
+            ".venv/x.cfg",
+            "src/.cache/",
+        ];
+        assert_eq!(more, want);
+        // The name of a folder that is open beside others is its own business.
+        let places = Places::new("/.config".into(), vec!["/web".into()]);
+        let index = FileIndex::new(places, list(&[".config/.x", ".config/a", "web/b"]));
+        let some = show(false, false);
+        assert_eq!(index.shown(&none, some), [".config/a", "web/b"]);
+        // Nor does one without files bring what is in it.
+        let places = Places::new("/.config".into(), vec!["/web".into()]);
+        let index = FileIndex::new(places, Vec::new());
+        let beside = Beside::from([
+            (".config".into(), list(&[".config/dist/", ".config/.x/"])),
+            ("web".into(), list(&["web/.git-old/", "web/out/"])),
+        ]);
+        let all = index.shown(&beside, show(true, false));
+        assert_eq!(all, [".config/.x/", "web/.git-old/"]);
+    }
 
     #[test]
     fn one_folder_is_not_named_and_several_are() {

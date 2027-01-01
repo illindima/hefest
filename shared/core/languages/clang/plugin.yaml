@@ -5,7 +5,12 @@ servers:
   - languages: [c, c++]
     run:
       - command: clangd
-        install: install clangd (LLVM)
+        install:
+          - scoop install llvm
+          - sudo apt install clangd
+          - sudo dnf install clang-tools-extra
+          - sudo pacman -S clang
+        how: "it is a part of LLVM: https://clangd.llvm.org/installation"
     # Without build settings no header outside the file's own folder is found, and then nothing
     # that is in it.
     needs:

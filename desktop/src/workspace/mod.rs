@@ -30,9 +30,9 @@ use gpui::{
 };
 use hefest_agents::voice::Kind;
 use hefest_core::AgentStatus;
-use hefest_core::config::{AwakeWhen, Config, KeymapMode};
+use hefest_core::config::{AwakeWhen, Config, FilesShown, KeymapMode};
 use hefest_core::model::each::Each;
-use hefest_core::model::files::{FileIndex, Places};
+use hefest_core::model::files::{Beside, FileIndex, Places};
 use hefest_core::model::find::Hit;
 use hefest_core::model::layout::Place;
 use hefest_core::model::preview::Preview;
@@ -89,14 +89,12 @@ struct Toast {
     id: usize,
     text: String,
     bad: bool,
-    /// What a button in it runs.
-    offer: Option<hefest_core::model::task::Task>,
 }
 
 impl Toast {
     /// It fits in the line at the bottom, and needs no answer.
     fn brief(&self) -> bool {
-        !self.bad && self.offer.is_none() && self.text.chars().count() <= 90
+        !self.bad && self.text.chars().count() <= 90
     }
 }
 
@@ -120,6 +118,9 @@ pub struct Workspace {
     pub index: FileIndex,
     scans: Scans,
     pub open_folders: HashSet<String>,
+    /// What is in those, if what git ignores is shown, and the last time that was asked.
+    beside: Beside,
+    beside_asked: usize,
     /// The file the tree went to last, and whether that is still to come: it may not be listed yet.
     pub tree_file: Option<PathBuf>,
     pub tree_due: bool,
@@ -314,6 +315,8 @@ impl Workspace {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.seen(cx);
+                // Nobody tells when something changes that git ignores.
+                this.look_beside(cx);
             }
             cx.notify();
         });
@@ -358,6 +361,8 @@ impl Workspace {
             index: FileIndex::empty(PathBuf::new()),
             scans: Scans::default(),
             open_folders: HashSet::new(),
+            beside: Beside::new(),
+            beside_asked: 0,
             tree_file: None,
             tree_due: false,
             rows: Vec::new(),

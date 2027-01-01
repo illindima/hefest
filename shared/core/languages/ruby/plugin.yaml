@@ -5,4 +5,6 @@ servers:
   - languages: [ruby]
     run:
       - command: ruby-lsp
-        install: gem install ruby-lsp
+        install:
+          - gem install ruby-lsp
+          - brew install ruby-lsp

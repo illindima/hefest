@@ -21,6 +21,7 @@ use hefest_editor::document::Indent;
 use hefest_editor::{DocId, Selection};
 use hefest_lsp::client::OnEvent;
 use hefest_lsp::make::{Made, Makers, Making};
+use hefest_lsp::missing::{Finds, Installs, Missing};
 use hefest_lsp::needs::{self, Unready, Watch};
 use hefest_lsp::position::unit_col;
 use hefest_lsp::servers::{self, Fix, Folder, Launch};
@@ -118,6 +119,10 @@ pub struct Lsp {
     skipped: HashSet<String>,
     /// The projects of which was said that they are not set up.
     told: HashSet<String>,
+    pub(super) installs: Installs,
+    /// What programs there are in a test.
+    #[cfg(test)]
+    pub there: Option<Finds>,
     /// Gets the build settings some projects lack, and where they are kept.
     pub(super) makers: Makers,
     pub(super) made: Option<PathBuf>,
@@ -162,6 +167,18 @@ impl Lsp {
         }
     }
 
+    /// Finds a program.
+    fn finds(&self) -> Finds {
+        #[cfg(test)]
+        if let Some(there) = &self.there {
+            return there.clone();
+        }
+        match self.connect.is_some() {
+            true => Arc::new(|program: &str| Some(PathBuf::from(program))),
+            false => Arc::new(hefest_sys::shells::which_tool),
+        }
+    }
+
     /// How many problems of a file are known, once a server has said so.
     #[cfg(test)]
     pub fn shown(&self, path: &Path) -> Option<usize> {
@@ -202,17 +219,22 @@ impl Lsp {
     pub fn reset(&mut self) {
         self.makers = Makers::default();
         self.told.clear();
+        self.installs = Installs::default();
         self.start_again();
     }
 
     /// Ends the servers; those that are needed start with the next update.
     fn start_again(&mut self) {
+        self.installs.look_again();
         *self = Lsp {
             connect: self.connect.take(),
             sources: self.sources.take(),
             made: self.made.take(),
             makers: std::mem::take(&mut self.makers),
             told: std::mem::take(&mut self.told),
+            installs: std::mem::take(&mut self.installs),
+            #[cfg(test)]
+            there: self.there.take(),
             looking: self.looking,
             // Late answers must not be taken for new ones.
             token: self.token,
@@ -260,7 +282,7 @@ impl App {
             let key = language_key(lang.name());
             let text = d.text().to_string();
             drop(d);
-            let testing = self.lsp.connect.is_some();
+            let finds = self.lsp.finds();
             let made = self.lsp.made.clone();
             let folder = Folder {
                 root: &root,
@@ -272,12 +294,7 @@ impl App {
                 &self.state.plugins,
                 &key,
                 &path,
-                &|program| {
-                    if testing {
-                        return Some(PathBuf::from(program));
-                    }
-                    hefest_sys::shells::which(program)
-                },
+                &*finds,
                 folder,
             );
             let plan = match root == self.index.root() {
@@ -288,8 +305,8 @@ impl App {
                 self.lsp.held.insert(root.clone());
             }
             for m in plan.missing {
-                if self.lsp.skipped.insert(m.what) {
-                    self.set_status(m.text, StatusLevel::Info);
+                if self.lsp.skipped.insert(m.what.clone()) {
+                    self.tell_missing(m, lang.name());
                 }
             }
             if let Some(said) = plan.making.and_then(|m| self.want_settings(&m, &path)) {
@@ -299,7 +316,7 @@ impl App {
             self.lsp.watch.opened(plugins, &key, &path, &root);
             let mut ids = Vec::new();
             for launch in plan.servers {
-                if self.start_server(&launch, &root)
+                if self.start_server(&launch, &root, lang.name())
                     && let Some(s) = self.lsp.servers.get(&launch.id)
                 {
                     s.client.open(&path, language_id(&key), lsp_version, &text);
@@ -359,33 +376,42 @@ impl App {
             self.set_status(said, StatusLevel::Warn);
         }
         if then.restart {
-            self.lsp.start_again();
+            self.start_lsp_again();
         }
     }
 
     /// Looks every now and then whether the projects are set up now.
     fn look_soon(&mut self) {
         let files = self.lsp.watch.files();
-        if self.lsp.looking || (files.is_empty() && !self.lsp.makers.any()) {
+        if self.lsp.looking
+            || (files.is_empty() && !self.lsp.makers.any() && !self.lsp.installs.waits())
+        {
             return;
         }
         self.lsp.looking = true;
         let (tx, run) = (self.msg_tx.clone(), self.lsp.run);
         let plugins = self.state.plugins.clone();
+        let there = self.lsp.installs.look(self.lsp.finds());
         tokio::spawn(async move {
             tokio::time::sleep(needs::LOOK).await;
             tokio::task::spawn_blocking(move || {
-                let _ = tx.send(AppMsg::LspLooked(run, needs::look_at_all(&plugins, files)));
+                let looks = needs::look_at_all(&plugins, files);
+                let _ = tx.send(AppMsg::LspLooked(run, looks, there()));
             });
         });
     }
 
-    pub(super) fn on_looked(&mut self, run: u64, looks: Vec<(PathBuf, u64)>) {
+    pub(super) fn on_looked(&mut self, run: u64, looks: Vec<(PathBuf, u64)>, there: &[String]) {
         self.lsp.looking = false;
         self.lsp.makers.look();
+        if let Some(said) = self.lsp.installs.there(there) {
+            self.set_status(said, StatusLevel::Info);
+            self.start_lsp_again();
+            return;
+        }
         // What was looked at may be another folder's by now.
         if self.lsp.run == run && self.lsp.watch.changed(looks) {
-            self.lsp.start_again();
+            self.start_lsp_again();
         }
     }
 
@@ -393,20 +419,36 @@ impl App {
     fn installs(&self) -> Vec<Task> {
         let open = self.lsp.open.values();
         let all = open.filter_map(|o| Some(o.unready.as_ref()?.install.as_ref()?.task()));
+        let all = all.chain(self.lsp.installs.tasks());
         let all: BTreeMap<String, Task> = all.map(|t| (t.slot.clone(), t)).collect();
         all.into_values().collect()
     }
 
     /// Says once for a project why not all is shown.
     fn tell_unready(&mut self, unready: &Unready) {
-        if self.lsp.makers.busy(&unready.folder) || !self.lsp.told.insert(unready.what()) {
+        if self.lsp.makers.busy(&unready.folder) {
             return;
         }
-        let how = match &unready.install {
-            Some(_) => " (it is in the palette, too)",
-            None => "",
-        };
-        self.set_status(format!("{}{how}", unready.text), StatusLevel::Info);
+        match unready.offer() {
+            Some(offer) => self.offer_install(offer),
+            None if self.lsp.told.insert(unready.what()) => {
+                self.set_status(unready.text.clone(), StatusLevel::Info);
+            }
+            None => {}
+        }
+    }
+
+    fn tell_missing(&mut self, missing: Missing, language: &str) {
+        let text = missing.text.clone();
+        match self.lsp.installs.missing(missing, language) {
+            Some(offer) => self.offer_install(offer),
+            None => self.set_status(text, StatusLevel::Info),
+        }
+    }
+
+    fn start_lsp_again(&mut self) {
+        self.lsp.start_again();
+        self.state.offers.look_again();
     }
 
     /// Lets editors know what their files' servers can do.
@@ -429,7 +471,7 @@ impl App {
     }
 
     /// Whether the server runs, now if not before.
-    fn start_server(&mut self, launch: &Launch, root: &Path) -> bool {
+    fn start_server(&mut self, launch: &Launch, root: &Path, language: &str) -> bool {
         if self.lsp.servers.contains_key(&launch.id) {
             return true;
         }
@@ -454,6 +496,7 @@ impl App {
                 if let Some(dir) = &self.lsp.sources {
                     client.keep_sources(dir.clone());
                 }
+                self.lsp.installs.started(launch, root, language);
                 let name = launch.name.clone();
                 self.lsp
                     .servers
@@ -516,8 +559,12 @@ impl App {
                         problems.generation = self.lsp.generation;
                     }
                 }
+                let stopped = server.clone();
                 self.lsp.skipped.insert(server);
-                self.set_status(format!("{}: {why}", s.name), StatusLevel::Warn);
+                match self.lsp.installs.stopped(&stopped, &why) {
+                    Some((missing, language)) => self.tell_missing(missing, &language),
+                    None => self.set_status(format!("{}: {why}", s.name), StatusLevel::Warn),
+                }
                 self.push_problems();
             }
         }

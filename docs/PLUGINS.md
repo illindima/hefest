@@ -70,7 +70,10 @@ The first program of `run` that is there is used.
 |---|---|
 | `command`, `args` | the program and its arguments |
 | `from` | `path` (the default), `project` (`node_modules/.bin` or the virtual environment, in the file's folder or above it), or `either`, the project's first |
-| `install` | how to install it, said when it is missing |
+| `install` | commands that install it for the user, one or a list: `[brew install x, scoop install x]`. The first whose own program is there is offered, and run in a terminal after a click |
+| `add` | for a tool of the project: commands that add it there, as in `needs` below. Only offered in folders the user trusts |
+| `how` | the address of a page that says how to get it, for where none of these can run |
+| `absent` | for a program that can be there without the server, such as rustup's: what it says then when it starts |
 | `when`, `unless` | conditions, below |
 | `untrusted` | `true` for a server that only reads the project's files and never runs its code or settings: it also starts, from `path`, in a folder the user does not trust |
 | `ask` | `true` for a server that sends problems only to clients that ask for them |
@@ -85,7 +88,7 @@ The first program of `run` that is there is used.
 | `fixer` | how it fixes what it finds: a kind of code action (`source.fixAll.ruff`), or a request of its own (`tool/fix`) |
 | `settings` | its settings, by the section it asks for; `"{python}"` is the virtual environment's Python |
 | `modules` | npm packages; `{modules}` in `args` becomes the `node_modules` folders that have them |
-| `missing` | what to say when its program is not there. Without it nothing is said. `{major:package}` in it becomes the major version of an npm package the project uses |
+| `missing` | for a tool (a server with an `id`): what is missing without it, such as "Angular templates are not checked". Without it nothing is said |
 | `needs` | what a project needs before the server can check it, below |
 
 **Conditions** look for something in the file's folder or the nearest one above it. All of them
@@ -120,6 +123,8 @@ needs:
       - {run: npm install}
     missing: its packages are not installed
 ```
+
+`{major:package}` in the commands of `add` becomes the major version of an npm package the project uses.
 
 `{made:relative}` is the same folder as seen from the opened one, and `once: true` is for a server
 that reads `ready` only when it starts. `command: xcodebuild` without `args` is Hefest's own way with

@@ -1,7 +1,7 @@
 //! Popups over the panes: the one-line prompt and the command palette.
 
-use hefest_tui_state::AppState;
 use hefest_tui_state::palette::PaletteState;
+use hefest_tui_state::{AppState, OfferAnswer};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -143,6 +143,106 @@ fn pieces(text: &str, width: usize) -> Vec<String> {
         }
     }
     out
+}
+
+/// Prose in lines of at most `width` columns, its words whole.
+fn lines_of(text: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match out.last_mut() {
+            Some(line) if line.width() + 1 + word.width() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => out.push(word.to_string()),
+        }
+    }
+    out
+}
+
+/// What is missing, with the command that installs it: at the bottom right, over the panes,
+/// which keep the keyboard. The box, and its buttons.
+pub(super) fn render_offer(
+    buf: &mut Buffer,
+    body: Rect,
+    state: &AppState,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) -> Option<(Rect, Vec<(OfferAnswer, Rect)>)> {
+    let offer = state.offers.front()?;
+    let width = body.width.saturating_sub(2).min(72);
+    if width < 40 {
+        return None;
+    }
+    let popup = Style::new().bg(theme.popup_bg).fg(theme.fg);
+    let room = usize::from(width - 4);
+    let why = lines_of(&offer.text, room).into_iter();
+    let mut lines: Vec<(String, Style)> = why.map(|l| (l, popup.fg(theme.dim))).collect();
+    let command = pieces(offer.line(), room).into_iter();
+    lines.extend(command.map(|l| (l, popup.add_modifier(Modifier::BOLD))));
+    let height = lines.len() as u16 + 4;
+    // It is shown whole or not at all: what runs must be read first. The palette has it, too.
+    if height > body.height {
+        return None;
+    }
+    let area = Rect::new(body.right() - width, body.bottom() - height, width, height);
+    Clear.render(area, buf);
+    let more = match state.offers.len() {
+        0 | 1 => String::new(),
+        n => format!(" {} more ", n - 1),
+    };
+    let block = Block::bordered()
+        .border_set(glyphs.border_focused)
+        .border_style(Style::new().fg(theme.border_focused).bg(theme.popup_bg))
+        .style(popup)
+        .title(Line::styled(
+            format!(" {} ", offer.title()),
+            theme.heading(),
+        ))
+        .title_bottom(Line::styled(more, theme.dimmed()).right_aligned());
+    let inner = block.inner(area);
+    block.render(area, buf);
+    for (y, (text, style)) in (inner.y..).zip(&lines) {
+        buf.set_stringn(inner.x + 1, y, text, room, *style);
+    }
+    let yes = offer.does().label();
+    let main = Style::new().bg(theme.accent).fg(theme.badge_fg);
+    let main = main.add_modifier(Modifier::BOLD);
+    let plain = popup.bg(theme.selection_bg);
+    let answers = [
+        (OfferAnswer::Install, yes, "offer.install", main),
+        (OfferAnswer::NotNow, "Not now", "offer.close", plain),
+        (OfferAnswer::Never, "Don't ask again", "offer.never", plain),
+    ];
+    let keys = |command: &str| match crate::panes::binding(state, command) {
+        keys if keys == "unbound" => String::new(),
+        keys => keys,
+    };
+    let all = answers.map(|(answer, label, command, style)| {
+        (answer, format!(" {label} "), keys(command), style)
+    });
+    let wide = |text: &str| text.chars().count() as u16;
+    let needed: u16 = all.iter().map(|(_, l, k, _)| wide(l) + wide(k) + 2).sum();
+    let (mut x, y) = (inner.x + 1, inner.bottom() - 1);
+    let mut buttons = Vec::new();
+    for (answer, label, keys, style) in all {
+        buf.set_stringn(
+            x,
+            y,
+            &label,
+            usize::from(inner.right().saturating_sub(x)),
+            style,
+        );
+        let hit = Rect::new(x, y, wide(&label), 1).intersection(inner);
+        buttons.push((answer, hit));
+        x += wide(&label) + 1;
+        if needed <= inner.width && !keys.is_empty() {
+            buf.set_string(x, y, &keys, popup.fg(theme.dim));
+            x += wide(&keys) + 1;
+        }
+    }
+    Some((area, buttons))
 }
 
 pub(super) fn render_choose(

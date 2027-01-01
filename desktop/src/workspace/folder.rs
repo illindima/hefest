@@ -292,11 +292,57 @@ impl Workspace {
             self.tree_due = false;
             self.open_folders.extend(tree::folders_of(file).skip(1));
         }
-        self.rows = tree::rows(self.index.places(), self.index.files(), &self.open_folders);
+        self.list_rows();
         if let Some(file) = file {
             self.scroll_tree_to(&file);
         }
+        self.look_beside(cx);
         cx.notify();
+    }
+
+    fn list_rows(&mut self) {
+        let shown = self.config.files;
+        let files = self.index.shown(&self.beside, shown);
+        self.rows = tree::rows(self.index.places(), &files, &self.open_folders);
+        if shown.looks() {
+            for row in &mut self.rows {
+                row.ignored = !row.place && !self.index.knows(&row.path);
+            }
+        }
+    }
+
+    /// Reads the folders that are unfolded, for what the list of files does not have.
+    pub fn look_beside(&mut self, cx: &mut Context<Self>) {
+        self.beside_asked += 1;
+        if !self.config.files.looks() || self.root.is_none() {
+            self.beside.clear();
+            return;
+        }
+        let (places, asked) = (self.index.places().clone(), self.beside_asked);
+        let folders = self.open_folders.iter().cloned().collect();
+        self.job(
+            move || hefest_fs::beside(&places, folders),
+            move |this, beside, _, cx| {
+                // Something else may be unfolded by now.
+                if this.beside_asked == asked && this.beside != beside {
+                    this.beside = beside;
+                    this.list_rows();
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Shows hidden files, or those git ignores, in the explorer; or no longer.
+    pub fn switch_shown(&mut self, what: FilesShown, cx: &mut Context<Self>) {
+        self.config.files.switch(what);
+        self.beside.clear();
+        self.relist(cx);
+        let files = self.config.files;
+        let by_hand = format!("files.{}", what.key());
+        let new = |text: &str| files.with(text, what);
+        self.keep_in_file("What the explorer shows", &by_hand, new, cx);
     }
 
     /// The tree goes along when another file comes to the front: its folders open, and it is

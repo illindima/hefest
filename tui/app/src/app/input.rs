@@ -120,6 +120,18 @@ impl App {
             1
         };
 
+        if let Some((area, buttons)) = &self.layout.offer
+            && area.contains((x, y).into())
+        {
+            let MouseKind::Down(_) = mouse.kind else {
+                return false;
+            };
+            let hit = buttons.iter().find(|(_, r)| r.contains((x, y).into()));
+            if let Some(answer) = hit.map(|(answer, _)| *answer) {
+                self.dispatch(Action::AnswerOffer(answer));
+            }
+            return true;
+        }
         if self.state.palette().is_some() {
             let palette = self.layout.palette;
             match mouse.kind {

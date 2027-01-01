@@ -1,8 +1,8 @@
 //! The static command registry. The palette lists these and the keymap binds to their ids.
 
-use crate::action::{Action, KeepAwake, PaneCommand};
+use crate::action::{Action, KeepAwake, OfferAnswer, PaneCommand};
 use crate::{GitCommand, PromptKind};
-use hefest_core::config::{AwakeWhen, ThemeName};
+use hefest_core::config::{AwakeWhen, FilesShown, ThemeName};
 use hefest_core::model::agent::Answer;
 use hefest_core::model::find::FindRequest;
 use hefest_core::model::layout::{Arrange, Axis, Dir, PaneKind};
@@ -102,6 +102,10 @@ commands! {
     "file.new", "New file or folder…" =>
         Action::OpenPrompt { kind: PromptKind::NewFile, text: String::new() };
     "filetree.toggle", "File tree: open / focus / close" => Action::ToggleFileTree;
+    "filetree.hidden", "File tree: show or hide hidden files and folders" =>
+        Action::SwitchFilesShown(FilesShown::Hidden);
+    "filetree.ignored", "File tree: show or hide what git ignores (node_modules)" =>
+        Action::SwitchFilesShown(FilesShown::Ignored);
     "search.project", "Find in files (whole project)…" => Action::FindInFiles(FindRequest::PROJECT);
     "search.usages", "Find usages of the word under the cursor" => Action::FindUsages;
     "nav.definition", "Go to definition" => Action::GotoDefinition;
@@ -186,6 +190,10 @@ commands! {
         Action::RewriteFile { fix: false };
     "editor.fix", "Editor: fix what the linter can (ESLint, Ruff)" => Action::RewriteFile { fix: true };
     "editor.restart_servers", "Editor: restart the language servers" => Action::RestartServers;
+    "offer.install", "Install what is missing (the box at the bottom right)" =>
+        Action::AnswerOffer(OfferAnswer::Install);
+    "offer.close", "Missing: not now" => Action::AnswerOffer(OfferAnswer::NotNow);
+    "offer.never", "Missing: do not offer this again" => Action::AnswerOffer(OfferAnswer::Never);
     "editor.line_story", "Git: who changed this line, and what they did to it" =>
         Action::PaneCommand(PaneCommand::LineStory);
     "editor.blame", "Git: blame (who changed each line)" => Action::PaneCommand(PaneCommand::Blame);
