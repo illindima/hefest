@@ -1088,10 +1088,11 @@ async fn agents_run_claude_report_status_alert_and_resume() {
     // A prompt: working on a tool, then done (focused: no alert).
     type_keys(&mut a, "h e l l o enter");
     pump(&mut a, "working", |a| {
-        info(a).status == AgentStatus::Working
+        // The prompt comes first, and what is done about it a moment later.
+        let now = info(a);
+        now.status == AgentStatus::Working && now.detail == "Edit src/main.rs"
     })
     .await;
-    assert_eq!(info(&a).detail, "Edit src/main.rs");
     pump(&mut a, "done", |a| info(a).status == AgentStatus::Done).await;
     assert!(info(&a).seen);
 
