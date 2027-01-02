@@ -9,3 +9,4 @@ pub mod log;
 pub mod markdown;
 pub mod preview;
 pub mod terminal;
+pub mod web;

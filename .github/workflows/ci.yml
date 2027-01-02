@@ -84,10 +84,12 @@ jobs:
         with:
           workspaces: desktop
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The window tests press the Mac's shortcuts.
       - name: Tests
-        run: ../scripts/ci_test.sh ${{ runner.os == 'Windows' && 'platform::' || '' }}
+        run: |
+          ../scripts/ci_test.sh ${{ runner.os == 'Windows' && 'platform::' || '' }}
+          ../scripts/ci_test.sh -p hefest-web
       # As the release does it.
       - name: Build Hefest.app
         if: runner.os == 'macOS'

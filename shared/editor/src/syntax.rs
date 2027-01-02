@@ -292,7 +292,7 @@ impl Lang {
             Lang::Go => vec![tree_sitter_go::HIGHLIGHTS_QUERY],
             Lang::Json => vec![tree_sitter_json::HIGHLIGHTS_QUERY],
             Lang::Toml => vec![tree_sitter_toml_ng::HIGHLIGHTS_QUERY],
-            Lang::Yaml => vec![tree_sitter_yaml::HIGHLIGHTS_QUERY],
+            Lang::Yaml => vec![include_str!("../queries/yaml.scm")],
             Lang::Markdown => vec![tree_sitter_md::HIGHLIGHT_QUERY_BLOCK],
             Lang::C => vec![tree_sitter_c::HIGHLIGHT_QUERY],
             Lang::Cpp => vec![
@@ -388,6 +388,18 @@ pub enum Hl {
 }
 
 impl Hl {
+    /// Of two that fit the same place, whether the first is the one that says less. Some
+    /// grammars name what is special first, others last: a method is a property too, and a
+    /// number in SQL any literal.
+    fn yields_to(self, other: Hl) -> bool {
+        match self {
+            Hl::String => other != Hl::String,
+            Hl::Property => other == Hl::Function,
+            Hl::Function => other == Hl::Keyword,
+            _ => false,
+        }
+    }
+
     /// Maps a capture name such as `function.method.builtin` to a highlight kind.
     pub fn from_capture(name: &str) -> Option<Hl> {
         const TABLE: &[(&str, Hl)] = &[
@@ -544,7 +556,8 @@ pub struct Span {
 
 /// Highlights `byte_range` of `rope` using `tree`. Spans are ordered so that painting them
 /// in order gives the right result: outer spans first, more specific inner spans later.
-/// For identical ranges only the first-matching pattern is kept (tree-sitter convention).
+/// For identical ranges only one is kept: the first pattern that fits, unless a later one says
+/// more about it ([`Hl::yields_to`]).
 pub fn highlight(
     rope: &Rope,
     tree: &Tree,
@@ -566,7 +579,13 @@ pub fn highlight(
     }
     // Outer (longer) first, then pattern order.
     raw.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-    raw.dedup_by(|b, a| a.0 == b.0 && a.1 == b.1);
+    raw.dedup_by(|b, a| {
+        let same = a.0 == b.0 && a.1 == b.1;
+        if same && a.3.yields_to(b.3) {
+            a.3 = b.3;
+        }
+        same
+    });
     raw.into_iter()
         .map(|(start, end, _, hl)| Span { start, end, hl })
         .collect()
@@ -777,6 +796,17 @@ impl Syntax {
         let mut spans = highlight(rope, tree, &self.config, byte_range.clone());
         for inj in &self.injections {
             spans.extend(highlight(rope, &inj.tree, &inj.config, byte_range.clone()));
+        }
+        if self.config.lang == Lang::Yaml {
+            let shown = rope.byte_slice(byte_range.clone()).to_string();
+            for r in crate::markup::filled_in(&shown) {
+                let (start, end) = (byte_range.start + r.start, byte_range.start + r.end);
+                let about = |s: &Span| s.hl == Hl::Comment && s.start <= start && s.end >= end;
+                if !spans.iter().any(about) {
+                    let hl = Hl::VariableBuiltin;
+                    spans.push(Span { start, end, hl });
+                }
+            }
         }
         if self.config.lang == Lang::Html {
             let shown = rope.byte_slice(byte_range.clone()).to_string();
@@ -1071,6 +1101,63 @@ mod tests {
         assert_eq!(&code[escape.0.clone()], "\\n");
         assert_eq!(runs.last().unwrap().0.end, code.len());
         assert!(color_code("no such language", code).is_empty());
+    }
+
+    #[test]
+    fn yaml_tells_keys_from_values() {
+        let text = "a-b: c d\n\"q\": 'r'\non: yes\n12: 34\nsince: 2026-12-31\nn: ~\n\
+                    {k: [v, true]}: &anchor !tag x\nm:\n  <<: *anchor\n  url: http://${HOST}/p\n\
+                    \x20 if: ${{ github.ref }} # not ${{ this }}\n  run: |\n    make all\n  esc: \"\\n\"\n";
+        let spans = highlight_text(std::path::Path::new("a.yaml"), text);
+        let of = |what: &str| {
+            let from = text.find(what).unwrap();
+            let over = |s: &&Span| s.start <= from && s.end >= from + what.len();
+            spans.iter().rfind(over).map(|s| s.hl)
+        };
+        for key in ["a-b", "\"q\"", "on", "12", "since", "url", "run"] {
+            assert_eq!(of(key), Some(Hl::Property), "{key}");
+        }
+        for value in ["c d", "'r'", "http://", "make all"] {
+            assert_eq!(of(value), Some(Hl::String), "{value}");
+        }
+        assert_eq!(of("yes"), Some(Hl::Constant));
+        assert_eq!(of("~"), Some(Hl::Constant));
+        assert_eq!(of("34"), Some(Hl::Number));
+        assert_eq!(of("2026-12-31"), Some(Hl::Number));
+        assert_eq!(of("&"), Some(Hl::Label));
+        assert_eq!(of("*"), Some(Hl::Label));
+        assert_eq!(of("!tag"), Some(Hl::Type));
+        assert_eq!(of("<<"), Some(Hl::Keyword));
+        assert_eq!(of("${HOST}"), Some(Hl::VariableBuiltin));
+        assert_eq!(of("${{ github.ref }}"), Some(Hl::VariableBuiltin));
+        assert_eq!(of("${{ this }}"), Some(Hl::Comment));
+        assert_eq!(of("\\n"), Some(Hl::Escape));
+    }
+
+    #[test]
+    fn what_says_more_wins() {
+        let of = |file: &str, text: &str, what: &str| {
+            let spans = highlight_text(std::path::Path::new(file), text);
+            let from = text.find(what).unwrap();
+            let at = |s: &&Span| s.start == from && s.end == from + what.len();
+            spans.iter().rfind(at).map(|s| s.hl)
+        };
+        let call = Some(Hl::Function);
+        assert_eq!(of("a.rs", "fn f() { a.push(1); }", "push"), call);
+        assert_eq!(of("a.js", "a.then(b);", "then"), call);
+        assert_eq!(of("a.ts", "a.then(b);", "then"), call);
+        assert_eq!(
+            of("a.go", "package a\nfunc f() { a.Print(b) }", "Print"),
+            call
+        );
+        assert_eq!(of("a.py", "a.then(b)", "then"), call);
+        assert_eq!(of("a.sql", "SELECT 12 FROM a;", "12"), Some(Hl::Number));
+        assert_eq!(
+            of("a.ex", "defmodule A do\nend", "defmodule"),
+            Some(Hl::Keyword)
+        );
+        let some = of("a.rs", "fn f() { Some(1); }", "Some");
+        assert_eq!(some, Some(Hl::Constructor));
     }
 
     #[test]

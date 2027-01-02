@@ -158,8 +158,12 @@ fn the_two_versions_meet_only_in_what_is_shared() {
             "{name} is shared, and needs {outside:?}"
         );
     }
-    let desktop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/Cargo.toml");
-    let desktop = hefest_deps(&std::fs::read_to_string(desktop).unwrap());
-    let outside: Vec<_> = desktop.difference(&shared).collect();
-    assert!(outside.is_empty(), "the desktop version needs {outside:?}");
+    let desktop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop");
+    for part in ["Cargo.toml", "web/Cargo.toml"] {
+        let mut needs = hefest_deps(&std::fs::read_to_string(desktop.join(part)).unwrap());
+        // The app's own.
+        needs.remove("hefest-web");
+        let outside: Vec<_> = needs.difference(&shared).collect();
+        assert!(outside.is_empty(), "desktop/{part} needs {outside:?}");
+    }
 }

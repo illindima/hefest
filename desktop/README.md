@@ -75,7 +75,7 @@ Building it, its icons and its tests: [DEVELOPING.md](../docs/DEVELOPING.md#the-
   "Open … here, with this one" in its card's menu.
 - **Worktrees** (`⌥⌘W`): the side panel lists them, with the files, conflicts and agents of the
   one you open. The four squares above the list show all of them as cards.
-- **Previews:** pictures and PDF open as what they are, Markdown and SVG with `⇧⌘V`.
+- **Previews:** pictures and PDF open as what they are, Markdown, HTML and SVG with `⇧⌘V`.
 - **Panes:** files, diffs, history, shells and agents are tabs. Drag one to a pane's edge to
   split it, or a whole pane by the dots before its tabs. Drag the edges between panes to size them;
   a double click evens them out. The line is under the tab you are typing in.

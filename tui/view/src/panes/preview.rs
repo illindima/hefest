@@ -125,7 +125,7 @@ impl PreviewPane {
     }
 
     fn rows(&self) -> usize {
-        if self.kind == Some(Preview::Markdown) {
+        if self.is_text() {
             return self.laid.rows.len();
         }
         self.page_top(self.pages.len()).saturating_sub(1)
@@ -260,7 +260,7 @@ impl PreviewPane {
     }
 
     fn is_text(&self) -> bool {
-        self.kind == Some(Preview::Markdown)
+        matches!(self.kind, Some(Preview::Markdown | Preview::Html))
     }
 
     fn scroll(&mut self, down: isize, right: isize) {
@@ -307,7 +307,10 @@ impl PreviewPane {
         if self.kind.is_some_and(Preview::is_text) {
             keys.push("e edit");
         }
-        keys.push("o open outside");
+        keys.push(match self.kind {
+            Some(Preview::Html) => "o open in the browser",
+            _ => "o open outside",
+        });
         let gap = if what.is_empty() { " " } else { "  " };
         format!("{what}{gap}{}", keys.join(" · "))
     }

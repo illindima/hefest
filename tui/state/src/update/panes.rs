@@ -187,7 +187,7 @@ pub(super) fn toggle_preview(state: &mut AppState, fx: &mut Vec<Effect>) {
             fx.push(Effect::OpenInPane { pane, path, line });
         }
         _ => state.set_status(
-            "Only Markdown and SVG files have a text and a preview",
+            "Only Markdown, HTML and SVG files have a text and a preview",
             StatusLevel::Info,
         ),
     }

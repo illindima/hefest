@@ -522,6 +522,12 @@ Open: a full look at a repository as large as Linux still takes most of a second
   by itself once it is there. "Don't ask again" is kept
 - [x] The explorer shows or hides hidden files and folders, and what git ignores
 
+## 0.20.0: pages as they look (2027-01-02) ✅
+- [x] HTML has a preview: in the app as in a browser, following what you type; in the terminal as text. A
+  folder that is not trusted runs no scripts
+- [x] YAML is coloured by what things are: keys, text, numbers, dates, references, and `${{ … }}` in it
+- [x] In many languages a call, a keyword or a number is no longer coloured as something more general
+
 ## M8: Polish
 - [x] LSP client: diagnostics, go-to-definition, hover; in C#, definitions in .NET itself and in
   packages open as source

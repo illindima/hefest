@@ -98,7 +98,7 @@ commands! {
     "tab.goto_9", "Tab: go to 9" => Action::GotoTab(8);
 
     "file.find", "Go to file…" => Action::OpenFinder;
-    "file.preview", "File: preview Markdown, SVG (or back to the text)" => Action::TogglePreview;
+    "file.preview", "File: preview Markdown, HTML, SVG (or back to the text)" => Action::TogglePreview;
     "file.new", "New file or folder…" =>
         Action::OpenPrompt { kind: PromptKind::NewFile, text: String::new() };
     "filetree.toggle", "File tree: open / focus / close" => Action::ToggleFileTree;

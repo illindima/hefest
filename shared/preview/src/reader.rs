@@ -58,6 +58,19 @@ impl Reader {
     /// Reads a file with `hefest`, a program that calls [`main`] when started as
     /// `hefest look <kind>`. Takes a while, like [`Reader::paint`].
     pub fn open(hefest: &Path, kind: Preview, bytes: &[u8]) -> Result<(Self, About), String> {
+        let (reader, about) = Self::start(hefest, kind, bytes)?;
+        let about = serde_json::from_slice(&about).map_err(|e| e.to_string())?;
+        Ok((reader, about))
+    }
+
+    /// A web page as Markdown: what it says, without how it looks. Takes a while.
+    pub fn text(hefest: &Path, page: &[u8]) -> Result<String, String> {
+        let (_, text) = Self::start(hefest, Preview::Html, page)?;
+        String::from_utf8(text).map_err(|e| e.to_string())
+    }
+
+    /// The process, with the first thing it says.
+    fn start(hefest: &Path, kind: Preview, bytes: &[u8]) -> Result<(Self, Vec<u8>), String> {
         if bytes.len() as u64 > MOST_BYTES {
             return Err("it is too large to show".into());
         }
@@ -84,7 +97,6 @@ impl Reader {
         });
         let about = sent.and_then(|()| answer(&mut reader.output));
         let about = about.map_err(|e| reader.ended(&e))??;
-        let about = serde_json::from_slice(&about).map_err(|e| e.to_string())?;
         Ok((reader, about))
     }
 
@@ -212,6 +224,15 @@ pub fn main(kind: &str) {
     }
 }
 
+fn in_markdown(page: &[u8]) -> Result<String, String> {
+    const SILENT: [&str; 8] = [
+        "head", "script", "style", "noscript", "template", "svg", "canvas", "iframe",
+    ];
+    let reads = htmd::HtmlToMarkdown::builder().skip_tags(SILENT.to_vec());
+    let text = reads.build().convert(String::from_utf8_lossy(page));
+    text.map_err(|e| e.to_string())
+}
+
 fn serve(kind: Preview, from: &mut impl Read, to: impl Write) -> io::Result<()> {
     let mut to = BufWriter::new(to);
     let mut say = |good: bool, parts: &[&[u8]]| {
@@ -224,6 +245,12 @@ fn serve(kind: Preview, from: &mut impl Read, to: impl Write) -> io::Result<()> 
     let bytes = block(from, MOST_BYTES)?;
     let clock = Clock::start();
     clock.busy(true);
+    if kind == Preview::Html {
+        return match in_markdown(&bytes) {
+            Ok(text) => say(true, &[text.as_bytes()]),
+            Err(e) => say(false, &[e.as_bytes()]),
+        };
+    }
     let open = match Open::read(kind, bytes) {
         Ok(open) => open,
         Err(e) => return say(false, &[e.as_bytes()]),
@@ -392,6 +419,16 @@ mod tests {
         let blue = (190 * 400 + 10) * 4;
         assert_eq!(p.rgba[blue..blue + 4], [0, 0, 255, 255]);
         assert!(said[2].is_err());
+    }
+
+    #[test]
+    fn a_web_page_is_read_as_text() {
+        let page = b"<!doctype html><title>t</title><style>p{}</style><script>let a</script>\
+            <h1>Shop</h1><p>Open <b>now</b>, <a href='a.html'>see</a></p><ul><li>one</ul>";
+        let said = look(Preview::Html, page, &[]);
+        let text = String::from_utf8(said[0].clone().unwrap()).unwrap();
+        let text = text.replace("*   one", "* one");
+        assert_eq!(text, "# Shop\n\nOpen **now**, [see](a.html)\n\n* one");
     }
 
     #[test]

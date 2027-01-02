@@ -1,0 +1,16 @@
+[package]
+name = "hefest-web"
+version = "0.0.0"
+description = "A web page in a pane of the app, drawn by the browser that macOS and Windows have built in"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+[dependencies]
+gpui = "0.3.0"
+hefest-preview = { path = "../../shared/preview" }
+wry = { version = "0.58", default-features = false }
+
+[lints.rust]
+# The app itself forbids it. Here is the one call it needs.
+unsafe_code = "deny"

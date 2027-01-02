@@ -54,12 +54,13 @@ in `tui/view`. The program `hefest` is in `tui/app`.
 | `hefest-update` | adapter | sys | new releases of the terminal program and of the app with its own window: finds, checks and installs them; uninstalling |
 | `hefest-agents` | adapter | core, git, sys, term | agents: the command that starts one, what it reports, those that run without a window, past conversations, names |
 | `hefest-tracker` | adapter | core, sys | tickets: a project's own as files, and those of Jira, Azure DevOps, GitHub, GitLab and Linear |
-| `hefest-preview` | adapter | core, sys | Markdown laid out; pictures, SVG and PDF read and painted in a process of their own |
+| `hefest-preview` | adapter | core, sys | Markdown laid out; pictures, SVG and PDF read and painted in a process of their own; what a web page may load |
 | `hefest-tui-state` | tui | core | the state of the terminal version and its reducer, commands, keymap, prompts |
 | `hefest-tui-store` | tui | — | SQLite: each folder's last layout |
 | `hefest-tui-view` | tui | core, editor, diff, term, preview, state | ratatui rendering, the `Pane` trait and every pane, themes |
 | `hefest` | tui | all of these | CLI, event loop, effect executor, background services |
-| `hefest-app` | desktop | all of `shared/` | the app for macOS and Windows |
+| `hefest-web` | desktop | preview | a web page in a pane of the app, drawn by the system's own browser; the only crate with `unsafe` code, one call |
+| `hefest-app` | desktop | all of `shared/`, web | the app for macOS and Windows |
 
 Two rules keep it honest:
 
@@ -109,7 +110,7 @@ plugin/           what is known about languages and tools: `plugin.yaml` (docs/P
 | `hefest-lsp` | `client` (`Client`: reader and writer threads, the `initialize` handshake, document notifications, answers to server requests), `transport` (framing), `position` (UTF-8 / UTF-16 columns to chars), `uri`, `servers` (`plan`: which servers and tools a file has, by what the plugins say, the project's own first), `edits` (applying text edits), `needs` (whether a project is set up, and which problems are false until it is), `missing` (servers that are not there, the command that gets each, and when it has arrived), `make` (build settings from Xcode, CMake and Meson, kept in `<state>/made`), `suggest` (suggestions and their documentation), `answers` (problems, places and rewrites in Hefest's own terms), `fake` (an in-process server for tests) |
 | `hefest-agents` | `start` (the command and its environment), `hooks` (`hefest hook`), `follow` (events → status), `live` (keepers: agents without a window), `host` (starts one or finds it running), `ask` (questions and answers), `checks` (tests before done), `kiro` (its hook file), `together` (several agents in one folder: who changed what, who is changing it now), `control` (what an agent may do with the window), `voice` (the voice modes the programs have themselves: which keys, and what their screens say), `chat` (a conversation made of Claude Code's dictation: what comes next, and an answer as one would say it), `watch`, `history`, `names` |
 | `hefest-tracker` | `lib` (the trait `Tracker`: list, open, create, set, say), one module for each service, `own` (files), `http` (requests through curl), `html` (HTML to Markdown), `tokens`, `desk` (which sources there are; connecting one) |
-| `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown` |
+| `hefest-preview` | `reader` (the separate process and what is said to it), `picture`, `paint` (SVG, PDF), `markdown`, `site` (what a previewed web page gets: its folder without hidden files, and what it may do) |
 | `hefest-plugins` | `lib` (`fetch`, `install`, `remove`, `load`; each plugin is a folder in `<data>/plugins`) |
 | `hefest-update` | `lib` (the newest release, asked at every start, once a day while the app stays open, and kept in `<state>/update.json`; downloads through curl and tar, SHA-256 checked), `app` (`Hefest.app`: where it is, installing, opening), `server` (releases from an own server: signatures, the licence), `report` (a problem report: what it holds, cleaning, sending, what is left after a crash), `uninstall` (what there is of Hefest here, taking it away, and the helper that does the rest once the app has ended) |
 
@@ -194,6 +195,11 @@ code/            language servers, what is missing and how to install it, sugges
 brain.rs         the notes of the project and the global ones
 app/             new versions, reporting a problem, keeping the computer awake, uninstalling
 ```
+
+`web/`, beside `src/`, is the crate `hefest-web`. On macOS GPUI draws over the page, as over anything else. On
+Windows the page is a window over what GPUI draws: after every frame it is put where it was drawn, and
+hidden while a menu or a box is open. A build with `--features drive` does the same on a Mac with
+`HEFEST_WEB_OVER=1`.
 
 `base` uses only itself and `views` only `base`; a test in `main.rs` checks that. The other folders are
 about one `Workspace`, and each adds its part to it. The tests of the whole window are in

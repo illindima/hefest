@@ -31,7 +31,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             (&["nav.definition"], "Go to definition; also ctrl+click"),
             (
                 &["file.preview"],
-                "Preview Markdown or SVG, or back to its text",
+                "Preview Markdown, HTML or SVG, or back to its text",
             ),
             (&["nav.back"], "Back to where you jumped from"),
             (

@@ -293,7 +293,7 @@ pub fn beside(from: &Path, root: &Path, target: &str) -> Option<(PathBuf, String
 }
 
 /// `%20` and the like.
-fn decoded(text: &str) -> Option<String> {
+pub(crate) fn decoded(text: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let [first, after @ ..] = rest {

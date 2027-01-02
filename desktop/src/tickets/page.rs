@@ -61,7 +61,7 @@ impl TicketView {
             cx.subscribe(&text, |_, _, e, cx| match e {
                 PreviewEvent::Web(url) => cx.emit(TicketEvent::Web(url.clone())),
                 PreviewEvent::Open(path, _) => cx.emit(TicketEvent::Open(path.clone())),
-                PreviewEvent::Text => {}
+                PreviewEvent::Text | PreviewEvent::Trust | PreviewEvent::Focused => {}
             }),
             cx.subscribe_in(&title, window, |this, _, e, window, cx| match e {
                 InputEvent::Enter => window.focus(&this.body.focus_handle(cx), cx),

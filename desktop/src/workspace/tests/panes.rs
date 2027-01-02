@@ -594,3 +594,45 @@ fn the_terminal_is_arranged_with_the_rest(cx: &mut TestAppContext) {
         assert!(!w.dock_shown() && w.groups[&DOCK].items.len() == 1);
     });
 }
+
+#[gpui::test]
+fn a_page_runs_scripts_only_in_a_trusted_folder(cx: &mut TestAppContext) {
+    let (view, file) = edited("page", cx);
+    let cx = &mut window(cx);
+    let dir = file.parent().unwrap().to_path_buf();
+    std::fs::write(dir.join("a.html"), "<p>saved</p>").unwrap();
+    view.update_in(cx, |w, window, cx| {
+        w.be_in(&dir);
+        w.open_file(&dir.join("a.html"), window, cx);
+    });
+    cx.run_until_parked();
+    // It opens as text, and shows itself beside it.
+    view.update_in(cx, |w, window, cx| {
+        assert!(w.editor().is_some());
+        w.toggle_preview(window, cx);
+    });
+    cx.run_until_parked();
+    let page = view.read_with(cx, |w, cx| {
+        let shown = w.previews().next().cloned().unwrap();
+        assert_eq!(shown.read(cx).path(), dir.join("a.html"));
+        shown
+    });
+    let free =
+        |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.web.as_ref().unwrap().is_free());
+    assert!(!free(cx));
+    page.update(cx, |p, cx| p.load(Some("<p>typed</p>".into()), cx));
+    page.update(cx, |_, cx| {
+        cx.emit(crate::views::preview::PreviewEvent::Trust)
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Trust");
+    cx.run_until_parked();
+    assert!(free(cx), "it may now, without being opened again");
+    let text = page.read_with(cx, |p, _| p.web.as_ref().unwrap().written());
+    assert_eq!(text.as_deref(), Some("<p>typed</p>"));
+    // And back to its text.
+    view.update_in(cx, |w, window, cx| {
+        w.toggle_preview(window, cx);
+        assert!(w.editor().is_some());
+    });
+}

@@ -1,6 +1,6 @@
 [package]
 name = "hefest-preview"
-description = "Pictures, vector graphics, PDF and Markdown, read safely and ready to draw"
+description = "Pictures, vector graphics, PDF, Markdown and web pages, read safely and ready to draw"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ repository.workspace = true
 hefest-core.workspace = true
 hefest-sys.workspace = true
 hayro.workspace = true
+htmd.workspace = true
 image.workspace = true
 pulldown-cmark.workspace = true
 resvg.workspace = true

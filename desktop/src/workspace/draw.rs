@@ -107,6 +107,10 @@ impl Workspace {
         Some(deferred(place.child(list)).with_priority(2))
     }
 
+    pub fn toasts_shown(&self) -> bool {
+        self.toasts.iter().any(|t| !t.brief())
+    }
+
     fn draw_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         // Below a search in the file, not over it.
@@ -344,7 +348,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fit(window.viewport_size());
         let t = self.theme;
-        let this = cx.entity();
+        let (this, after) = (cx.entity(), cx.entity());
         macro_rules! on {
             ($d:expr, $($action:ident => |$this:ident, $w:ident, $c:ident| $body:expr;)*) => {
                 $d$(.on_action(cx.listener(|$this: &mut Self, _: &$action, $w, $c| {
@@ -574,12 +578,14 @@ impl Render for Workspace {
             // Before anything under the pointer scrolls.
             gpui::canvas(
                 |_, _, _| {},
-                move |_, (), window, _| {
+                move |_, (), window, cx| {
                     window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, window, cx| {
                         if phase == gpui::DispatchPhase::Capture {
                             this.update(cx, |w, cx| w.wheel_zoom(e, window, cx));
                         }
                     });
+                    // Everything was drawn: this is the last.
+                    after.read(cx).settle_previews(cx);
                 },
             )
             .absolute()

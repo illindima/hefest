@@ -286,6 +286,15 @@ pub fn steering(text: &str) -> Vec<Range<usize>> {
     word.map(|m| m.range()).collect()
 }
 
+/// What is filled in later in a file of settings: `${{ … }}` of GitHub, `{{ … }}` of Helm and
+/// Ansible, `${NAME}` of Compose.
+pub fn filled_in(text: &str) -> Vec<Range<usize>> {
+    static PARTS: OnceLock<Option<Regex>> = OnceLock::new();
+    let parts = PARTS.get_or_init(|| Regex::new(r"\$?\{\{[^\n]*?\}\}|\$\{[^{}\n]+\}").ok());
+    let found = parts.iter().flat_map(|p| p.find_iter(text));
+    found.map(|m| m.range()).collect()
+}
+
 fn opens_tag(b: &[u8], i: usize) -> bool {
     let name = if b.get(i) == Some(&b'/') { i + 1 } else { i };
     b.get(name).is_some_and(u8::is_ascii_alphabetic)

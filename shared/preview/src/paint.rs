@@ -50,7 +50,7 @@ impl Open {
                 }
                 Ok(Open::Pdf(pdf))
             }
-            Preview::Markdown => Err("Markdown is not painted".into()),
+            Preview::Markdown | Preview::Html => Err("text is not painted".into()),
         }
     }
 

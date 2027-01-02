@@ -30,3 +30,15 @@ fn a_drawing_is_painted_by_another_process_and_a_broken_one_has_a_reason() {
     let nobody = Reader::open(Path::new("/no/such/hefest"), Preview::Pdf, b"");
     assert!(nobody.err().unwrap().contains("cannot start"));
 }
+
+#[test]
+fn a_web_page_is_read_by_another_process_too() {
+    let hefest = Path::new(HEFEST);
+    let text = Reader::text(hefest, b"<h1>Shop</h1><p>Open <b>now</b>").unwrap();
+    assert_eq!(text, "# Shop\n\nOpen **now**");
+    // Nested without end: it costs that process at most.
+    let deep = "<div>".repeat(4_000);
+    if let Err(e) = Reader::text(hefest, deep.as_bytes()) {
+        assert!(!e.is_empty());
+    }
+}

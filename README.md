@@ -113,7 +113,7 @@ one: the task is put into its prompt, for you to read before you send it.
 - **Talking instead of typing:** dictate a prompt, or have a spoken conversation with Claude Code.
   [More](docs/GUIDE.md#talking-to-them)
 - **A computer that stays awake** while an agent works. [More](docs/GUIDE.md#staying-awake)
-- **Previews** of Markdown, pictures, SVG and PDF, and thirteen **themes**, light and dark.
+- **Previews** of Markdown, HTML, pictures, SVG and PDF, and thirteen **themes**, light and dark.
 
 ## In your terminal
 

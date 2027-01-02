@@ -11,7 +11,7 @@ use crate::panes::Item;
 use crate::views::preview::*;
 use crate::workspace::Workspace;
 impl Workspace {
-    fn previews(&self) -> impl Iterator<Item = &Entity<PreviewView>> {
+    pub fn previews(&self) -> impl Iterator<Item = &Entity<PreviewView>> {
         self.items().filter_map(|i| match i {
             Item::Preview(p) => Some(p),
             _ => None,
@@ -30,6 +30,7 @@ impl Workspace {
         let root = self.index.places().of(path).map(|p| p.path.clone());
         let root = root.filter(|_| self.root.is_some());
         let (root, theme) = (root.unwrap_or(folder), self.theme);
+        let trust = self.trust_in(&root);
         let view = cx.new(|cx| PreviewView::new(path.to_path_buf(), kind, root, theme, cx));
         let events = cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
             PreviewEvent::Text => this.edit_text_of(view, window, cx),
@@ -37,12 +38,56 @@ impl Workspace {
             PreviewEvent::Open(path, heading) => {
                 this.follow_link(view, path, heading, window, cx);
             }
+            PreviewEvent::Trust => {
+                let root = view.read(cx).root().to_path_buf();
+                this.ask_trust(root, window, cx);
+            }
+            // The click went to the page, and not to the pane it is in.
+            PreviewEvent::Focused => {
+                let pane = this.pane_of(&Item::Preview(view.clone()));
+                if let Some(pane) = pane.filter(|p| *p != this.focused) {
+                    this.set_focused(pane);
+                    this.seen(cx);
+                    cx.notify();
+                }
+            }
         });
         self.subscriptions.push(events);
         self.add(Item::Preview(view.clone()), pane, window, cx);
         let text = self.text_of(path, cx);
-        view.update(cx, |v, cx| v.load(text, cx));
+        view.update(cx, |v, cx| {
+            v.open_web(trust.0, trust.1, cx);
+            v.load(text, cx);
+        });
         Some(view)
+    }
+
+    /// Whether pages of this folder may do what they like, and whether one can be asked about it.
+    fn trust_in(&self, root: &Path) -> (bool, bool) {
+        let known = self.folders().iter().any(|f| f == root);
+        (self.trusts.yes(root), known)
+    }
+
+    /// A folder is trusted, or is not any more.
+    pub fn preview_trust(&self, cx: &mut Context<Self>) {
+        for p in self.previews().cloned().collect::<Vec<_>>() {
+            let trust = self.trust_in(p.read(cx).root());
+            p.update(cx, |p, cx| p.open_web(trust.0, trust.1, cx));
+        }
+    }
+
+    /// Where a page lies over what the app draws (on Windows), it makes way for what would be
+    /// under it. After every frame.
+    pub fn settle_previews(&self, cx: &App) {
+        let over =
+            self.toasts_shown() || !self.lsp.offers.is_empty() || self.search.popup.is_some();
+        let asks = self.picker.is_some() || self.menu.is_some() || self.comment.is_some();
+        let asks = asks || self.help || self.reporting.is_some() || self.peek.is_some();
+        let moves = self.arranging.is_some() || self.dragging.is_some() || cx.has_active_drag();
+        let covered = self.behind || over || asks || moves;
+        for p in self.previews() {
+            p.read(cx).settle(covered);
+        }
     }
 
     /// The preview that has the focus.
@@ -98,7 +143,7 @@ impl Workspace {
                 let (path, line) = (e.read(cx).path().cloned(), e.read(cx).place().0);
                 let path = path.filter(|p| Preview::of(p).is_some());
                 let Some(path) = path else {
-                    return self.say("Only Markdown and SVG have a preview".into(), cx);
+                    return self.say("Only Markdown, HTML and SVG have a preview".into(), cx);
                 };
                 if let Some(open) = self.preview_of(&path, cx) {
                     self.show(&open, window, cx);

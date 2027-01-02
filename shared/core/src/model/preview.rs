@@ -10,6 +10,8 @@ pub enum Preview {
     /// SVG.
     Vector,
     Pdf,
+    /// A web page.
+    Html,
 }
 
 impl Preview {
@@ -22,18 +24,19 @@ impl Preview {
             | "tif" | "tiff" => Preview::Picture,
             "svg" | "svgz" => Preview::Vector,
             "pdf" => Preview::Pdf,
+            "html" | "htm" | "xhtml" => Preview::Html,
             _ => return None,
         })
     }
 
-    /// Whether opening the file shows this first. Markdown is opened to be written.
+    /// Whether opening the file shows this first. Markdown and pages are opened to be written.
     pub fn comes_first(self) -> bool {
-        self != Preview::Markdown
+        !matches!(self, Preview::Markdown | Preview::Html)
     }
 
     /// Whether the file is text too, which can be edited.
     pub fn is_text(self) -> bool {
-        matches!(self, Preview::Markdown | Preview::Vector)
+        matches!(self, Preview::Markdown | Preview::Vector | Preview::Html)
     }
 
     pub fn name(self) -> &'static str {
@@ -42,6 +45,7 @@ impl Preview {
             Preview::Picture => "picture",
             Preview::Vector => "vector",
             Preview::Pdf => "pdf",
+            Preview::Html => "html",
         }
     }
 
@@ -51,6 +55,7 @@ impl Preview {
             Preview::Picture,
             Preview::Vector,
             Preview::Pdf,
+            Preview::Html,
         ];
         all.into_iter().find(|p| p.name() == name)
     }

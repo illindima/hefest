@@ -1,10 +1,11 @@
 # Hefest.app and Hefest.exe: a native window for Hefest on macOS and Windows, drawn with GPUI. Its version is the release's.
 # Its own workspace, so the main build never compiles GPUI.
 [workspace]
+members = ["web"]
 
 [package]
 name = "hefest-app"
-version = "0.19.0"
+version = "0.20.0"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
@@ -28,6 +29,7 @@ hefest-sys = { path = "../shared/sys" }
 hefest-term = { path = "../shared/term" }
 hefest-tracker = { path = "../shared/tracker" }
 hefest-update = { path = "../shared/update" }
+hefest-web = { path = "web" }
 anyhow = "1"
 dunce = "1"
 futures = "0.3"

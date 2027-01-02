@@ -95,6 +95,7 @@ impl Workspace {
         }
         let kept = self.trusts.say(root, yes);
         self.restart_lsp(cx);
+        self.preview_trust(cx);
         self.find_repo_of(root, cx);
         match kept {
             Err(e) => self.warn(format!("Only until this window closes: {e}"), cx),

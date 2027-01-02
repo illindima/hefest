@@ -158,7 +158,7 @@ A few rules, so keys can be guessed instead of memorized:
 | `ctrl+]` `a` / `c` / `o` / `s` | New Claude Code / Copilot CLI / agents overview / send the selection |
 | `ctrl+]` `y` / `N` / `A` | What the agent in front asks for: allow once / say no / ask in its own terminal |
 | `ctrl+]` `i` / `r` / `d` | Next agent that needs you / past conversations / leave an agent running and close its pane |
-| `ctrl+]` `v` | Preview Markdown or SVG, or go back to the text |
+| `ctrl+]` `v` | Preview Markdown, HTML or SVG, or go back to the text |
 | `ctrl+]` `t` `g` `w` `u` `e` `b` `f` `p` `?` | Terminal, git, worktrees, tasks, files, brain, open file, palette, all shortcuts |
 | `ctrl+]` `n` / `tab` / `shift+tab` | New tab / next / previous tab (`ctrl+pageup/pagedown` too) |
 | `ctrl+]` `<` `>` `+` `_` | Resize: narrower, wider, taller, shorter |
@@ -382,8 +382,8 @@ tabs are used. The others come along each time you open it, until you take one o
 
 ## Previews
 
-Markdown, pictures (PNG, JPEG, GIF, WebP, BMP, ICO, TIFF), SVG and PDF show as what they are. Pictures and
-PDF open that way; for Markdown and SVG, `ctrl+] v` (`⇧⌘V` in the app) switches between text and
+Markdown, HTML, pictures (PNG, JPEG, GIF, WebP, BMP, ICO, TIFF), SVG and PDF show as what they are. Pictures and
+PDF open that way; for Markdown, HTML and SVG, `ctrl+] v` (`⇧⌘V` in the app) switches between text and
 preview, which follows what you type.
 
 `+` and `-` zoom, `0` fits it again. The app draws at full resolution. The terminal version draws with
@@ -391,7 +391,20 @@ half blocks, two dots to a character, which is enough to recognize a picture but
 PDF's text, and it shows pictures in Markdown as links.
 
 Pictures, SVG and PDF are read by a separate process, so a broken or hostile file cannot
-take Hefest down. Nothing is ever fetched from the internet for a preview.
+take Hefest down. Nothing is ever fetched from the internet for them.
+
+**Web pages** look as they do in a browser, in the app: it uses the one macOS (WebKit) and Windows
+(WebView2) have built in. Styles, pictures and scripts come from the page's own folder, and the page
+is loaded again when you save one of them. Links to other pages of the folder open in the preview,
+links to the web in your browser. The terminal version shows what the page says as text, and `o`
+opens it in the browser.
+
+- In a folder you have not [trusted](#trusting-a-folder), a page runs no scripts and gets nothing from the web. The
+  bar above it says so, with a button to trust the folder.
+- No page gets files from outside the folder, files whose names begin with a dot (`.env`), the
+  camera or the microphone, and none can save a file. What it stores is gone when you close it.
+- A page that needs a server of its own (a React or Angular project, say) is shown as its HTML file alone. Start
+  the project as usual and look at it in your browser.
 
 ## Running and testing
 

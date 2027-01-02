@@ -210,7 +210,7 @@ pub fn all() -> Vec<Command> {
             "The test at the cursor, its class, a project, or everything.";
         "command" "Project: Build" BuildProject
             "Builds the solution, or a project if there is none.";
-        "eye" "View: Preview Markdown or SVG, or go back to its text" TogglePreview
+        "eye" "View: Preview Markdown, HTML or SVG, or go back to its text" TogglePreview
             "Shows the file as readers see it, beside the text, and follows what you type.";
         "split" "Pane: Split right" SplitRight
             "The same file again on the right. Dragging a tab to an edge moves it there.";

@@ -492,6 +492,7 @@ impl Workspace {
         self.landing = None;
         self.dragging = None;
         self.moving = false;
+        self.settle_previews(cx);
         cx.notify();
         Looks {
             desktop: self.config.desktop.clone(),

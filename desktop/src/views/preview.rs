@@ -1,4 +1,5 @@
-//! Files shown as what they are, in a tab: pictures, SVG, PDF and Markdown.
+//! Files shown as what they are, in a tab: pictures, SVG, PDF, Markdown and web pages (those
+//! in `views::web`).
 //!
 //! What it takes to read them is in `hefest-preview`, which does it in a process of its own.
 
@@ -22,6 +23,7 @@ use crate::base::ui::{button, tip, tool_button};
 use crate::base::wheel::Turns;
 use crate::views::editor::zoom_action;
 use crate::views::markdown::{self as page, Doc};
+use crate::views::web::Web;
 
 /// Around a picture, and between the pages of a PDF.
 const MARGIN: f32 = 16.;
@@ -47,6 +49,10 @@ pub enum PreviewEvent {
     Open(PathBuf, String),
     /// A link to the web was.
     Web(String),
+    /// The page may run its scripts, if the folder is trusted.
+    Trust,
+    /// The page has the keys.
+    Focused,
 }
 
 struct Painted {
@@ -87,7 +93,7 @@ pub struct PreviewView {
     painting: bool,
     old: Vec<Arc<RenderImage>>,
     /// None: as fits.
-    zoom: Option<f32>,
+    pub zoom: Option<f32>,
     turns: Turns,
     pane: Size<Pixels>,
     dragged: Option<Point<Pixels>>,
@@ -99,7 +105,8 @@ pub struct PreviewView {
     go: Option<Go>,
     list: ListState,
     scroll: ScrollHandle,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
+    pub web: Option<Web>,
     pub theme: Theme,
 }
 
@@ -112,8 +119,8 @@ pub enum Go {
 impl EventEmitter<PreviewEvent> for PreviewView {}
 
 impl Focusable for PreviewView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.web_focus(cx).unwrap_or_else(|| self.focus.clone())
     }
 }
 
@@ -190,6 +197,7 @@ impl PreviewView {
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
+            web: None,
             theme,
         }
     }
@@ -203,6 +211,15 @@ impl PreviewView {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn fail(&mut self, why: String, cx: &mut Context<Self>) {
+        self.error = Some(why.into());
+        cx.notify();
     }
 
     /// Where a link leads, if that is in this folder.
@@ -249,6 +266,9 @@ impl PreviewView {
     /// Shows what is in the file, or `text`, which is not saved yet. A file that did not change
     /// stays as it is.
     pub fn load(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        if self.kind == Preview::Html {
+            return self.load_web(text, cx);
+        }
         if self.reading && text.is_some() {
             // Typing is faster than reading: only the latest counts.
             self.next = text;
@@ -327,6 +347,9 @@ impl PreviewView {
 
     /// The file changed on disk. The pictures a text shows may have too.
     pub fn changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.kind == Preview::Html {
+            return self.web_changed(path, cx);
+        }
         if path == self.path {
             return self.load(None, cx);
         }
@@ -543,6 +566,11 @@ impl PreviewView {
     fn zoom_to(&mut self, zoom: Option<f32>, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let before = self.scale();
         self.zoom = zoom.map(|z| z.clamp(*ZOOM.start(), *ZOOM.end()));
+        if self.kind == Preview::Html {
+            self.zoom = self.zoom.map(|z| z.clamp(0.25, 5.));
+            self.zoom_web();
+            return cx.notify();
+        }
         let by = self.scale() / before.max(1e-3);
         self.lay_out(by);
         let area = self.scroll.bounds();
@@ -658,6 +686,7 @@ impl PreviewView {
 
     fn draw_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.kind {
+            Preview::Html => self.draw_web(window, cx),
             Preview::Markdown => list(
                 self.list.clone(),
                 cx.processor(|this, i, _, cx| page::draw(this, i, cx)),
@@ -750,10 +779,21 @@ impl PreviewView {
         if self.kind == Preview::Markdown {
             let name = self.path.strip_prefix(&self.root).unwrap_or(&self.path);
             said.push(name.display().to_string());
+        } else if self.kind == Preview::Html {
+            said.push(self.web_says());
         } else if self.bytes > 0 {
             said.push(size(self.bytes));
         }
-        let zooms = self.kind != Preview::Markdown && !self.about.pages.is_empty();
+        let html = self.kind == Preview::Html;
+        let zooms = html || self.kind != Preview::Markdown && !self.about.pages.is_empty();
+        let (whole, outside) = match html {
+            true => ("Its own size", "Open in the browser"),
+            false => (
+                "Fit into the pane, or show it at its size",
+                "Open in its usual program",
+            ),
+        };
+        let outside_icon = if html { "globe" } else { "zoom" };
         let zoom = format!("{}%", (self.scale() * 100.).round());
         let path = self.path.clone();
         div()
@@ -768,6 +808,7 @@ impl PreviewView {
             .text_size(px(t.size.small))
             .text_color(t.dim)
             .child(div().flex_1().min_w_0().truncate().child(said.join(", ")))
+            .children(self.web_buttons(cx))
             .when(zooms, |d| {
                 d.child(
                     tool_button("smaller", "minus", t)
@@ -785,7 +826,7 @@ impl PreviewView {
                         .rounded(px(5.))
                         .hover(|d| d.bg(t.hover))
                         .child(zoom)
-                        .tooltip(tip("Fit into the pane, or show it at its size", "⌘0", t))
+                        .tooltip(tip(whole, "⌘0", t))
                         .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
                 )
                 .child(
@@ -803,8 +844,8 @@ impl PreviewView {
                 )
             })
             .child(
-                tool_button("outside", "zoom", t)
-                    .tooltip(tip("Open in its usual program", "", t))
+                tool_button("outside", outside_icon, t)
+                    .tooltip(tip(outside, "", t))
                     .on_click(move |_, _, cx| cx.open_with_system(&path)),
             )
     }
@@ -812,8 +853,8 @@ impl PreviewView {
     /// Fits it into the pane, or shows it at its own size if it does.
     fn reset(&mut self, cx: &mut Context<Self>) {
         let to = match self.zoom {
-            None => Some(1.),
-            Some(_) => None,
+            None if self.kind != Preview::Html => Some(1.),
+            _ => None,
         };
         self.zoom_to(to, None, cx);
     }
@@ -834,7 +875,8 @@ impl Render for PreviewView {
             cx.drop_image(image, Some(window));
         }
         self.wanted.clear();
-        let there = !self.about.pages.is_empty() || !self.doc.blocks.is_empty();
+        let there =
+            self.web.is_some() || !self.about.pages.is_empty() || !self.doc.blocks.is_empty();
         let body = match &self.error {
             Some(e) => {
                 let path = self.path.clone();
@@ -878,6 +920,9 @@ impl Render for PreviewView {
                     )
                     .on_action(cx.listener(|this, _: &EditorZoomReset, _, cx| this.reset(cx)))
             })
+            .when(self.web.is_some(), |d| {
+                d.on_action(cx.listener(Self::copy_web))
+            })
             .when(!self.bare, |d| d.child(self.draw_bar(cx)))
             .child(
                 div()
@@ -888,7 +933,7 @@ impl Render for PreviewView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
-                            window.focus(&this.focus, cx);
+                            window.focus(&this.focus_handle(cx), cx);
                             this.dragged = zooms.then_some(e.position);
                         }),
                     )

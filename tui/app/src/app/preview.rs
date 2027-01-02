@@ -59,7 +59,7 @@ impl App {
     /// Shows a file in a preview pane, from `line` on.
     pub(super) fn open_preview(&mut self, pane: PaneId, path: PathBuf, line: Option<usize>) {
         let Some(kind) = Preview::of(&path) else {
-            let error = "it is neither a picture, a PDF nor Markdown".into();
+            let error = "it is neither a picture, a PDF, Markdown nor a web page".into();
             return self.send_to(pane, PaneMsg::LoadFailed { path, error });
         };
         // Where the text beside it is.
@@ -85,7 +85,8 @@ impl App {
             };
             self.previews.shown.insert(pane, shown);
         }
-        if let Some(line) = line {
+        // A web page is laid out anew: its lines are not those of the file.
+        if let Some(line) = line.filter(|_| kind != Preview::Html) {
             self.send_to(pane, PaneMsg::Preview(PreviewMsg::Go(Go::Line(line))));
         }
         self.tend_previews();
@@ -248,6 +249,11 @@ impl App {
 fn read(hefest: &Path, kind: Preview, bytes: &[u8]) -> Result<Got, String> {
     if kind == Preview::Markdown {
         return PreviewDoc::new(&String::from_utf8_lossy(bytes)).map(Got::Text);
+    }
+    // A terminal cannot show it as a browser does: it gets what the page says.
+    if kind == Preview::Html {
+        let text = Reader::text(hefest, bytes)?;
+        return PreviewDoc::new(&text).map(Got::Text);
     }
     let (reader, about) = Reader::open(hefest, kind, bytes)?;
     Ok(Got::Pages(Arc::new(Mutex::new(reader)), about))
